@@ -2675,11 +2675,8 @@ object FloatingMiniApps {
             val notesJob = Job(serviceScope.coroutineContext[Job])
             val windowScope = CoroutineScope(Dispatchers.Main + notesJob)
 
-            lateinit var refreshNotesMenu: () -> Unit
-            refreshNotesMenu = {
-                val signedIn = NotesCloudRepository.isSignedIn(context)
-                val emailLabel = NotesCloudRepository.getSignedInEmail(context)?.take(24).orEmpty()
-                val menuItems = mutableListOf(
+            managed.setMenuItems(
+                listOf(
                     FloatingWindowManager.WindowMenuItem("new_note", "+ New Note", "fw_notes_menu_new") {
                         closeReaderView()
                         clearEditMode()
@@ -2697,75 +2694,106 @@ object FloatingMiniApps {
                                 etNote.setText(if (current.isBlank()) clip else "$current\n$clip")
                             }
                         }
-                    }
-                )
-                if (!signedIn) {
-                    menuItems.add(
-                        FloatingWindowManager.WindowMenuItem(
-                            id = "google_signin",
-                            label = "☁️ Sign in with Google",
-                            tag = "fw_notes_menu_google_signin",
-                            textColor = Color.parseColor("#38BDF8")
-                        ) {
-                            GoogleSignInActivity.launch(context) { user, error ->
-                                if (user != null) {
-                                    Toast.makeText(context, "Signed in: ${user.email ?: "Google"}", Toast.LENGTH_SHORT).show()
-                                    refreshNotesMenu()
-                                    windowScope.launch(Dispatchers.IO) {
-                                        val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                        NotesCloudRepository.syncNotesWithDao(context, dao)
-                                    }
-                                } else if (!error.isNullOrBlank()) {
-                                    Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
-                                }
+                    },
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "export_json",
+                        label = "📤 Export JSON (Documents)",
+                        tag = "fw_notes_menu_export_json",
+                        textColor = Color.parseColor("#34D399")
+                    ) {
+                        windowScope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                NotesBackupManager.exportNotesToDocuments(context, dao)
+                            }
+                            res.onSuccess { exp ->
+                                Toast.makeText(
+                                    context,
+                                    "Exported ${exp.count} note(s) to ${exp.locationLabel}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Export failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                             }
                         }
-                    )
-                } else {
-                    menuItems.add(
-                        FloatingWindowManager.WindowMenuItem(
-                            id = "cloud_sync",
-                            label = "🔄 Sync Notes Now",
-                            tag = "fw_notes_menu_cloud_sync",
-                            textColor = Color.parseColor("#34D399")
-                        ) {
+                    },
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "import_json",
+                        label = "📥 Restore JSON (Documents)",
+                        tag = "fw_notes_menu_import_json",
+                        textColor = Color.parseColor("#38BDF8")
+                    ) {
+                        windowScope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                NotesBackupManager.importNotesFromDocuments(context, dao)
+                            }
+                            res.onSuccess { imp ->
+                                Toast.makeText(
+                                    context,
+                                    "Restored ${imp.importedCount} new note(s) from ${NotesBackupManager.BACKUP_FILE_NAME}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Restore failed", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "pick_json",
+                        label = "📂 Pick JSON File...",
+                        tag = "fw_notes_menu_pick_json",
+                        textColor = Color.parseColor("#CBD5E1")
+                    ) {
+                        ViewerPickerActivity.pendingCallback = { uri, _ ->
                             windowScope.launch {
                                 val res = withContext(Dispatchers.IO) {
                                     val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                    NotesCloudRepository.syncNotesWithDao(context, dao)
+                                    NotesBackupManager.importNotesFromUri(context, uri, dao)
                                 }
-                                res.onSuccess { count ->
-                                    Toast.makeText(context, "Notes synced ($count)", Toast.LENGTH_SHORT).show()
+                                res.onSuccess { imp ->
+                                    Toast.makeText(
+                                        context,
+                                        "Imported ${imp.importedCount} new note(s) (${imp.totalInFile} in file)",
+                                        Toast.LENGTH_LONG
+                                    ).show()
                                 }.onFailure { err ->
-                                    Toast.makeText(context, "Sync failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Import failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
-                    )
-                    menuItems.add(
-                        FloatingWindowManager.WindowMenuItem(
-                            id = "google_signout",
-                            label = if (emailLabel.isNotBlank()) "🚪 Sign Out ($emailLabel)" else "🚪 Sign Out",
-                            tag = "fw_notes_menu_google_signout",
-                            textColor = Color.parseColor("#F87171")
-                        ) {
-                            NotesCloudRepository.signOut(context, windowScope) {
-                                refreshNotesMenu()
-                                Toast.makeText(context, "Signed out of Google Backup", Toast.LENGTH_SHORT).show()
+                        runCatching {
+                            context.startActivity(
+                                Intent(context, ViewerPickerActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    putExtra(ViewerPickerActivity.EXTRA_PICK_MODE, ViewerPickerActivity.MODE_FILE)
+                                }
+                            )
+                        }
+                    },
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "share_backup",
+                        label = "☁️ Share / Save to Drive",
+                        tag = "fw_notes_menu_share_backup",
+                        textColor = Color.parseColor("#FBBF24")
+                    ) {
+                        windowScope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                NotesBackupManager.createShareBackupIntent(context, dao)
+                            }
+                            res.onSuccess { shareIntent ->
+                                runCatching { context.startActivity(shareIntent) }
+                                    .onFailure {
+                                        Toast.makeText(context, "No share target available.", Toast.LENGTH_SHORT).show()
+                                    }
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Share failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                             }
                         }
-                    )
-                }
-                managed.setMenuItems(menuItems)
-            }
-            refreshNotesMenu()
-
-            if (NotesCloudRepository.isSignedIn(context)) {
-                windowScope.launch(Dispatchers.IO) {
-                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                    NotesCloudRepository.syncNotesWithDao(context, dao)
-                }
-            }
+                    }
+                )
+            )
 
             btnReaderCopy.setOnClickListener {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2782,9 +2810,6 @@ object FloatingMiniApps {
                 windowScope.launch {
                     withContext(Dispatchers.IO) {
                         SmartDotDatabase.getDatabase(context).smartDotDao().deleteNoteById(target.id)
-                        if (target.cloudId.isNotBlank() && NotesCloudRepository.isSignedIn(context)) {
-                            NotesCloudRepository.deleteNoteFromCloud(context, target.cloudId)
-                        }
                     }
                 }
             }
@@ -2807,9 +2832,6 @@ object FloatingMiniApps {
                     withContext(Dispatchers.IO) {
                         val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
                         dao.updateNote(updated)
-                        if (NotesCloudRepository.isSignedIn(context)) {
-                            NotesCloudRepository.upsertNoteToCloud(context, dao, updated)
-                        }
                     }
                 }
             }
@@ -2833,16 +2855,10 @@ object FloatingMiniApps {
                                 timestamp = System.currentTimeMillis()
                             )
                             dao.updateNote(updated)
-                            if (NotesCloudRepository.isSignedIn(context)) {
-                                NotesCloudRepository.upsertNoteToCloud(context, dao, updated)
-                            }
                         } else {
                             val now = System.currentTimeMillis()
                             val newEntry = NoteEntry(title = titleTxt, content = txt, timestamp = now)
-                            val insertedId = dao.insertNoteReturningId(newEntry)
-                            if (NotesCloudRepository.isSignedIn(context)) {
-                                NotesCloudRepository.upsertNoteToCloud(context, dao, newEntry.copy(id = insertedId))
-                            }
+                            dao.insertNoteReturningId(newEntry)
                         }
                     }
                 }
@@ -2909,13 +2925,6 @@ object FloatingMiniApps {
                                         withContext(Dispatchers.IO) {
                                             val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
                                             dao.setNotePinned(note.id, newPinned, now)
-                                            if (NotesCloudRepository.isSignedIn(context)) {
-                                                NotesCloudRepository.upsertNoteToCloud(
-                                                    context,
-                                                    dao,
-                                                    note.copy(pinned = newPinned, timestamp = now)
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -2943,9 +2952,6 @@ object FloatingMiniApps {
                                     windowScope.launch {
                                         withContext(Dispatchers.IO) {
                                             SmartDotDatabase.getDatabase(context).smartDotDao().deleteNoteById(note.id)
-                                            if (note.cloudId.isNotBlank() && NotesCloudRepository.isSignedIn(context)) {
-                                                NotesCloudRepository.deleteNoteFromCloud(context, note.cloudId)
-                                            }
                                         }
                                     }
                                 }

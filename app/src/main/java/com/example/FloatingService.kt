@@ -2770,19 +2770,18 @@ class FloatingService : Service() {
             serviceScope.launch {
                 withContext(Dispatchers.IO) {
                     val dao = SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao()
-                    val savedEntry = if (currentEditing != null) {
-                        currentEditing.copy(
-                            title = noteTitle,
-                            content = noteContent,
-                            timestamp = now
-                        ).also { dao.updateNote(it) }
+                    if (currentEditing != null) {
+                        dao.updateNote(
+                            currentEditing.copy(
+                                title = noteTitle,
+                                content = noteContent,
+                                timestamp = now
+                            )
+                        )
                     } else {
-                        val draft = NoteEntry(title = noteTitle, content = noteContent, timestamp = now)
-                        val rowId = dao.insertNoteReturningId(draft)
-                        draft.copy(id = rowId)
-                    }
-                    if (NotesCloudRepository.isSignedIn(this@FloatingService)) {
-                        NotesCloudRepository.upsertNoteToCloud(this@FloatingService, dao, savedEntry)
+                        dao.insertNoteReturningId(
+                            NoteEntry(title = noteTitle, content = noteContent, timestamp = now)
+                        )
                     }
                 }
                 exitEditMode()
@@ -2905,13 +2904,6 @@ class FloatingService : Service() {
                     withContext(Dispatchers.IO) {
                         val dao = SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao()
                         dao.setNotePinned(note.id, newPinned, now)
-                        if (NotesCloudRepository.isSignedIn(this@FloatingService)) {
-                            NotesCloudRepository.upsertNoteToCloud(
-                                this@FloatingService,
-                                dao,
-                                note.copy(pinned = newPinned, timestamp = now)
-                            )
-                        }
                     }
                 }
             }
@@ -2930,9 +2922,6 @@ class FloatingService : Service() {
                 serviceScope.launch {
                     withContext(Dispatchers.IO) {
                         SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao().deleteNoteById(note.id)
-                        if (note.cloudId.isNotBlank() && NotesCloudRepository.isSignedIn(this@FloatingService)) {
-                            NotesCloudRepository.deleteNoteFromCloud(this@FloatingService, note.cloudId)
-                        }
                     }
                     onDeleted(note.id)
                     Toast.makeText(this@FloatingService, "Note deleted.", Toast.LENGTH_SHORT).show()

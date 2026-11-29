@@ -148,13 +148,6 @@
             android:theme="@style/Theme.TransparentConsent" />
 
         <activity
-            android:name=".GoogleSignInActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:theme="@style/Theme.TransparentConsent" />
-
-        <activity
             android:name=".QrScannerActivity"
             android:exported="false"
             android:excludeFromRecents="true"

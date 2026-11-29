@@ -18,6 +18,7 @@ import android.text.TextUtils
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1942,136 +1943,170 @@ fun SmartDotScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 4b. Google Account Notes Cloud Backup (Firestore Sync)
-        val cloudScope = rememberCoroutineScope()
-        var cloudUserEmail by remember { mutableStateOf(NotesCloudRepository.getSignedInEmail(context)) }
-        var isCloudBusy by remember { mutableStateOf(false) }
+        // 4b. Notes Backup & Restore (Local JSON + Share / Google Drive / Gmail)
+        val backupScope = rememberCoroutineScope()
+        var isBackupBusy by remember { mutableStateOf(false) }
+        var backupStatusText by remember { mutableStateOf<String?>(null) }
+        val importJsonLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                isBackupBusy = true
+                backupScope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                        NotesBackupManager.importNotesFromUri(context, uri, dao)
+                    }
+                    isBackupBusy = false
+                    res.onSuccess { imp ->
+                        val msg = "Imported ${imp.importedCount} new note(s) (${imp.totalInFile} in file)"
+                        backupStatusText = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, "Import failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
 
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
-                .testTag("cloud_backup_card"),
+                .testTag("notes_backup_card"),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Google Account Notes Backup",
+                    text = "Notes Backup & Restore (JSON)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF8FAFC)
                 )
                 Text(
-                    text = if (cloudUserEmail != null) {
-                        "Signed in as $cloudUserEmail — Notes sync automatically across reinstalls and devices."
-                    } else {
-                        "Sign in with Google to back up and restore your Floating Notes across devices."
-                    },
+                    text = backupStatusText
+                        ?: "Export Floating Notes to Documents/${NotesBackupManager.BACKUP_FILE_NAME}, restore from JSON, or share directly to Google Drive or Gmail.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (cloudUserEmail != null) Color(0xFF34D399) else Color(0xFF94A3B8),
+                    color = if (backupStatusText != null) Color(0xFF34D399) else Color(0xFF94A3B8),
                     modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
                 )
 
-                if (cloudUserEmail == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Button(
                         onClick = {
-                            val act = context as? Activity
-                            if (act == null) {
-                                context.startActivity(Intent(context, GoogleSignInActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                })
-                                return@Button
-                            }
-                            isCloudBusy = true
-                            NotesCloudRepository.onGoogleSignInClicked(
-                                activity = act,
-                                scope = cloudScope,
-                                onAuthSuccess = { user ->
-                                    cloudUserEmail = user?.email ?: "Google Account"
-                                    cloudScope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            NotesCloudRepository.syncNotesWithDao(
-                                                context,
-                                                SmartDotDatabase.getDatabase(context).smartDotDao()
-                                            )
-                                        }
-                                        isCloudBusy = false
-                                        val count = res.getOrDefault(0)
-                                        Toast.makeText(context, "Signed in & synced ($count notes)", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onAuthError = { err ->
-                                    isCloudBusy = false
-                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                },
-                                onAuthCancelled = {
-                                    isCloudBusy = false
+                            isBackupBusy = true
+                            backupScope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                    NotesBackupManager.exportNotesToDocuments(context, dao)
                                 }
-                            )
+                                isBackupBusy = false
+                                res.onSuccess { exp ->
+                                    val msg = "Exported ${exp.count} note(s) to ${exp.locationLabel}"
+                                    backupStatusText = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "Export failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         },
-                        enabled = !isCloudBusy,
+                        enabled = !isBackupBusy,
                         colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
-                            .testTag("btn_google_signin")
+                            .testTag("btn_notes_export_json")
                     ) {
-                        Text(if (isCloudBusy) "Signing in..." else "Sign in with Google", fontWeight = FontWeight.Bold)
+                        Text("Export JSON", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+                    OutlinedButton(
+                        onClick = {
+                            isBackupBusy = true
+                            backupScope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                    NotesBackupManager.importNotesFromDocuments(context, dao)
+                                }
+                                isBackupBusy = false
+                                res.onSuccess { imp ->
+                                    val msg = "Restored ${imp.importedCount} new note(s) from Documents"
+                                    backupStatusText = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.localizedMessage ?: "Restore failed", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        enabled = !isBackupBusy,
+                        border = BorderStroke(1.dp, accentParseColor),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accentParseColor),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("btn_notes_restore_docs")
                     ) {
-                        Button(
-                            onClick = {
-                                isCloudBusy = true
-                                cloudScope.launch {
-                                    val res = withContext(Dispatchers.IO) {
-                                        NotesCloudRepository.syncNotesWithDao(
-                                            context,
-                                            SmartDotDatabase.getDatabase(context).smartDotDao()
-                                        )
-                                    }
-                                    isCloudBusy = false
-                                    res.onSuccess { count ->
-                                        Toast.makeText(context, "Synced $count note(s)", Toast.LENGTH_SHORT).show()
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, "Sync failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
-                                    }
+                        Text("Restore Docs", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        enabled = !isBackupBusy,
+                        border = BorderStroke(1.dp, Color(0xFF475569)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE2E8F0)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("btn_notes_import_file")
+                    ) {
+                        Text("Import File...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            isBackupBusy = true
+                            backupScope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                    NotesBackupManager.createShareBackupIntent(context, dao)
                                 }
-                            },
-                            enabled = !isCloudBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("btn_cloud_sync_now")
-                        ) {
-                            Text(if (isCloudBusy) "Syncing..." else "Sync Now", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                isCloudBusy = true
-                                NotesCloudRepository.signOut(context, cloudScope) {
-                                    cloudUserEmail = null
-                                    isCloudBusy = false
-                                    Toast.makeText(context, "Signed out", Toast.LENGTH_SHORT).show()
+                                isBackupBusy = false
+                                res.onSuccess { shareIntent ->
+                                    runCatching { context.startActivity(shareIntent) }
+                                        .onFailure {
+                                            Toast.makeText(context, "No share app available.", Toast.LENGTH_SHORT).show()
+                                        }
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "Share failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                                 }
-                            },
-                            enabled = !isCloudBusy,
-                            border = BorderStroke(1.dp, Color(0xFFEF4444)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFCA5A5)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("btn_google_signout")
-                        ) {
-                            Text("Sign Out", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
+                            }
+                        },
+                        enabled = !isBackupBusy,
+                        border = BorderStroke(1.dp, Color(0xFF34D399)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF34D399)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("btn_notes_share_backup")
+                    ) {
+                        Text("Share / Drive", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
