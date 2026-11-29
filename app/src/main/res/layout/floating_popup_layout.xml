@@ -445,44 +445,60 @@
                 android:paddingBottom="6dp"
                 android:layout_marginBottom="4dp"
                 android:singleLine="true"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:longClickable="true"
                 android:inputType="textCapSentences" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:gravity="center_vertical"
-                android:background="#20FFFFFF"
-                android:backgroundTint="#0F172A"
-                android:padding="4dp"
+                android:orientation="vertical"
+                android:background="#0F172A"
+                android:padding="6dp"
                 android:layout_marginBottom="8dp">
 
                 <EditText
                     android:id="@+id/et_note_input"
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
                     android:hint="Jot down a quick note..."
                     android:textColorHint="#627D98"
                     android:textColor="#FFFFFF"
                     android:textSize="13sp"
                     android:background="@android:color/transparent"
-                    android:padding="8dp"
+                    android:padding="6dp"
                     android:maxLines="4"
+                    android:focusable="true"
+                    android:focusableInTouchMode="true"
+                    android:longClickable="true"
                     android:inputType="textCapSentences|textMultiLine" />
 
-                <ImageView
-                    android:id="@+id/btn_save_note"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
-                    android:src="@android:drawable/ic_menu_save"
-                    android:tint="#00E5FF"
-                    android:padding="6dp"
-                    android:layout_marginEnd="4dp"
-                    android:background="?android:attr/selectableItemBackgroundBorderless"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:contentDescription="Save Note" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="end">
+
+                    <Button
+                        android:id="@+id/btn_save_note"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:minHeight="30dp"
+                        android:minWidth="0dp"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:paddingTop="2dp"
+                        android:paddingBottom="2dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="Save"
+                        android:textAllCaps="false"
+                        android:textColor="#000000"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:contentDescription="Save Note" />
+                </LinearLayout>
             </LinearLayout>
 
             <ScrollView
@@ -508,7 +524,7 @@
             android:gravity="center_horizontal"
             android:padding="2dp">
 
-            <!-- Calc Screen with Live Instant Preview -->
+            <!-- Calc Screen with History Button & Live Instant Preview -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -522,17 +538,41 @@
                 android:paddingBottom="4dp"
                 android:layout_marginBottom="4dp">
 
-                <TextView
-                    android:id="@+id/tv_calc_screen"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="end"
-                    android:textColor="#00E5FF"
-                    android:textSize="17sp"
-                    android:textStyle="bold"
-                    android:maxLines="1"
-                    android:ellipsize="start"
-                    android:text="0" />
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:id="@+id/btn_calc_history_toggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:tag="tab_calc_history_btn"
+                        android:text="🕒"
+                        android:textSize="14sp"
+                        android:textColor="#00E5FF"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="8dp"
+                        android:paddingTop="2dp"
+                        android:paddingBottom="2dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:contentDescription="Toggle calculation history" />
+
+                    <TextView
+                        android:id="@+id/tv_calc_screen"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="end"
+                        android:textColor="#00E5FF"
+                        android:textSize="17sp"
+                        android:textStyle="bold"
+                        android:maxLines="1"
+                        android:ellipsize="start"
+                        android:text="0" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/tv_calc_preview"
@@ -546,6 +586,63 @@
                     android:ellipsize="end"
                     android:visibility="gone"
                     android:text="" />
+            </LinearLayout>
+
+            <!-- Collapsible Calc History Panel -->
+            <LinearLayout
+                android:id="@+id/calc_history_panel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:tag="tab_calc_history_panel"
+                android:orientation="vertical"
+                android:background="#0F172A"
+                android:padding="6dp"
+                android:layout_marginBottom="4dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingBottom="4dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Calculation History"
+                        android:textColor="#00E5FF"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_calc_clear_history"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:tag="tab_calc_history_clear"
+                        android:text="Clear"
+                        android:textColor="#EF4444"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="4dp"
+                        android:clickable="true"
+                        android:focusable="true" />
+                </LinearLayout>
+
+                <ScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="96dp"
+                    android:scrollbars="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/calc_history_list"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:tag="tab_calc_history_list"
+                        android:orientation="vertical" />
+                </ScrollView>
             </LinearLayout>
 
             <!-- Keypad Matrix (Responsive Weighted Rows) -->

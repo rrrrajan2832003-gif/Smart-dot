@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Activity
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -34,6 +35,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -56,6 +58,7 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.database.ClipEntry
 import com.example.database.NoteEntry
 import com.example.database.SmartDotDatabase
@@ -149,10 +152,12 @@ class FloatingService : Service() {
     private var proToolsOverlayManager: ProToolsOverlayManager? = null
     private var isShieldHidden = false
 
-    // Accelerometer Triple-Shake-to-Torch detector (zero vibration, unlock-suppressed)
+    // Accelerometer Triple-Shake-to-Torch & Back-Tap detectors (zero vibration, lock/unlock-suppressed)
     private var sensorManager: SensorManager? = null
     private var shakeDetector: ShakeDetector? = null
     private var isShakeListenerRegistered = false
+    private var backTapDetector: BackTapDetector? = null
+    private var isBackTapListenerRegistered = false
     private var isScreenStateReceiverRegistered = false
 
     // Background Music Mini-Pill overlay when music continues playing after closing Floating Music
@@ -163,11 +168,24 @@ class FloatingService : Service() {
     private var lastNotificationTrackTitle: String? = null
     private var lastNotificationPlaying: Boolean = false
 
+    private fun isDeviceLocked(): Boolean {
+        val kg = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguardLocked = runCatching { kg?.isKeyguardLocked == true }.getOrDefault(false)
+        val screenOff = runCatching { pm != null && !pm.isInteractive }.getOrDefault(false)
+        return keyguardLocked || screenOff
+    }
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    shakeDetector?.suppressFor(2000L)
+                    shakeDetector?.suppressFor(3000L)
+                    backTapDetector?.suppressFor(3000L)
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    shakeDetector?.reset()
+                    backTapDetector?.reset()
                 }
             }
         }
@@ -183,6 +201,10 @@ class FloatingService : Service() {
         const val EXTRA_RECORD_WITH_AUDIO = "extra_record_with_audio"
         const val PREF_SHAKE_TORCH_ENABLED = "shake_torch_enabled"
         const val PREF_SHAKE_SENSITIVITY = "shake_sensitivity_threshold"
+        const val PREF_BACK_TAP_DOUBLE_ENABLED = "back_tap_double_enabled"
+        const val PREF_BACK_TAP_DOUBLE_ACTION = "back_tap_double_action"
+        const val PREF_BACK_TAP_TRIPLE_ENABLED = "back_tap_triple_enabled"
+        const val PREF_BACK_TAP_TRIPLE_ACTION = "back_tap_triple_action"
         const val PREF_HIDE_SHORTCUT_LABELS = "hide_shortcut_labels"
         var isRunning = false
             private set
@@ -213,6 +235,7 @@ class FloatingService : Service() {
             val screenFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_OFF)
             }
             runCatching {
                 ContextCompat.registerReceiver(
@@ -225,6 +248,7 @@ class FloatingService : Service() {
             }
         }
         syncShakeTorchListener()
+        syncBackTapListener()
         FloatingGalleryMusicHelper.preloadAllMediaAsync(this, serviceScope)
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = { isPlaying, trackTitle, windowOpen ->
             Handler(Looper.getMainLooper()).post {
@@ -833,10 +857,21 @@ class FloatingService : Service() {
             bindTranslateTab(popupView, activeAccentColor)
             bindAiAssistantTab(popupView, activeAccentColor)
 
-            // Positions
+            // Positions (respect system navigation bar and status/cutout insets)
+            var safeTopInset = 0
+            var safeBottomInset = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    val insets = WindowInsetsCompat.toWindowInsetsCompat(
+                        windowManager.currentWindowMetrics.windowInsets
+                    ).getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                    safeTopInset = insets.top
+                    safeBottomInset = insets.bottom
+                }
+            }
             val spacingPx = (8 * currentDensity).toInt()
-            val minPosY = marginPx
-            val maxPosY = (screenHeight - popupHeight - marginPx - 40).coerceAtLeast(minPosY)
+            val minPosY = marginPx + safeTopInset
+            val maxPosY = (screenHeight - safeBottomInset - popupHeight - marginPx).coerceAtLeast(minPosY)
             val maxPosX = (screenWidth - popupWidth).coerceAtLeast(0)
 
             var posX = 0
@@ -1302,7 +1337,7 @@ class FloatingService : Service() {
             "qr_scanner" -> android.R.drawable.ic_menu_camera
             "chrome_incognito", "chrome_search" -> R.drawable.ic_radial_chrome
             "youtube_subscriptions", "youtube_search" -> android.R.drawable.ic_menu_slideshow
-            "whatsapp_chat", "whatsapp_camera" -> R.drawable.ic_radial_whatsapp
+            "whatsapp_chat", "whatsapp_camera", "whatsapp_meta_ai" -> R.drawable.ic_radial_whatsapp
             "settings_wifi", "settings_bluetooth", "settings_battery", "settings_app_info", "accessibility_settings" -> R.drawable.ic_radial_settings
             "display_over_apps" -> R.drawable.ic_floating_window
             "custom_url_intent" -> android.R.drawable.ic_menu_directions
@@ -1749,6 +1784,10 @@ class FloatingService : Service() {
                 "floating_whatsapp" -> {
                     activePopupWindow?.dismiss()
                     FloatingMiniApps.openFloatingSocialApp(this, getOrCreateFloatingWindowManager(), getConfiguredAccentColor(), "whatsapp")
+                }
+                "whatsapp_meta_ai" -> {
+                    activePopupWindow?.dismiss()
+                    FloatingMiniApps.openWhatsAppMetaAi(this, getOrCreateFloatingWindowManager(), getConfiguredAccentColor())
                 }
                 "floating_instagram" -> {
                     activePopupWindow?.dismiss()
@@ -2678,13 +2717,13 @@ class FloatingService : Service() {
     }
 
     // -------------------------------------------------------------
-    // Tab 4: Dynamic Quick Jot-down Local Notes (With Title & Edit Mode)
+    // Tab 4: Dynamic Quick Jot-down Local + Cloud Notes (Pin, Edit & Cloud Sync)
     // -------------------------------------------------------------
     private fun bindNotesTab(popupView: View, accentColor: Int) {
         val notesScroller = popupView.findViewById<LinearLayout>(R.id.ll_notes_scroller)
         val etNoteTitle = popupView.findViewById<EditText>(R.id.et_note_title)
         val etNote = popupView.findViewById<EditText>(R.id.et_note_input)
-        val btnSaveNote = popupView.findViewById<ImageView>(R.id.btn_save_note)
+        val btnSaveNote = popupView.findViewById<Button>(R.id.btn_save_note)
         val editBanner = popupView.findViewById<LinearLayout>(R.id.ll_note_edit_banner)
         val editStatus = popupView.findViewById<TextView>(R.id.tv_note_edit_status)
         val btnCancelEdit = popupView.findViewById<TextView>(R.id.btn_cancel_note_edit)
@@ -2694,6 +2733,7 @@ class FloatingService : Service() {
         fun exitEditMode() {
             editingNote = null
             editBanner?.visibility = View.GONE
+            btnSaveNote.text = "Save"
             etNoteTitle?.setText("")
             etNote.setText("")
         }
@@ -2702,12 +2742,19 @@ class FloatingService : Service() {
             editingNote = note
             editBanner?.visibility = View.VISIBLE
             editStatus?.text = "Editing: ${note.title.ifBlank { note.content.take(18) }}"
+            btnSaveNote.text = "Update Note"
             etNoteTitle?.setText(note.title)
             etNote.setText(note.content)
             etNote.setSelection(etNote.text.length)
         }
 
-        btnSaveNote.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
+        btnSaveNote.backgroundTintList = null
+        btnSaveNote.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 8f * density
+            setColor(accentColor)
+        }
+        btnSaveNote.setTextColor(Color.BLACK)
         btnCancelEdit?.setOnClickListener { exitEditMode() }
 
         btnSaveNote.setOnClickListener {
@@ -2719,19 +2766,23 @@ class FloatingService : Service() {
             }
 
             val currentEditing = editingNote
+            val now = System.currentTimeMillis()
             serviceScope.launch {
                 withContext(Dispatchers.IO) {
                     val dao = SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao()
-                    if (currentEditing != null) {
-                        dao.updateNote(
-                            currentEditing.copy(
-                                title = noteTitle,
-                                content = noteContent,
-                                timestamp = System.currentTimeMillis()
-                            )
-                        )
+                    val savedEntry = if (currentEditing != null) {
+                        currentEditing.copy(
+                            title = noteTitle,
+                            content = noteContent,
+                            timestamp = now
+                        ).also { dao.updateNote(it) }
                     } else {
-                        dao.insertNote(NoteEntry(title = noteTitle, content = noteContent))
+                        val draft = NoteEntry(title = noteTitle, content = noteContent, timestamp = now)
+                        val rowId = dao.insertNoteReturningId(draft)
+                        draft.copy(id = rowId)
+                    }
+                    if (NotesCloudRepository.isSignedIn(this@FloatingService)) {
+                        NotesCloudRepository.upsertNoteToCloud(this@FloatingService, dao, savedEntry)
                     }
                 }
                 exitEditMode()
@@ -2794,6 +2845,9 @@ class FloatingService : Service() {
                 shape = GradientDrawable.RECTANGLE
                 setColor(Color.parseColor("#1E293B"))
                 cornerRadius = 10 * density
+                if (note.pinned) {
+                    setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#F59E0B"))
+                }
             }
             isClickable = true
             isFocusable = true
@@ -2808,7 +2862,7 @@ class FloatingService : Service() {
 
         if (note.title.isNotBlank()) {
             val titleView = TextView(this).apply {
-                text = note.title
+                text = if (note.pinned) "📌 ${note.title}" else note.title
                 setTextColor(Color.parseColor("#38BDF8"))
                 textSize = 12.5f
                 setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
@@ -2817,7 +2871,7 @@ class FloatingService : Service() {
         }
 
         val noteText = TextView(this).apply {
-            text = note.content
+            text = if (note.pinned && note.title.isBlank()) "📌 ${note.content}" else note.content
             setTextColor(Color.WHITE)
             textSize = 12.5f
         }
@@ -2833,6 +2887,36 @@ class FloatingService : Service() {
         textContainer.addView(noteText)
         textContainer.addView(noteTime)
 
+        // Pin button
+        val btnPinNote = TextView(this).apply {
+            tag = "tab_note_pin_${note.id}"
+            text = "📌"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            alpha = if (note.pinned) 1.0f else 0.4f
+            layoutParams = LinearLayout.LayoutParams((28 * density).toInt(), (28 * density).toInt())
+            isClickable = true
+            isFocusable = true
+            contentDescription = if (note.pinned) "Unpin note" else "Pin note"
+            setOnClickListener {
+                val newPinned = !note.pinned
+                val now = System.currentTimeMillis()
+                serviceScope.launch {
+                    withContext(Dispatchers.IO) {
+                        val dao = SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao()
+                        dao.setNotePinned(note.id, newPinned, now)
+                        if (NotesCloudRepository.isSignedIn(this@FloatingService)) {
+                            NotesCloudRepository.upsertNoteToCloud(
+                                this@FloatingService,
+                                dao,
+                                note.copy(pinned = newPinned, timestamp = now)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Delete button
         val btnDeleteNote = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams((28 * density).toInt(), (28 * density).toInt())
@@ -2846,6 +2930,9 @@ class FloatingService : Service() {
                 serviceScope.launch {
                     withContext(Dispatchers.IO) {
                         SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao().deleteNoteById(note.id)
+                        if (note.cloudId.isNotBlank() && NotesCloudRepository.isSignedIn(this@FloatingService)) {
+                            NotesCloudRepository.deleteNoteFromCloud(this@FloatingService, note.cloudId)
+                        }
                     }
                     onDeleted(note.id)
                     Toast.makeText(this@FloatingService, "Note deleted.", Toast.LENGTH_SHORT).show()
@@ -2854,18 +2941,23 @@ class FloatingService : Service() {
         }
 
         row.addView(textContainer)
+        row.addView(btnPinNote)
         row.addView(btnDeleteNote)
         return row
     }
 
     // -------------------------------------------------------------
-    // Tab 5: Real Working Mini-Calculator UI Logic (Grid Layout)
+    // Tab 5: Real Working Mini-Calculator UI Logic (Grid Layout + History)
     // -------------------------------------------------------------
     private var currentExpr = ""
 
     private fun bindCalculatorTab(popupView: View, accentColor: Int) {
         val screen = popupView.findViewById<TextView>(R.id.tv_calc_screen)
         val previewScreen = popupView.findViewById<TextView>(R.id.tv_calc_preview)
+        val btnHistoryToggle = popupView.findViewById<TextView>(R.id.btn_calc_history_toggle)
+        val historyPanel = popupView.findViewById<LinearLayout>(R.id.calc_history_panel)
+        val historyList = popupView.findViewById<LinearLayout>(R.id.calc_history_list)
+        val btnClearHistory = popupView.findViewById<TextView>(R.id.btn_calc_clear_history)
 
         fun updateDisplay(hidePreview: Boolean = false) {
             screen.text = if (currentExpr.isEmpty()) "0" else currentExpr
@@ -2883,6 +2975,65 @@ class FloatingService : Service() {
                 previewScreen?.text = ""
                 previewScreen?.visibility = View.GONE
             }
+        }
+
+        fun renderTabCalcHistory() {
+            val container = historyList ?: return
+            container.removeAllViews()
+            val items = FloatingMiniApps.getCalcHistory(this)
+            if (items.isEmpty()) {
+                container.addView(TextView(this).apply {
+                    tag = "tab_calc_history_empty"
+                    text = "No calculations saved yet."
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setPadding(8, 8, 8, 8)
+                })
+                return
+            }
+            items.forEachIndexed { idx, entry ->
+                val row = TextView(this).apply {
+                    tag = "tab_calc_history_row_$idx"
+                    text = entry
+                    textSize = 11.5f
+                    setTextColor(Color.WHITE)
+                    setPadding(10, 8, 10, 8)
+                    background = GradientDrawable().apply {
+                        cornerRadius = 6f * density
+                        setColor(Color.parseColor("#1E293B"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = (4 * density).toInt()
+                    }
+                    setOnClickListener {
+                        val reusedResult = entry.substringAfterLast('=').trim()
+                        if (reusedResult.isNotEmpty() && !reusedResult.equals("Error", ignoreCase = true)) {
+                            currentExpr = reusedResult
+                            updateDisplay()
+                        }
+                        historyPanel?.visibility = View.GONE
+                    }
+                }
+                container.addView(row)
+            }
+        }
+
+        btnHistoryToggle?.setTextColor(accentColor)
+        btnHistoryToggle?.setOnClickListener {
+            val panel = historyPanel ?: return@setOnClickListener
+            if (panel.visibility == View.VISIBLE) {
+                panel.visibility = View.GONE
+            } else {
+                renderTabCalcHistory()
+                panel.visibility = View.VISIBLE
+            }
+        }
+        btnClearHistory?.setOnClickListener {
+            FloatingMiniApps.clearCalcHistory(this)
+            renderTabCalcHistory()
         }
 
         updateDisplay()
@@ -2931,7 +3082,14 @@ class FloatingService : Service() {
             setBackgroundColor(accentColor)
             setOnClickListener {
                 if (currentExpr.isNotEmpty()) {
-                    val result = CalculatorEvaluator.evaluateFinal(currentExpr)
+                    val rawFormula = currentExpr
+                    val result = CalculatorEvaluator.evaluateFinal(rawFormula)
+                    if (!result.equals("Error", ignoreCase = true) && !result.equals("Div By Zero", ignoreCase = true)) {
+                        FloatingMiniApps.addCalcHistoryEntry(this@FloatingService, "$rawFormula = $result")
+                        if (historyPanel?.visibility == View.VISIBLE) {
+                            renderTabCalcHistory()
+                        }
+                    }
                     currentExpr = result
                     updateDisplay(hidePreview = true)
                 }
@@ -3276,21 +3434,24 @@ class FloatingService : Service() {
     }
 
     // -------------------------------------------------------------
-    // Triple-Shake Phone to Toggle Flashlight (Zero Vibration, Unlock-Suppressed)
+    // Triple-Shake Phone & Double/Triple Back-Tap Detectors (Zero Vibration, Lock-Screen Safe)
     // -------------------------------------------------------------
     private fun syncShakeTorchListener() {
         val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
             sensorManager = it
         } ?: return
-        val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 26f)
+        val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)
         val enabled = prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)
         if (enabled) {
             val detector = shakeDetector ?: ShakeDetector(
                 thresholdAccel = sensitivity,
-                requiredShakes = 3
+                requiredShakes = 3,
+                isScreenLocked = { isDeviceLocked() }
             ) {
                 Handler(Looper.getMainLooper()).post {
-                    toggleFlashlight()
+                    if (!isDeviceLocked()) {
+                        toggleFlashlight()
+                    }
                 }
             }.also { shakeDetector = it }
             detector.setThreshold(sensitivity)
@@ -3302,6 +3463,43 @@ class FloatingService : Service() {
             shakeDetector?.let { manager.unregisterListener(it) }
             shakeDetector?.reset()
             isShakeListenerRegistered = false
+        }
+    }
+
+    private fun syncBackTapListener() {
+        val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
+            sensorManager = it
+        } ?: return
+        val doubleEnabled = prefs.getBoolean(PREF_BACK_TAP_DOUBLE_ENABLED, false)
+        val tripleEnabled = prefs.getBoolean(PREF_BACK_TAP_TRIPLE_ENABLED, false)
+        if (doubleEnabled || tripleEnabled) {
+            val detector = backTapDetector ?: BackTapDetector(
+                doubleTapEnabled = doubleEnabled,
+                tripleTapEnabled = tripleEnabled,
+                isScreenLocked = { isDeviceLocked() },
+                onDoubleTap = {
+                    val action = prefs.getString(PREF_BACK_TAP_DOUBLE_ACTION, "screenshot") ?: "screenshot"
+                    if (action != "none" && !isDeviceLocked()) {
+                        Handler(Looper.getMainLooper()).post { executeAction(action) }
+                    }
+                },
+                onTripleTap = {
+                    val action = prefs.getString(PREF_BACK_TAP_TRIPLE_ACTION, "flashlight") ?: "flashlight"
+                    if (action != "none" && !isDeviceLocked()) {
+                        Handler(Looper.getMainLooper()).post { executeAction(action) }
+                    }
+                }
+            ).also { backTapDetector = it }
+            detector.doubleTapEnabled = doubleEnabled
+            detector.tripleTapEnabled = tripleEnabled
+            if (!isBackTapListenerRegistered) {
+                val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+                isBackTapListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_GAME)
+            }
+        } else if (isBackTapListenerRegistered) {
+            backTapDetector?.let { manager.unregisterListener(it) }
+            backTapDetector?.reset()
+            isBackTapListenerRegistered = false
         }
     }
 
@@ -3772,6 +3970,7 @@ class FloatingService : Service() {
         }
         setupSidebarWidget()
         syncShakeTorchListener()
+        syncBackTapListener()
     }
 
     private fun buildSidebarPillBackground(
@@ -3860,6 +4059,14 @@ class FloatingService : Service() {
         activeSidebarOpacityPercent = sidebarOpacityPercent
         activeSidebarAutoHide = sidebarAutoHide
 
+        val targetIdleAlpha = if (sidebarOpacityPercent == 0) {
+            0f
+        } else if (sidebarAutoHide) {
+            0.20f
+        } else {
+            (sidebarOpacityPercent / 100f)
+        }
+
         val existingContainer = sidebarView
         val existingPill = sidebarPillView
         val existingParams = sidebarParams
@@ -3880,7 +4087,7 @@ class FloatingService : Service() {
             pillLp.gravity = pillGravity
             existingPill.layoutParams = pillLp
             existingPill.background = buildSidebarPillBackground(activeColor, visualPillWidthPx, sidebarStyle, sidebarEdge)
-            existingContainer.alpha = if (sidebarAutoHide) 0.20f else (sidebarOpacityPercent / 100f)
+            existingContainer.alpha = targetIdleAlpha
 
             edgeGestureDetector?.apply {
                 minStep1DistancePx = EdgeGestureDetector.sensitivityToStep1Px(sidebarTouchSensitivity)
@@ -3904,7 +4111,7 @@ class FloatingService : Service() {
         }
 
         val handle = FrameLayout(this).apply {
-            alpha = if (sidebarAutoHide) 0.20f else (sidebarOpacityPercent / 100f)
+            alpha = targetIdleAlpha
             visibility = if (isShieldHidden) View.GONE else View.VISIBLE
             addView(pillView)
         }
@@ -3983,8 +4190,10 @@ class FloatingService : Service() {
                         val curNavExclusion = (24f * density.coerceAtLeast(1f)).toInt().coerceAtMost(curScreenH / 8)
                         maxY = (curScreenH - activeSidebarHeightPx - curNavExclusion).coerceAtLeast(0)
 
-                        if (autoHide) {
+                        if (autoHide && fullAlpha > 0f) {
                             handle.animate().alpha(fullAlpha).setDuration(120).start()
+                        } else if (fullAlpha == 0f) {
+                            handle.alpha = 0f
                         }
                         return detector.onTouchEvent(event)
                     }
@@ -4007,8 +4216,11 @@ class FloatingService : Service() {
                     }
 
                     MotionEvent.ACTION_UP -> {
-                        if (autoHide) {
-                            handle.animate().alpha(0.20f).setDuration(250).setStartDelay(1200).start()
+                        val targetRestAlpha = if (activeSidebarOpacityPercent == 0) 0f else 0.20f
+                        if (fullAlpha == 0f) {
+                            handle.alpha = 0f
+                        } else if (autoHide) {
+                            handle.animate().alpha(targetRestAlpha).setDuration(250).setStartDelay(1200).start()
                         }
                         if (isRepositionDragging) {
                             isRepositionDragging = false
@@ -4020,8 +4232,11 @@ class FloatingService : Service() {
 
                     MotionEvent.ACTION_CANCEL -> {
                         isRepositionDragging = false
-                        if (autoHide) {
-                            handle.animate().alpha(0.20f).setDuration(250).start()
+                        val targetRestAlpha = if (activeSidebarOpacityPercent == 0) 0f else 0.20f
+                        if (fullAlpha == 0f) {
+                            handle.alpha = 0f
+                        } else if (autoHide) {
+                            handle.animate().alpha(targetRestAlpha).setDuration(250).start()
                         }
                         return detector.onTouchEvent(event)
                     }
@@ -4091,6 +4306,10 @@ class FloatingService : Service() {
         if (isShakeListenerRegistered) {
             shakeDetector?.let { sensorManager?.unregisterListener(it) }
             isShakeListenerRegistered = false
+        }
+        if (isBackTapListenerRegistered) {
+            backTapDetector?.let { sensorManager?.unregisterListener(it) }
+            isBackTapListenerRegistered = false
         }
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = null
         FloatingGalleryMusicHelper.stopBackgroundPlayback()

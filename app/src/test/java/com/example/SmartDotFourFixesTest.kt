@@ -430,18 +430,20 @@ class SmartDotFourFixesTest {
     }
 
     @Test
-    fun `Back-Tap Data toggle is completely removed from MainActivity and FloatingService`() {
+    fun `Legacy Back-Tap Data toggle remains removed while lock-safe Double and Triple Back-Tap toggles exist`() {
         composeRule.onNodeWithTag("switch_back_tap_data").assertDoesNotExist()
         composeRule.onNodeWithTag("slider_back_tap_sensitivity").assertDoesNotExist()
+        composeRule.onNodeWithTag("switch_back_tap_double").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("switch_back_tap_triple").performScrollTo().assertIsDisplayed()
 
         val hasBackTapClass = runCatching {
             Class.forName("com.example.BackTapDetector")
         }.isSuccess
-        assertFalse("BackTapDetector class must be deleted", hasBackTapClass)
+        assertTrue("BackTapDetector class must be available for lock-safe 2x/3x gestures", hasBackTapClass)
 
         val fieldNames = FloatingService::class.java.declaredFields.map { it.name }
-        assertFalse("backTapDetector field must be removed", fieldNames.contains("backTapDetector"))
-        assertFalse("backTapWakeLock field must be removed", fieldNames.contains("backTapWakeLock"))
+        assertTrue("backTapDetector field must exist", fieldNames.contains("backTapDetector"))
+        assertFalse("backTapWakeLock field must remain removed", fieldNames.contains("backTapWakeLock"))
     }
 
     private fun dispatchCircleGesture(view: View, cx: Float, cy: Float, rx: Float, ry: Float) {

@@ -20,14 +20,29 @@ interface SmartDotDao {
     suspend fun clearAllClips()
 
     // NOTES ACTIONS
-    @Query("SELECT * FROM notes ORDER BY timestamp DESC")
+    @Query("SELECT * FROM notes ORDER BY pinned DESC, timestamp DESC")
     fun getAllNotesFlow(): Flow<List<NoteEntry>>
+
+    @Query("SELECT * FROM notes ORDER BY pinned DESC, timestamp DESC")
+    suspend fun getAllNotesSnapshot(): List<NoteEntry>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNote(note: NoteEntry)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNoteReturningId(note: NoteEntry): Long
+
     @Update
     suspend fun updateNote(note: NoteEntry)
+
+    @Query("UPDATE notes SET pinned = :pinned, timestamp = :timestamp WHERE id = :id")
+    suspend fun setNotePinned(id: Long, pinned: Boolean, timestamp: Long = System.currentTimeMillis())
+
+    @Query("SELECT * FROM notes WHERE cloudId = :cloudId LIMIT 1")
+    suspend fun getNoteByCloudId(cloudId: String): NoteEntry?
+
+    @Query("UPDATE notes SET cloudId = :cloudId WHERE id = :id")
+    suspend fun updateNoteCloudId(id: Long, cloudId: String)
 
     @Query("DELETE FROM notes WHERE id = :id")
     suspend fun deleteNoteById(id: Long)

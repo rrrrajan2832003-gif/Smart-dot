@@ -167,9 +167,9 @@ class SelectionToolbarUpgradeTest {
         val wordRow2 = root.findViewById<LinearLayout>(R.id.inline_word_row2)
         val wordButtons = (0 until wordRow1.childCount).map { wordRow1.getChildAt(it) } +
             (0 until wordRow2.childCount).map { wordRow2.getChildAt(it) }
-        assertEquals("Row 1 must have 5 icons", 5, wordRow1.childCount)
+        assertEquals("Row 1 must have 6 icons", 6, wordRow1.childCount)
         assertEquals("Row 2 must have 6 icons", 6, wordRow2.childCount)
-        assertEquals("Word toolbar must have all 11 icon buttons", 11, wordButtons.size)
+        assertEquals("Word toolbar must have all 12 icon buttons", 12, wordButtons.size)
         assertZeroTextViews(wordRow1)
         assertZeroTextViews(wordRow2)
 
@@ -279,6 +279,7 @@ class SelectionToolbarUpgradeTest {
             ToolbarAction.SEARCH,
             ToolbarAction.GOOGLE_LENS,
             ToolbarAction.SAVE_IMAGE,
+            ToolbarAction.COPY_IMAGE,
             ToolbarAction.COPY,
             ToolbarAction.SHARE,
             ToolbarAction.FULL_SCREEN_TRANSLATE
@@ -341,7 +342,7 @@ class SelectionToolbarUpgradeTest {
         val cutoutRow1 = root.findViewById<LinearLayout>(R.id.inline_cutout_row1)
         val cutoutRow2 = root.findViewById<LinearLayout>(R.id.inline_cutout_row2)
         val cutoutBar = root.findViewById<LinearLayout>(R.id.inline_cutout_action_bar)
-        assertEquals(5, cutoutRow1.childCount)
+        assertEquals(6, cutoutRow1.childCount)
         assertEquals(6, cutoutRow2.childCount)
         assertZeroTextViews(cutoutRow1)
         assertZeroTextViews(cutoutRow2)

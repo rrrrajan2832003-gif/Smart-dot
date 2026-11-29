@@ -356,9 +356,9 @@ class SmartDotTwelveUpgradesTest {
                 suppressedUntilField.getLong(detector) > 0L
             )
 
-            // BackTapDetector and its fields must no longer exist
+            // BackTapDetector is wired with lock-screen suppression and no wake lock
             val fieldNames = FloatingService::class.java.declaredFields.map { it.name }
-            assertFalse(fieldNames.contains("isBackTapListenerRegistered"))
+            assertTrue(fieldNames.contains("isBackTapListenerRegistered"))
             assertFalse(fieldNames.contains("backTapWakeLock"))
         } finally {
             controller.destroy()

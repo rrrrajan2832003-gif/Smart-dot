@@ -42,6 +42,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.database.NoteEntry
 import com.example.database.SmartDotDatabase
 import kotlinx.coroutines.CoroutineScope
@@ -402,6 +403,7 @@ object FloatingMiniApps {
             builtInZoomControls = true
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
             userAgentString = if (desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
         }
         runCatching {
@@ -446,18 +448,19 @@ object FloatingMiniApps {
         }
     }
 
-    private fun handleWebFileChooser(
+    private val activeInAppFileCallbacks = WeakHashMap<FloatingWindowManager.ManagedWindow, ValueCallback<Array<Uri>>>()
+
+    private fun cancelPendingInAppFileCallback(managedWindow: FloatingWindowManager.ManagedWindow?) {
+        if (managedWindow == null) return
+        val cb = activeInAppFileCallbacks.remove(managedWindow)
+        cb?.onReceiveValue(null)
+    }
+
+    private fun launchSystemWebFilePickerFallback(
         context: Context,
-        filePathCallback: ValueCallback<Array<Uri>>?,
+        filePathCallback: ValueCallback<Array<Uri>>,
         fileChooserParams: WebChromeClient.FileChooserParams?
     ): Boolean {
-        if (filePathCallback == null) return false
-        val stagedUri = pendingBrowserUploadImageUri
-        if (stagedUri != null) {
-            pendingBrowserUploadImageUri = null
-            filePathCallback.onReceiveValue(arrayOf(stagedUri))
-            return true
-        }
         ViewerPickerActivity.pendingWebFileCallback?.onReceiveValue(null)
         ViewerPickerActivity.pendingWebFileCallback = filePathCallback
         val acceptTypes = fileChooserParams?.acceptTypes
@@ -478,6 +481,308 @@ object FloatingMiniApps {
             ViewerPickerActivity.pendingWebFileCallback = null
             false
         }
+    }
+
+    private fun resolvePickedMediaUriForWeb(context: Context, item: FloatingGalleryMusicHelper.GalleryMediaItem): Uri {
+        val srcUri = item.uri
+        if (srcUri.scheme == "file") {
+            val filePath = srcUri.path
+            if (!filePath.isNullOrBlank()) {
+                val f = java.io.File(filePath)
+                if (f.exists()) {
+                    runCatching {
+                        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                    }
+                }
+            }
+        }
+        return runCatching {
+            val ext = item.displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                .takeIf { it.length in 1..6 } ?: "bin"
+            val dest = java.io.File(context.cacheDir, "inapp_upload_${System.currentTimeMillis()}.$ext")
+            context.contentResolver.openInputStream(srcUri)?.use { input ->
+                dest.outputStream().use { out -> input.copyTo(out) }
+            } ?: return srcUri
+            if (!dest.exists() || dest.length() == 0L) return srcUri
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
+        }.getOrDefault(srcUri)
+    }
+
+    private fun handleWebFileChooser(
+        context: Context,
+        managedWindow: FloatingWindowManager.ManagedWindow?,
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: WebChromeClient.FileChooserParams?
+    ): Boolean {
+        if (filePathCallback == null) return false
+        val stagedUri = pendingBrowserUploadImageUri
+        if (stagedUri != null) {
+            pendingBrowserUploadImageUri = null
+            filePathCallback.onReceiveValue(arrayOf(stagedUri))
+            return true
+        }
+        if (managedWindow == null) {
+            return launchSystemWebFilePickerFallback(context, filePathCallback, fileChooserParams)
+        }
+
+        // Cancel any earlier open in-app picker cleanly
+        cancelPendingInAppFileCallback(managedWindow)
+        val host = managedWindow.contentHost
+        host.findViewWithTag<View>("floating_web_file_picker")?.let { host.removeView(it) }
+        activeInAppFileCallbacks[managedWindow] = filePathCallback
+
+        val accent = managedWindow.accentColor
+        var settled = false
+        fun finishWith(uris: Array<Uri>?) {
+            if (settled) return
+            settled = true
+            activeInAppFileCallbacks.remove(managedWindow)
+            host.findViewWithTag<View>("floating_web_file_picker")?.let { host.removeView(it) }
+            filePathCallback.onReceiveValue(uris)
+        }
+
+        val overlay = LinearLayout(context).apply {
+            tag = "floating_web_file_picker"
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(context, 8f), dp(context, 8f), dp(context, 8f), dp(context, 8f))
+            setBackgroundColor(Color.parseColor("#F50B1220"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 6f)
+            }
+        }
+        header.addView(TextView(context).apply {
+            text = "Pick File Silently"
+            textSize = 13f
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val btnSystemPicker = TextView(context).apply {
+            tag = "fw_picker_browse_system"
+            text = "📁 Browse System Files"
+            textSize = 11f
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            setTextColor(Color.BLACK)
+            setPadding(dp(context, 8f), dp(context, 5f), dp(context, 8f), dp(context, 5f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(context, 8f).toFloat()
+                setColor(accent)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(context, 6f)
+            }
+            setOnClickListener {
+                if (settled) return@setOnClickListener
+                settled = true
+                activeInAppFileCallbacks.remove(managedWindow)
+                host.removeView(overlay)
+                if (!launchSystemWebFilePickerFallback(context, filePathCallback, fileChooserParams)) {
+                    filePathCallback.onReceiveValue(null)
+                }
+            }
+        }
+        val btnClosePicker = TextView(context).apply {
+            tag = "fw_picker_close"
+            text = "✕"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(dp(context, 8f), dp(context, 4f), dp(context, 8f), dp(context, 4f))
+            setOnClickListener { finishWith(null) }
+        }
+        header.addView(btnSystemPicker)
+        header.addView(btnClosePicker)
+
+        val acceptJoined = fileChooserParams?.acceptTypes?.joinToString(",")?.lowercase(Locale.ROOT).orEmpty()
+        var currentFilter = when {
+            acceptJoined.contains("image") && !acceptJoined.contains("video") ->
+                FloatingGalleryMusicHelper.GalleryFilter.PHOTOS
+            acceptJoined.contains("video") && !acceptJoined.contains("image") ->
+                FloatingGalleryMusicHelper.GalleryFilter.VIDEOS
+            acceptJoined.contains("audio") -> FloatingGalleryMusicHelper.GalleryFilter.AUDIO
+            else -> FloatingGalleryMusicHelper.GalleryFilter.ALL
+        }
+
+        val filterStrip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 6f)
+            }
+        }
+
+        val listCol = LinearLayout(context).apply {
+            tag = "fw_picker_list"
+            orientation = LinearLayout.VERTICAL
+        }
+        val listScroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            addView(listCol)
+        }
+
+        var loadedFiles: List<FloatingGalleryMusicHelper.GalleryMediaItem> =
+            FloatingGalleryMusicHelper.cachedAllFiles.orEmpty()
+
+        fun renderPickerRows() {
+            listCol.removeAllViews()
+            val filtered = loadedFiles.filter { item ->
+                when (currentFilter) {
+                    FloatingGalleryMusicHelper.GalleryFilter.ALL -> true
+                    FloatingGalleryMusicHelper.GalleryFilter.PHOTOS ->
+                        item.fileType == FloatingGalleryMusicHelper.GalleryFileType.IMAGE
+                    FloatingGalleryMusicHelper.GalleryFilter.VIDEOS ->
+                        item.fileType == FloatingGalleryMusicHelper.GalleryFileType.VIDEO
+                    FloatingGalleryMusicHelper.GalleryFilter.AUDIO ->
+                        item.fileType == FloatingGalleryMusicHelper.GalleryFileType.AUDIO
+                    else -> true
+                }
+            }.take(120)
+
+            if (filtered.isEmpty()) {
+                listCol.addView(TextView(context).apply {
+                    tag = "fw_picker_empty"
+                    text = "No matching media cached yet. Tap 'Browse System Files' above to pick any document or photo."
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    gravity = Gravity.CENTER
+                    setPadding(dp(context, 12f), dp(context, 20f), dp(context, 12f), dp(context, 20f))
+                })
+                return
+            }
+
+            filtered.forEachIndexed { idx, item ->
+                val badge = when (item.fileType) {
+                    FloatingGalleryMusicHelper.GalleryFileType.IMAGE -> "🖼"
+                    FloatingGalleryMusicHelper.GalleryFileType.VIDEO -> "🎬"
+                    FloatingGalleryMusicHelper.GalleryFileType.AUDIO -> "🎵"
+                    FloatingGalleryMusicHelper.GalleryFileType.APK -> "📦"
+                    FloatingGalleryMusicHelper.GalleryFileType.DOCUMENT -> "📄"
+                }
+                val row = LinearLayout(context).apply {
+                    tag = "fw_picker_item_$idx"
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(context, 8f), dp(context, 7f), dp(context, 8f), dp(context, 7f))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 8f).toFloat()
+                        setColor(Color.parseColor("#1E293B"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = dp(context, 5f)
+                    }
+                    setOnClickListener {
+                        val resolved = resolvePickedMediaUriForWeb(context, item)
+                        finishWith(arrayOf(resolved))
+                    }
+                }
+                row.addView(TextView(context).apply {
+                    text = badge
+                    textSize = 15f
+                    setPadding(0, 0, dp(context, 8f), 0)
+                })
+                val col = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(TextView(context).apply {
+                    text = item.displayName
+                    textSize = 12f
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                col.addView(TextView(context).apply {
+                    text = item.folderName
+                    textSize = 10f
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                row.addView(col)
+                listCol.addView(row)
+            }
+        }
+
+        val filterDefs = listOf(
+            FloatingGalleryMusicHelper.GalleryFilter.ALL to "All",
+            FloatingGalleryMusicHelper.GalleryFilter.PHOTOS to "Photos",
+            FloatingGalleryMusicHelper.GalleryFilter.VIDEOS to "Videos",
+            FloatingGalleryMusicHelper.GalleryFilter.AUDIO to "Audio"
+        )
+        fun renderFilterChips() {
+            filterStrip.removeAllViews()
+            filterDefs.forEach { (f, title) ->
+                val selected = currentFilter == f
+                filterStrip.addView(TextView(context).apply {
+                    tag = "fw_picker_filter_${title.lowercase(Locale.ROOT)}"
+                    text = title
+                    textSize = 11f
+                    setTextColor(if (selected) Color.BLACK else Color.WHITE)
+                    setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                    setPadding(dp(context, 10f), dp(context, 5f), dp(context, 10f), dp(context, 5f))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 10f).toFloat()
+                        setColor(if (selected) accent else Color.parseColor("#1E293B"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = dp(context, 6f)
+                    }
+                    setOnClickListener {
+                        currentFilter = f
+                        renderFilterChips()
+                        renderPickerRows()
+                    }
+                })
+            }
+        }
+
+        renderFilterChips()
+        renderPickerRows()
+
+        overlay.addView(header)
+        overlay.addView(filterStrip)
+        overlay.addView(listScroll)
+        host.addView(overlay)
+
+        CoroutineScope(Dispatchers.IO).launch {
+            val fresh = FloatingGalleryMusicHelper.queryAllFiles(context)
+            withContext(Dispatchers.Main) {
+                if (!settled && overlay.isAttachedToWindow) {
+                    loadedFiles = fresh
+                    renderPickerRows()
+                }
+            }
+        }
+        return true
     }
 
     /**
@@ -860,6 +1165,7 @@ object FloatingMiniApps {
                 val newIdx = tabs.size
                 val wv = createBrowserWebView(
                     context = context,
+                    managedWindow = managed,
                     etUrl = etUrl,
                     desktopMode = isDesktopMode,
                     isAdBlockEnabled = { isAdBlockEnabled },
@@ -1105,6 +1411,7 @@ object FloatingMiniApps {
             val startUrl = normalizeBrowserInput(initialUrl)
             val firstWebView = createBrowserWebView(
                 context = context,
+                managedWindow = managed,
                 etUrl = etUrl,
                 desktopMode = isDesktopMode,
                 isAdBlockEnabled = { isAdBlockEnabled },
@@ -1166,6 +1473,7 @@ object FloatingMiniApps {
             }
 
             val cleanup: () -> Unit = {
+                cancelPendingInAppFileCallback(managed)
                 browserNavigators.remove(managed.rootView)
                 pendingBrowserUploadImageUri = null
                 pendingBrowserUploadImageBase64 = null
@@ -1192,6 +1500,54 @@ object FloatingMiniApps {
         return managedWin
     }
 
+    internal fun getWhatsAppMetaAiOpenScript(): String = """
+        (function() {
+            if (window.__smartDotMetaAiOpened) return 'already';
+            var direct = document.querySelector(
+                'button[aria-label*="Meta AI" i], [title*="Meta AI" i], div[role="button"][aria-label*="Meta AI" i], [data-testid*="meta-ai" i]'
+            );
+            if (direct) {
+                window.__smartDotMetaAiOpened = true;
+                direct.click();
+                return 'clicked_direct';
+            }
+            var spans = Array.from(document.querySelectorAll('span[title], div[role="listitem"] span, span'));
+            var match = spans.find(function(s) {
+                var txt = (s.textContent || '').trim();
+                return txt === 'Meta AI' || txt === 'Meta AI Chat';
+            });
+            if (match) {
+                window.__smartDotMetaAiOpened = true;
+                var row = match.closest('[role="listitem"], [role="row"], [tabindex], button') || match;
+                row.click();
+                return 'clicked_chat';
+            }
+            return 'not_found';
+        })();
+    """.trimIndent()
+
+    fun openWhatsAppMetaAi(
+        context: Context,
+        manager: FloatingWindowManager,
+        accentColor: Int
+    ): FloatingWindowManager.ManagedWindow? {
+        val alreadyOpen = manager.hasWindow("floating_whatsapp")
+        val win = openFloatingSocialApp(
+            context = context,
+            manager = manager,
+            accentColor = accentColor,
+            appId = "whatsapp",
+            openMetaAi = true
+        )
+        if (alreadyOpen && win != null) {
+            win.contentHost.findViewWithTag<WebView>("fw_social_webview_whatsapp")?.let { wv ->
+                wv.evaluateJavascript("window.__smartDotMetaAiOpened = false; " + getWhatsAppMetaAiOpenScript(), null)
+                Toast.makeText(context, "Opening WhatsApp Meta AI...", Toast.LENGTH_SHORT).show()
+            }
+        }
+        return win
+    }
+
     /**
      * Opens popular social & communication apps (WhatsApp, Instagram, Facebook, Telegram, Gmail)
      * directly inside SmartDot's own resizable Floating WebView window with persistent cookies/session,
@@ -1204,7 +1560,8 @@ object FloatingMiniApps {
         accentColor: Int,
         appId: String,
         overrideUrl: String? = null,
-        overrideTitle: String? = null
+        overrideTitle: String? = null,
+        openMetaAi: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
         data class SocialSpec(
             val windowId: String,
@@ -1264,6 +1621,7 @@ object FloatingMiniApps {
         ) { managed ->
             var isDesktopMode = spec.defaultDesktop
             var lastKnownUrl = spec.url
+            var pendingMetaAiTrigger = openMetaAi && appId == "whatsapp"
 
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_social_webview_$appId"
@@ -1274,6 +1632,7 @@ object FloatingMiniApps {
                     settings.setSupportZoom(true)
                     settings.builtInZoomControls = true
                     settings.displayZoomControls = false
+                    settings.cacheMode = WebSettings.LOAD_DEFAULT
                     setInitialScale(65)
                 }
                 webViewClient = object : WebViewClient() {
@@ -1284,6 +1643,21 @@ object FloatingMiniApps {
                             addBrowserHistory(context, view?.title ?: spec.title, url)
                         }
                         runCatching { CookieManager.getInstance().flush() }
+                        if (pendingMetaAiTrigger && view != null && url?.contains("whatsapp.com", ignoreCase = true) == true) {
+                            val js = getWhatsAppMetaAiOpenScript()
+                            view.evaluateJavascript(js) { res ->
+                                if (res?.contains("clicked") == true) {
+                                    pendingMetaAiTrigger = false
+                                }
+                            }
+                            view.postDelayed({
+                                if (pendingMetaAiTrigger) {
+                                    view.evaluateJavascript(js) {
+                                        pendingMetaAiTrigger = false
+                                    }
+                                }
+                            }, 1200L)
+                        }
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -1291,7 +1665,7 @@ object FloatingMiniApps {
                         webView: WebView?,
                         filePathCallback: ValueCallback<Array<Uri>>?,
                         fileChooserParams: FileChooserParams?
-                    ): Boolean = handleWebFileChooser(context, filePathCallback, fileChooserParams)
+                    ): Boolean = handleWebFileChooser(context, managed, filePathCallback, fileChooserParams)
 
                     override fun onPermissionRequest(request: PermissionRequest?) {
                         if (request != null) grantWebPermissionsIfPermitted(context, request)
@@ -1323,45 +1697,64 @@ object FloatingMiniApps {
                     managed.updateMenuItemLabel("fw_social_mode_toggle_$appId", modeLabel, accentColor)
                 } else {
                     socialMenuInitialized = true
-                    managed.setMenuItems(
-                        listOf(
-                            FloatingWindowManager.WindowMenuItem("back", "← Go back", "fw_social_back_$appId") {
-                                if (webView.canGoBack()) webView.goBack()
-                            },
-                            FloatingWindowManager.WindowMenuItem("forward", "→ Go forward", "fw_social_forward_$appId") {
-                                if (webView.canGoForward()) webView.goForward()
-                            },
-                            FloatingWindowManager.WindowMenuItem("reload", "↻ Reload", "fw_social_reload_$appId") {
-                                webView.reload()
-                            },
+                    val menuItems = mutableListOf(
+                        FloatingWindowManager.WindowMenuItem("back", "← Go back", "fw_social_back_$appId") {
+                            if (webView.canGoBack()) webView.goBack()
+                        },
+                        FloatingWindowManager.WindowMenuItem("forward", "→ Go forward", "fw_social_forward_$appId") {
+                            if (webView.canGoForward()) webView.goForward()
+                        },
+                        FloatingWindowManager.WindowMenuItem("reload", "↻ Reload", "fw_social_reload_$appId") {
+                            webView.reload()
+                        },
+                        FloatingWindowManager.WindowMenuItem(
+                            id = "bookmark",
+                            label = starLabel,
+                            tag = "fw_social_bookmark_$appId",
+                            closeOnTap = false
+                        ) {
+                            val title = webView.title?.takeIf { it.isNotBlank() } ?: spec.title
+                            toggleBrowserBookmark(context, title, lastKnownUrl)
+                            refreshSocialMenu()
+                        },
+                        FloatingWindowManager.WindowMenuItem("copy_url", "📋 Copy URL", "fw_social_copy_url_$appId") {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("URL", webView.url ?: lastKnownUrl))
+                            Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
+                        },
+                        FloatingWindowManager.WindowMenuItem(
+                            id = "desktop_mode",
+                            label = modeLabel,
+                            tag = "fw_social_mode_toggle_$appId",
+                            textColor = accentColor
+                        ) {
+                            isDesktopMode = !isDesktopMode
+                            webView.settings.apply {
+                                userAgentString = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                                useWideViewPort = true
+                                loadWithOverviewMode = isDesktopMode
+                            }
+                            webView.setInitialScale(if (isDesktopMode) 65 else 0)
+                            webView.reload()
+                            refreshSocialMenu()
+                        }
+                    )
+                    if (appId == "whatsapp") {
+                        menuItems.add(
                             FloatingWindowManager.WindowMenuItem(
-                                id = "bookmark",
-                                label = starLabel,
-                                tag = "fw_social_bookmark_$appId",
-                                closeOnTap = false
+                                id = "meta_ai",
+                                label = "🤖 Open Meta AI Chat",
+                                tag = "fw_whatsapp_meta_ai",
+                                textColor = Color.parseColor("#38BDF8")
                             ) {
-                                val title = webView.title?.takeIf { it.isNotBlank() } ?: spec.title
-                                toggleBrowserBookmark(context, title, lastKnownUrl)
-                                refreshSocialMenu()
-                            },
-                            FloatingWindowManager.WindowMenuItem("copy_url", "📋 Copy URL", "fw_social_copy_url_$appId") {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("URL", webView.url ?: lastKnownUrl))
-                                Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
-                            },
-                            FloatingWindowManager.WindowMenuItem(
-                                id = "desktop_mode",
-                                label = modeLabel,
-                                tag = "fw_social_mode_toggle_$appId",
-                                textColor = accentColor
-                            ) {
-                                isDesktopMode = !isDesktopMode
-                                webView.settings.userAgentString = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
-                                webView.reload()
-                                refreshSocialMenu()
+                                webView.evaluateJavascript(
+                                    "window.__smartDotMetaAiOpened = false; " + getWhatsAppMetaAiOpenScript(),
+                                    null
+                                )
                             }
                         )
-                    )
+                    }
+                    managed.setMenuItems(menuItems)
                 }
             }
             refreshSocialMenu()
@@ -1369,6 +1762,7 @@ object FloatingMiniApps {
             webView.loadUrl(spec.url)
 
             val cleanup: () -> Unit = {
+                cancelPendingInAppFileCallback(managed)
                 ViewerPickerActivity.pendingWebFileCallback?.onReceiveValue(null)
                 ViewerPickerActivity.pendingWebFileCallback = null
                 runCatching { CookieManager.getInstance().flush() }
@@ -1607,6 +2001,7 @@ object FloatingMiniApps {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createBrowserWebView(
         context: Context,
+        managedWindow: FloatingWindowManager.ManagedWindow? = null,
         etUrl: EditText,
         desktopMode: Boolean = false,
         isAdBlockEnabled: () -> Boolean = { true },
@@ -1696,7 +2091,7 @@ object FloatingMiniApps {
                     webView: WebView?,
                     filePathCallback: ValueCallback<Array<Uri>>?,
                     fileChooserParams: FileChooserParams?
-                ): Boolean = handleWebFileChooser(context, filePathCallback, fileChooserParams)
+                ): Boolean = handleWebFileChooser(context, managedWindow, filePathCallback, fileChooserParams)
             }
         }
     }
@@ -1999,9 +2394,13 @@ object FloatingMiniApps {
                 }
             }
 
-            val inputRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            val composeBox = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(context, 8f), dp(context, 6f), dp(context, 8f), dp(context, 6f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 10f).toFloat()
+                    setColor(Color.parseColor("#1E293B"))
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -2019,29 +2418,49 @@ object FloatingMiniApps {
                 isFocusable = true
                 isFocusableInTouchMode = true
                 isLongClickable = true
-                setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(context, 10f).toFloat()
-                    setColor(Color.parseColor("#1E293B"))
+                background = null
+                setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), dp(context, 4f))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(context, 4f)
                 }
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(context, 6f)
-                }
+            }
+
+            val saveRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             }
 
             val btnSave = Button(context).apply {
                 tag = "fw_notes_save"
                 text = "Save"
-                textSize = 11.5f
+                textSize = 11f
+                isAllCaps = false
                 setTextColor(Color.BLACK)
                 backgroundTintList = null
+                minHeight = 0
+                minimumHeight = 0
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(context, 14f), dp(context, 4f), dp(context, 14f), dp(context, 4f))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context, 8f).toFloat()
                     setColor(accentColor)
                 }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(context, 30f)
+                )
             }
-            inputRow.addView(etNote)
-            inputRow.addView(btnSave)
+            saveRow.addView(btnSave)
+            composeBox.addView(etNote)
+            composeBox.addView(saveRow)
 
             fun clearEditMode() {
                 editingNote = null
@@ -2068,7 +2487,7 @@ object FloatingMiniApps {
 
             mainView.addView(editBanner)
             mainView.addView(etTitle)
-            mainView.addView(inputRow)
+            mainView.addView(composeBox)
             mainView.addView(scroller)
 
             // --- Dedicated Reader / Editor View (expands when tapping any 1-line note row) ---
@@ -2193,25 +2612,40 @@ object FloatingMiniApps {
                 }
                 addView(etReaderContent)
             }
+            val readerSaveRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
             val btnReaderSave = Button(context).apply {
                 tag = "fw_notes_reader_save"
                 text = "Update Note"
-                textSize = 12.5f
+                textSize = 11.5f
+                isAllCaps = false
                 setTextColor(Color.BLACK)
                 backgroundTintList = null
+                minHeight = 0
+                minimumHeight = 0
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(context, 14f), dp(context, 5f), dp(context, 14f), dp(context, 5f))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context, 8f).toFloat()
                     setColor(accentColor)
                 }
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(context, 40f)
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(context, 34f)
                 )
             }
+            readerSaveRow.addView(btnReaderSave)
             readerView.addView(readerTopBar)
             readerView.addView(etReaderTitle)
             readerView.addView(readerScroll)
-            readerView.addView(btnReaderSave)
+            readerView.addView(readerSaveRow)
 
             fun closeReaderView() {
                 readerNote = null
@@ -2241,8 +2675,11 @@ object FloatingMiniApps {
             val notesJob = Job(serviceScope.coroutineContext[Job])
             val windowScope = CoroutineScope(Dispatchers.Main + notesJob)
 
-            managed.setMenuItems(
-                listOf(
+            lateinit var refreshNotesMenu: () -> Unit
+            refreshNotesMenu = {
+                val signedIn = NotesCloudRepository.isSignedIn(context)
+                val emailLabel = NotesCloudRepository.getSignedInEmail(context)?.take(24).orEmpty()
+                val menuItems = mutableListOf(
                     FloatingWindowManager.WindowMenuItem("new_note", "+ New Note", "fw_notes_menu_new") {
                         closeReaderView()
                         clearEditMode()
@@ -2262,7 +2699,73 @@ object FloatingMiniApps {
                         }
                     }
                 )
-            )
+                if (!signedIn) {
+                    menuItems.add(
+                        FloatingWindowManager.WindowMenuItem(
+                            id = "google_signin",
+                            label = "☁️ Sign in with Google",
+                            tag = "fw_notes_menu_google_signin",
+                            textColor = Color.parseColor("#38BDF8")
+                        ) {
+                            GoogleSignInActivity.launch(context) { user, error ->
+                                if (user != null) {
+                                    Toast.makeText(context, "Signed in: ${user.email ?: "Google"}", Toast.LENGTH_SHORT).show()
+                                    refreshNotesMenu()
+                                    windowScope.launch(Dispatchers.IO) {
+                                        val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                        NotesCloudRepository.syncNotesWithDao(context, dao)
+                                    }
+                                } else if (!error.isNullOrBlank()) {
+                                    Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    )
+                } else {
+                    menuItems.add(
+                        FloatingWindowManager.WindowMenuItem(
+                            id = "cloud_sync",
+                            label = "🔄 Sync Notes Now",
+                            tag = "fw_notes_menu_cloud_sync",
+                            textColor = Color.parseColor("#34D399")
+                        ) {
+                            windowScope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                    NotesCloudRepository.syncNotesWithDao(context, dao)
+                                }
+                                res.onSuccess { count ->
+                                    Toast.makeText(context, "Notes synced ($count)", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "Sync failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    )
+                    menuItems.add(
+                        FloatingWindowManager.WindowMenuItem(
+                            id = "google_signout",
+                            label = if (emailLabel.isNotBlank()) "🚪 Sign Out ($emailLabel)" else "🚪 Sign Out",
+                            tag = "fw_notes_menu_google_signout",
+                            textColor = Color.parseColor("#F87171")
+                        ) {
+                            NotesCloudRepository.signOut(context, windowScope) {
+                                refreshNotesMenu()
+                                Toast.makeText(context, "Signed out of Google Backup", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                }
+                managed.setMenuItems(menuItems)
+            }
+            refreshNotesMenu()
+
+            if (NotesCloudRepository.isSignedIn(context)) {
+                windowScope.launch(Dispatchers.IO) {
+                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                    NotesCloudRepository.syncNotesWithDao(context, dao)
+                }
+            }
 
             btnReaderCopy.setOnClickListener {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2279,6 +2782,9 @@ object FloatingMiniApps {
                 windowScope.launch {
                     withContext(Dispatchers.IO) {
                         SmartDotDatabase.getDatabase(context).smartDotDao().deleteNoteById(target.id)
+                        if (target.cloudId.isNotBlank() && NotesCloudRepository.isSignedIn(context)) {
+                            NotesCloudRepository.deleteNoteFromCloud(context, target.cloudId)
+                        }
                     }
                 }
             }
@@ -2292,15 +2798,18 @@ object FloatingMiniApps {
                     return@setOnClickListener
                 }
                 closeReaderView()
+                val updated = target.copy(
+                    title = titleTxt,
+                    content = bodyTxt,
+                    timestamp = System.currentTimeMillis()
+                )
                 windowScope.launch {
                     withContext(Dispatchers.IO) {
-                        SmartDotDatabase.getDatabase(context).smartDotDao().updateNote(
-                            target.copy(
-                                title = titleTxt,
-                                content = bodyTxt,
-                                timestamp = System.currentTimeMillis()
-                            )
-                        )
+                        val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                        dao.updateNote(updated)
+                        if (NotesCloudRepository.isSignedIn(context)) {
+                            NotesCloudRepository.upsertNoteToCloud(context, dao, updated)
+                        }
                     }
                 }
             }
@@ -2318,15 +2827,22 @@ object FloatingMiniApps {
                     withContext(Dispatchers.IO) {
                         val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
                         if (activeEdit != null) {
-                            dao.updateNote(
-                                activeEdit.copy(
-                                    title = titleTxt,
-                                    content = txt,
-                                    timestamp = System.currentTimeMillis()
-                                )
+                            val updated = activeEdit.copy(
+                                title = titleTxt,
+                                content = txt,
+                                timestamp = System.currentTimeMillis()
                             )
+                            dao.updateNote(updated)
+                            if (NotesCloudRepository.isSignedIn(context)) {
+                                NotesCloudRepository.upsertNoteToCloud(context, dao, updated)
+                            }
                         } else {
-                            dao.insertNote(NoteEntry(title = titleTxt, content = txt))
+                            val now = System.currentTimeMillis()
+                            val newEntry = NoteEntry(title = titleTxt, content = txt, timestamp = now)
+                            val insertedId = dao.insertNoteReturningId(newEntry)
+                            if (NotesCloudRepository.isSignedIn(context)) {
+                                NotesCloudRepository.upsertNoteToCloud(context, dao, newEntry.copy(id = insertedId))
+                            }
                         }
                     }
                 }
@@ -2356,7 +2872,7 @@ object FloatingMiniApps {
                                 setPadding(dp(context, 10f), dp(context, 9f), dp(context, 8f), dp(context, 9f))
                                 background = GradientDrawable().apply {
                                     cornerRadius = dp(context, 8f).toFloat()
-                                    setColor(Color.parseColor("#1E293B"))
+                                    setColor(if (note.pinned) Color.parseColor("#172554") else Color.parseColor("#1E293B"))
                                 }
                                 layoutParams = LinearLayout.LayoutParams(
                                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2379,12 +2895,37 @@ object FloatingMiniApps {
                                 ellipsize = TextUtils.TruncateAt.END
                                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                             }
+                            val btnPin = TextView(context).apply {
+                                tag = "fw_note_pin_${note.id}"
+                                text = "📌"
+                                textSize = 11.5f
+                                alpha = if (note.pinned) 1.0f else 0.4f
+                                contentDescription = if (note.pinned) "Unpin note" else "Pin note"
+                                setPadding(dp(context, 6f), dp(context, 4f), dp(context, 4f), dp(context, 4f))
+                                setOnClickListener {
+                                    val newPinned = !note.pinned
+                                    val now = System.currentTimeMillis()
+                                    windowScope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                            dao.setNotePinned(note.id, newPinned, now)
+                                            if (NotesCloudRepository.isSignedIn(context)) {
+                                                NotesCloudRepository.upsertNoteToCloud(
+                                                    context,
+                                                    dao,
+                                                    note.copy(pinned = newPinned, timestamp = now)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             val btnCopy = TextView(context).apply {
                                 text = "Copy"
                                 textSize = 10.5f
                                 setTextColor(accentColor)
-                                setPadding(dp(context, 8f), dp(context, 4f), dp(context, 8f), dp(context, 4f))
+                                setPadding(dp(context, 6f), dp(context, 4f), dp(context, 6f), dp(context, 4f))
                                 setOnClickListener {
                                     val combined = if (note.title.isNotBlank()) "${note.title}\n${note.content}" else note.content
                                     clipboard.setPrimaryClip(ClipData.newPlainText("Note", combined))
@@ -2402,11 +2943,15 @@ object FloatingMiniApps {
                                     windowScope.launch {
                                         withContext(Dispatchers.IO) {
                                             SmartDotDatabase.getDatabase(context).smartDotDao().deleteNoteById(note.id)
+                                            if (note.cloudId.isNotBlank() && NotesCloudRepository.isSignedIn(context)) {
+                                                NotesCloudRepository.deleteNoteFromCloud(context, note.cloudId)
+                                            }
                                         }
                                     }
                                 }
                             }
                             row.addView(tvSingleTitle)
+                            row.addView(btnPin)
                             row.addView(btnCopy)
                             row.addView(btnDel)
                             listContainer.addView(row)
@@ -2980,7 +3525,7 @@ object FloatingMiniApps {
                         webView: WebView?,
                         filePathCallback: ValueCallback<Array<Uri>>?,
                         fileChooserParams: FileChooserParams?
-                    ): Boolean = handleWebFileChooser(context, filePathCallback, fileChooserParams)
+                    ): Boolean = handleWebFileChooser(context, managed, filePathCallback, fileChooserParams)
 
                     override fun onPermissionRequest(request: PermissionRequest?) {
                         if (request != null) grantWebPermissionsIfPermitted(context, request)
@@ -3045,6 +3590,7 @@ object FloatingMiniApps {
             webView.loadUrl(targetUrl)
 
             val cleanup: () -> Unit = {
+                cancelPendingInAppFileCallback(managed)
                 ViewerPickerActivity.pendingWebFileCallback?.onReceiveValue(null)
                 ViewerPickerActivity.pendingWebFileCallback = null
                 runCatching { CookieManager.getInstance().flush() }

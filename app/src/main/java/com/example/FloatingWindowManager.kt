@@ -86,7 +86,9 @@ class FloatingWindowManager(
         internal var menuHeaderContainer: LinearLayout? = null,
         internal var menuBackdrop: View? = null,
         internal var keyboardLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null,
-        internal var preKeyboardY: Int? = null
+        internal var preKeyboardY: Int? = null,
+        internal var preKeyboardHeight: Int? = null,
+        internal var titleAccessoryContainer: LinearLayout? = null
     ) {
         private val density = rootView.resources.displayMetrics.density.coerceAtLeast(1f)
 
@@ -164,6 +166,17 @@ class FloatingWindowManager(
 
         fun setMenuHeaderView(view: View?) {
             val container = menuHeaderContainer ?: return
+            container.removeAllViews()
+            if (view != null) {
+                container.visibility = View.VISIBLE
+                container.addView(view)
+            } else {
+                container.visibility = View.GONE
+            }
+        }
+
+        fun setTitleAccessoryView(view: View?) {
+            val container = titleAccessoryContainer ?: return
             container.removeAllViews()
             if (view != null) {
                 container.visibility = View.VISIBLE
@@ -371,6 +384,17 @@ class FloatingWindowManager(
             }
         }
 
+        val titleAccessoryContainer = LinearLayout(context).apply {
+            tag = "fw_title_accessory_$windowId"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
         val btnMinimize = createChromeBtn("min", "fw_btn_minimize_$windowId", "Minimize $title")
         val btnMaximize = createChromeBtn("max", "fw_btn_maximize_$windowId", "Maximize or restore $title")
         val btnClose = createChromeBtn("close", "fw_btn_close_$windowId", "Close $title")
@@ -378,6 +402,7 @@ class FloatingWindowManager(
         titleBar.addView(btnMenu)
         titleBar.addView(iconView)
         titleBar.addView(titleView)
+        titleBar.addView(titleAccessoryContainer)
         titleBar.addView(btnMinimize)
         titleBar.addView(btnMaximize)
         titleBar.addView(btnClose)
@@ -562,7 +587,8 @@ class FloatingWindowManager(
             layoutParams = lp,
             savedBounds = WindowBounds(initialX, initialY, defaultW, defaultH),
             menuHeaderContainer = menuHeaderContainer,
-            menuBackdrop = menuBackdrop
+            menuBackdrop = menuBackdrop,
+            titleAccessoryContainer = titleAccessoryContainer
         )
         managedRef = managed
 
@@ -708,10 +734,13 @@ class FloatingWindowManager(
                             moved = true
                         }
                         val metrics = context.resources.displayMetrics
-                        val maxX = (metrics.widthPixels - lp.width).coerceAtLeast(0)
-                        val maxY = (metrics.heightPixels - lp.height).coerceAtLeast(0)
-                        lp.x = (startX + dx.toInt()).coerceIn(0, maxX)
-                        lp.y = (startY + dy.toInt()).coerceIn(0, maxY)
+                        val insets = getSystemBarInsets(managed.rootView)
+                        val minX = insets.left
+                        val minY = insets.top
+                        val maxX = (metrics.widthPixels - insets.right - lp.width).coerceAtLeast(minX)
+                        val maxY = (metrics.heightPixels - insets.bottom - lp.height).coerceAtLeast(minY)
+                        lp.x = (startX + dx.toInt()).coerceIn(minX, maxX)
+                        lp.y = (startY + dy.toInt()).coerceIn(minY, maxY)
                         managed.savedBounds.x = lp.x
                         managed.savedBounds.y = lp.y
                         runCatching { windowManager.updateViewLayout(root, lp) }
@@ -752,10 +781,11 @@ class FloatingWindowManager(
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val metrics = context.resources.displayMetrics
+                        val insets = getSystemBarInsets(managed.rootView)
                         val minW = (210 * density).toInt()
                         val minH = (220 * density).toInt()
-                        val maxW = (metrics.widthPixels - lp.x - 8).coerceAtLeast(minW)
-                        val maxH = (metrics.heightPixels - lp.y - 16).coerceAtLeast(minH)
+                        val maxW = (metrics.widthPixels - insets.right - lp.x - 8).coerceAtLeast(minW)
+                        val maxH = (metrics.heightPixels - insets.bottom - lp.y - 8).coerceAtLeast(minH)
                         lp.width = (startW + (event.rawX - downRawX).toInt()).coerceIn(minW, maxW)
                         lp.height = (startH + (event.rawY - downRawY).toInt()).coerceIn(minH, maxH)
                         managed.savedBounds.width = lp.width
@@ -784,6 +814,24 @@ class FloatingWindowManager(
         }
     }
 
+    fun getSystemBarInsets(anchor: View? = null): Rect {
+        val rootInsets = anchor?.let { ViewCompat.getRootWindowInsets(it) }
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        if (rootInsets != null) {
+            return Rect(rootInsets.left, rootInsets.top, rootInsets.right, rootInsets.bottom)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wmInsets = runCatching {
+                windowManager.currentWindowMetrics.windowInsets
+                    .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars())
+            }.getOrNull()
+            if (wmInsets != null) {
+                return Rect(wmInsets.left, wmInsets.top, wmInsets.right, wmInsets.bottom)
+            }
+        }
+        return Rect(0, 0, 0, 0)
+    }
+
     fun handleKeyboardHeightChanged(
         managed: ManagedWindow,
         keyboardHeightPx: Int,
@@ -791,21 +839,45 @@ class FloatingWindowManager(
     ) {
         if (managed.isMinimized) return
         val lp = managed.layoutParams
+        val insets = getSystemBarInsets(managed.rootView)
         if (keyboardHeightPx > 0) {
             if (managed.preKeyboardY == null) {
                 managed.preKeyboardY = lp.y
             }
-            val targetY = maxOf(20, screenHeightPx - keyboardHeightPx - lp.height - 24)
-            if (lp.y > targetY) {
-                lp.y = targetY
+            if (managed.preKeyboardHeight == null) {
+                managed.preKeyboardHeight = lp.height
+            }
+            val topSnapY = insets.top + (8 * density).toInt()
+            val minAllowedH = (200 * density).toInt()
+            val bottomLimit = (screenHeightPx - keyboardHeightPx - (8 * density).toInt())
+                .coerceAtLeast(topSnapY + minAllowedH)
+            val savedH = managed.preKeyboardHeight ?: lp.height
+            val clampedH = if (topSnapY + savedH > bottomLimit) {
+                (bottomLimit - topSnapY).coerceAtLeast(minAllowedH)
+            } else {
+                savedH
+            }
+            if (lp.y != topSnapY || lp.height != clampedH) {
+                lp.y = topSnapY
+                lp.height = clampedH
                 runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
             }
         } else {
             val restoreY = managed.preKeyboardY
-            if (restoreY != null) {
+            val restoreH = managed.preKeyboardHeight
+            if (restoreY != null || restoreH != null) {
                 managed.preKeyboardY = null
-                if (lp.y != restoreY) {
+                managed.preKeyboardHeight = null
+                var changed = false
+                if (restoreY != null && lp.y != restoreY) {
                     lp.y = restoreY
+                    changed = true
+                }
+                if (restoreH != null && lp.height != restoreH) {
+                    lp.height = restoreH
+                    changed = true
+                }
+                if (changed) {
                     runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
                 }
             }
@@ -814,16 +886,21 @@ class FloatingWindowManager(
 
     fun toggleMaximize(managed: ManagedWindow) {
         val metrics = context.resources.displayMetrics
+        val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
         if (!managed.isMaximized) {
             managed.savedBounds.x = lp.x
             managed.savedBounds.y = lp.y
             managed.savedBounds.width = lp.width
             managed.savedBounds.height = lp.height
-            lp.x = (8 * density).toInt()
-            lp.y = (32 * density).toInt()
-            lp.width = (metrics.widthPixels - (16 * density).toInt()).coerceAtLeast(240)
-            lp.height = (metrics.heightPixels * 0.84f).toInt().coerceAtLeast(320)
+            val marginH = (8 * density).toInt()
+            val safeTop = maxOf(insets.top + marginH, (24 * density).toInt())
+            val safeBottom = insets.bottom + marginH
+            lp.x = insets.left + marginH
+            lp.y = safeTop
+            lp.width = (metrics.widthPixels - insets.left - insets.right - marginH * 2).coerceAtLeast(240)
+            val maxSafeH = (metrics.heightPixels - safeTop - safeBottom).coerceAtLeast(320)
+            lp.height = (metrics.heightPixels * 0.84f).toInt().coerceIn(320, maxSafeH)
             managed.isMaximized = true
         } else {
             lp.x = managed.savedBounds.x
@@ -837,10 +914,15 @@ class FloatingWindowManager(
 
     fun toggleFullscreen(managed: ManagedWindow) {
         val metrics = context.resources.displayMetrics
+        val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
-        val scrW = metrics.widthPixels.coerceAtLeast(240)
-        val scrH = metrics.heightPixels.coerceAtLeast(320)
-        val alreadyFull = managed.isMaximized && lp.x == 0 && lp.y == 0 && lp.width >= scrW && lp.height >= scrH
+        val scrW = (metrics.widthPixels - insets.left - insets.right).coerceAtLeast(240)
+        val scrH = (metrics.heightPixels - insets.top - insets.bottom).coerceAtLeast(320)
+        val alreadyFull = managed.isMaximized &&
+            lp.x == insets.left &&
+            lp.y == insets.top &&
+            lp.width >= scrW &&
+            lp.height >= scrH
         if (!alreadyFull) {
             if (!managed.isMaximized) {
                 managed.savedBounds.x = lp.x
@@ -848,8 +930,8 @@ class FloatingWindowManager(
                 managed.savedBounds.width = lp.width
                 managed.savedBounds.height = lp.height
             }
-            lp.x = 0
-            lp.y = 0
+            lp.x = insets.left
+            lp.y = insets.top
             lp.width = scrW
             lp.height = scrH
             managed.isMaximized = true

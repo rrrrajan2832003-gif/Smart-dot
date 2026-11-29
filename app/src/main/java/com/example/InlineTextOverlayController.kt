@@ -119,7 +119,9 @@ class InlineTextOverlayController(
         onWordLensClicked: (() -> Unit)? = null,
         onCutoutLensClicked: ((cutoutRect: RectF, viewW: Int, viewH: Int) -> Unit)? = null,
         onWordBrowserAiClicked: ((query: String, question: String) -> Unit)? = null,
-        onCutoutBrowserAiClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null
+        onCutoutBrowserAiClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null,
+        onCopyFullImageToClipboardClicked: (() -> Unit)? = null,
+        onCutoutCopyImageToClipboardClicked: ((cutoutRect: RectF, viewW: Int, viewH: Int) -> Unit)? = null
     ) {
         val refs = setupBaseOverlay(
             mode = OverlayMode.COPY,
@@ -152,7 +154,9 @@ class InlineTextOverlayController(
             onWordLensClicked = onWordLensClicked,
             onCutoutLensClicked = onCutoutLensClicked,
             onWordBrowserAiClicked = onWordBrowserAiClicked,
-            onCutoutBrowserAiClicked = onCutoutBrowserAiClicked
+            onCutoutBrowserAiClicked = onCutoutBrowserAiClicked,
+            onCopyFullImageToClipboardClicked = onCopyFullImageToClipboardClicked,
+            onCutoutCopyImageToClipboardClicked = onCutoutCopyImageToClipboardClicked
         ) ?: return
 
         val (root, selView, controlsPill, wordActionBar, copyBtn) = refs
@@ -318,7 +322,9 @@ class InlineTextOverlayController(
         onWordLensClicked: (() -> Unit)? = null,
         onCutoutLensClicked: ((RectF, Int, Int) -> Unit)? = null,
         onWordBrowserAiClicked: ((String, String) -> Unit)? = null,
-        onCutoutBrowserAiClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)? = null
+        onCutoutBrowserAiClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)? = null,
+        onCopyFullImageToClipboardClicked: (() -> Unit)? = null,
+        onCutoutCopyImageToClipboardClicked: ((RectF, Int, Int) -> Unit)? = null
     ): BaseOverlayRefs? {
         dismissInternal()
 
@@ -599,10 +605,11 @@ class InlineTextOverlayController(
                     onChatGptTextClicked = onChatGptTextClicked,
                     onShareTextClicked = onShareTextClicked,
                     onFullScreenTranslateClicked = onFullScreenTranslateClicked,
-                    onWordLensClicked = onWordLensClicked
+                    onWordLensClicked = onWordLensClicked,
+                    onCopyFullImageToClipboardClicked = onCopyFullImageToClipboardClicked
                 )
             }
-            if (index < 5) wordRow1.addView(btn) else wordRow2.addView(btn)
+            if (index < 6) wordRow1.addView(btn) else wordRow2.addView(btn)
         }
         wordRow1.visibility = if (wordRow1.childCount > 0) View.VISIBLE else View.GONE
         wordRow2.visibility = if (mode == OverlayMode.COPY && wordRow2.childCount > 0) View.VISIBLE else View.GONE
@@ -736,10 +743,11 @@ class InlineTextOverlayController(
                     onCutoutShareClicked = onCutoutShareClicked,
                     onFullScreenTranslateClicked = onFullScreenTranslateClicked,
                     onCutoutLensClicked = onCutoutLensClicked,
+                    onCutoutCopyImageToClipboardClicked = onCutoutCopyImageToClipboardClicked,
                     onDismiss = onDismiss
                 )
             }
-            if (index < 5) cutoutRow1.addView(btn) else cutoutRow2.addView(btn)
+            if (index < 6) cutoutRow1.addView(btn) else cutoutRow2.addView(btn)
         }
         cutoutRow1.visibility = if (cutoutRow1.childCount > 0) View.VISIBLE else View.GONE
         cutoutRow2.visibility = if (cutoutRow2.childCount > 0) View.VISIBLE else View.GONE
@@ -1069,7 +1077,8 @@ class InlineTextOverlayController(
         onChatGptTextClicked: ((String, String) -> Unit)?,
         onShareTextClicked: ((String) -> Unit)?,
         onFullScreenTranslateClicked: (() -> Unit)?,
-        onWordLensClicked: (() -> Unit)?
+        onWordLensClicked: (() -> Unit)?,
+        onCopyFullImageToClipboardClicked: (() -> Unit)?
     ) {
         val chosen = activeCopyableText.trim()
         when (action) {
@@ -1180,6 +1189,12 @@ class InlineTextOverlayController(
                     }, 180L)
                 }
             }
+            SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> {
+                val dismissCb = activeDismissCallback
+                dismissInternal()
+                onCopyFullImageToClipboardClicked?.invoke()
+                dismissCb?.invoke()
+            }
         }
     }
 
@@ -1207,6 +1222,7 @@ class InlineTextOverlayController(
         onCutoutShareClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int) -> Unit)?,
         onFullScreenTranslateClicked: (() -> Unit)?,
         onCutoutLensClicked: ((RectF, Int, Int) -> Unit)?,
+        onCutoutCopyImageToClipboardClicked: ((RectF, Int, Int) -> Unit)?,
         onDismiss: () -> Unit
     ) {
         when (action) {
@@ -1292,6 +1308,11 @@ class InlineTextOverlayController(
                     onDismiss()
                 }
             }
+            SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> {
+                dismissInternal()
+                onCutoutCopyImageToClipboardClicked?.invoke(box, viewW, viewH)
+                onDismiss()
+            }
         }
     }
 
@@ -1333,6 +1354,7 @@ class InlineTextOverlayController(
             } else {
                 val iconTint = when (action) {
                     SelectionToolbarHelper.ToolbarAction.SAVE_IMAGE -> Color.parseColor("#34D399")
+                    SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> Color.parseColor("#38BDF8")
                     SelectionToolbarHelper.ToolbarAction.GOOGLE_AI_MODE -> accentColor
                     SelectionToolbarHelper.ToolbarAction.GEMINI -> Color.parseColor("#60A5FA")
                     SelectionToolbarHelper.ToolbarAction.CHATGPT -> Color.parseColor("#10B981")
@@ -1362,6 +1384,7 @@ class InlineTextOverlayController(
             SelectionToolbarHelper.ToolbarAction.SHARE -> R.id.btn_inline_word_share
             SelectionToolbarHelper.ToolbarAction.FULL_SCREEN_TRANSLATE -> R.id.btn_inline_word_full_translate
             SelectionToolbarHelper.ToolbarAction.GOOGLE_LENS -> R.id.btn_inline_word_lens
+            SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> R.id.btn_inline_word_copy_image
         }
     }
 
@@ -1378,6 +1401,7 @@ class InlineTextOverlayController(
             SelectionToolbarHelper.ToolbarAction.SHARE -> R.id.btn_cutout_share
             SelectionToolbarHelper.ToolbarAction.FULL_SCREEN_TRANSLATE -> R.id.btn_cutout_full_translate
             SelectionToolbarHelper.ToolbarAction.GOOGLE_LENS -> R.id.btn_cutout_lens
+            SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> R.id.btn_cutout_copy_image
         }
     }
 

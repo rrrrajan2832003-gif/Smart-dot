@@ -332,6 +332,12 @@ object SelectionToolbarHelper {
             label = "Google Lens",
             iconRes = R.drawable.ic_toolbar_lens,
             contentDesc = "Open in Google Lens"
+        ),
+        COPY_IMAGE(
+            id = "copy_image",
+            label = "Copy Image",
+            iconRes = R.drawable.ic_toolbar_copy_image,
+            contentDesc = "Copy image to clipboard"
         );
 
         companion object {
@@ -1040,5 +1046,24 @@ object SelectionToolbarHelper {
             Log.e(TAG, "Failed writing cutout to cache URI", e)
             null
         }
+    }
+
+    /**
+     * Copies a bitmap directly to the Android Clipboard via FileProvider cache URI
+     * without saving any file to the user's Gallery or MediaStore.
+     */
+    fun copyBitmapToClipboard(
+        context: Context,
+        bitmap: Bitmap,
+        clipboardManager: ClipboardManager? = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager,
+        fileName: String = "copied_image_${System.currentTimeMillis()}.png"
+    ): Uri? {
+        if (clipboardManager == null || bitmap.isRecycled) return null
+        val uri = writeCutoutToCacheUri(context, bitmap, fileName) ?: return null
+        return runCatching {
+            val clip = ClipData.newUri(context.contentResolver, "Copied Image", uri)
+            clipboardManager.setPrimaryClip(clip)
+            uri
+        }.getOrNull()
     }
 }

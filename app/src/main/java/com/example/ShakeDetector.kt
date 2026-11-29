@@ -17,6 +17,7 @@ class ShakeDetector(
     private val minPeakGapMs: Long = 100L,
     private val cooldownMs: Long = 900L,
     private val requiredShakes: Int = 3,
+    private val isScreenLocked: () -> Boolean = { false },
     private val onDoubleShake: () -> Unit
 ) : SensorEventListener {
 
@@ -27,7 +28,7 @@ class ShakeDetector(
     private var suppressUntilMs = 0L
 
     fun setThreshold(accelThreshold: Float) {
-        thresholdAccel = accelThreshold.coerceIn(10f, 30f)
+        thresholdAccel = accelThreshold.coerceIn(10f, 36f)
     }
 
     fun getThreshold(): Float = thresholdAccel
@@ -41,7 +42,7 @@ class ShakeDetector(
     }
 
     fun onAccelerationSample(x: Float, y: Float, z: Float, timestampMs: Long): Boolean {
-        if (timestampMs < suppressUntilMs) {
+        if (isScreenLocked() || timestampMs < suppressUntilMs) {
             peakTimestamps.clear()
             return false
         }

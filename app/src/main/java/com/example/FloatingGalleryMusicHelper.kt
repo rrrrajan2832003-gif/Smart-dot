@@ -104,13 +104,27 @@ object FloatingGalleryMusicHelper {
         val mimeType: String = ""
     )
 
+    enum class MusicPlayMode(val label: String) {
+        ORDER("🔁 Mode: Order"),
+        REPEAT_ONE("🔂 Mode: Repeat One"),
+        SHUFFLE("🔀 Mode: Shuffle");
+
+        fun next(): MusicPlayMode = when (this) {
+            ORDER -> REPEAT_ONE
+            REPEAT_ONE -> SHUFFLE
+            SHUFFLE -> ORDER
+        }
+    }
+
     const val PREF_MUSIC_HIDE_CALL_REC = "music_hide_call_recordings"
+    const val PREF_MUSIC_PLAY_MODE = "music_play_mode"
 
     private val AUDIO_EXTS = setOf("mp3", "m4a", "wav", "ogg", "aac", "flac", "opus", "amr", "3ga")
     private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
     private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi")
     private val DOC_EXTS = setOf("pdf", "doc", "docx", "txt", "csv", "xls", "xlsx", "ppt", "pptx", "rtf", "md")
     private val APK_EXTS = setOf("apk", "xapk", "apks")
+    private val SLEEP_TIMER_MINUTES = listOf(0, 15, 30, 45, 60)
 
     private val PHONE_CALL_FILENAME_REGEX = Regex("^\\+?\\d[\\d\\s\\-()]{5,}.*")
 
@@ -147,6 +161,17 @@ object FloatingGalleryMusicHelper {
     @Volatile
     private var musicWindowUiSync: (() -> Unit)? = null
 
+    @Volatile
+    var currentPlayMode: MusicPlayMode = MusicPlayMode.ORDER
+
+    @Volatile
+    var sleepTimerMinutes: Int = 0
+
+    @Volatile
+    private var sleepTimerRunnable: Runnable? = null
+
+    private val bgMainHandler = Handler(Looper.getMainLooper())
+
     private val thumbnailCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
     }
@@ -167,6 +192,68 @@ object FloatingGalleryMusicHelper {
         )
     }
 
+    fun cancelSleepTimer() {
+        sleepTimerRunnable?.let { bgMainHandler.removeCallbacks(it) }
+        sleepTimerRunnable = null
+        sleepTimerMinutes = 0
+    }
+
+    fun scheduleSleepTimer(minutes: Int, onExpired: (() -> Unit)? = null) {
+        sleepTimerRunnable?.let { bgMainHandler.removeCallbacks(it) }
+        sleepTimerRunnable = null
+        sleepTimerMinutes = minutes.coerceAtLeast(0)
+        if (sleepTimerMinutes <= 0) return
+        val runnable = Runnable {
+            sleepTimerRunnable = null
+            sleepTimerMinutes = 0
+            runCatching {
+                if (bgMediaPlayer?.isPlaying == true) {
+                    bgMediaPlayer?.pause()
+                }
+            }
+            notifyPlaybackListeners()
+            onExpired?.invoke()
+        }
+        sleepTimerRunnable = runnable
+        bgMainHandler.postDelayed(runnable, sleepTimerMinutes * 60_000L)
+    }
+
+    fun resolveNextTrackIndex(
+        queueSize: Int,
+        currentIndex: Int,
+        mode: MusicPlayMode,
+        fromCompletion: Boolean
+    ): Int {
+        if (queueSize <= 0) return -1
+        if (fromCompletion && mode == MusicPlayMode.REPEAT_ONE && currentIndex in 0 until queueSize) {
+            return currentIndex
+        }
+        if (mode == MusicPlayMode.SHUFFLE && queueSize > 1) {
+            var pick = kotlin.random.Random.nextInt(queueSize)
+            if (pick == currentIndex) {
+                pick = (currentIndex + 1) % queueSize
+            }
+            return pick
+        }
+        return (currentIndex + 1) % queueSize
+    }
+
+    fun resolvePrevTrackIndex(
+        queueSize: Int,
+        currentIndex: Int,
+        mode: MusicPlayMode
+    ): Int {
+        if (queueSize <= 0) return -1
+        if (mode == MusicPlayMode.SHUFFLE && queueSize > 1) {
+            var pick = kotlin.random.Random.nextInt(queueSize)
+            if (pick == currentIndex) {
+                pick = if (currentIndex <= 0) queueSize - 1 else currentIndex - 1
+            }
+            return pick
+        }
+        return if (currentIndex <= 0) queueSize - 1 else currentIndex - 1
+    }
+
     fun toggleBackgroundPlayPause() {
         val mp = bgMediaPlayer
         if (mp != null) {
@@ -175,13 +262,12 @@ object FloatingGalleryMusicHelper {
             }
             notifyPlaybackListeners()
         } else if (bgQueue.isNotEmpty()) {
-            val targetIdx = if (bgCurrentIndex in bgQueue.indices) bgCurrentIndex else 0
-            // Nothing to resume if player was stopped without Context; caller from window starts track
             notifyPlaybackListeners()
         }
     }
 
     fun stopBackgroundPlayback() {
+        cancelSleepTimer()
         runCatching {
             bgMediaPlayer?.stop()
             bgMediaPlayer?.release()
@@ -263,13 +349,31 @@ object FloatingGalleryMusicHelper {
 
     fun queryAudioLibrary(context: Context): List<AudioTrackItem> {
         val result = ArrayList<AudioTrackItem>()
-        val seenKeys = HashSet<String>()
+        val seenUris = HashSet<String>()
+        val seenPaths = HashSet<String>()
+        val seenSigs = HashSet<String>()
 
         fun addUnique(item: AudioTrackItem) {
-            val key = "${item.displayName.lowercase(Locale.ROOT)}|${item.uri}"
-            if (seenKeys.add(key)) {
-                result.add(item)
+            val uriKey = item.uri.toString()
+            if (uriKey in seenUris) return
+            val pathKey = if ((Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || item.uri.scheme == "file") &&
+                item.rawPath.isNotBlank()
+            ) {
+                item.rawPath.lowercase(Locale.ROOT)
+            } else {
+                null
             }
+            if (pathKey != null && pathKey in seenPaths) return
+            val sigKey = if (item.sizeBytes > 0L) {
+                "${item.displayName.lowercase(Locale.ROOT)}|${item.sizeBytes}|${item.folderName.lowercase(Locale.ROOT)}"
+            } else {
+                null
+            }
+            if (sigKey != null && sigKey in seenSigs) return
+            seenUris.add(uriKey)
+            pathKey?.let { seenPaths.add(it) }
+            sigKey?.let { seenSigs.add(it) }
+            result.add(item)
         }
 
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
@@ -374,13 +478,25 @@ object FloatingGalleryMusicHelper {
         filter: GalleryFilter = GalleryFilter.ALL
     ): List<GalleryMediaItem> {
         val result = ArrayList<GalleryMediaItem>()
-        val seenKeys = HashSet<String>()
+        val seenUris = HashSet<String>()
+        val seenPaths = HashSet<String>()
+        val seenSigs = HashSet<String>()
 
-        fun addUnique(item: GalleryMediaItem) {
-            val key = "${item.fileType}|${item.displayName.lowercase(Locale.ROOT)}|${item.uri}"
-            if (seenKeys.add(key)) {
-                result.add(item)
+        fun addUnique(item: GalleryMediaItem, realFilePath: String? = null) {
+            val uriKey = item.uri.toString()
+            if (uriKey in seenUris) return
+            val pathKey = if (!realFilePath.isNullOrBlank()) realFilePath.lowercase(Locale.ROOT) else null
+            if (pathKey != null && pathKey in seenPaths) return
+            val sigKey = if (item.sizeBytes > 0L) {
+                "${item.fileType}|${item.displayName.lowercase(Locale.ROOT)}|${item.sizeBytes}|${item.folderName.lowercase(Locale.ROOT)}"
+            } else {
+                null
             }
+            if (sigKey != null && sigKey in seenSigs) return
+            seenUris.add(uriKey)
+            pathKey?.let { seenPaths.add(it) }
+            sigKey?.let { seenSigs.add(it) }
+            result.add(item)
         }
 
         if (filter == GalleryFilter.ALL || filter == GalleryFilter.PHOTOS) {
@@ -571,13 +687,33 @@ object FloatingGalleryMusicHelper {
      */
     fun queryAllFiles(context: Context): List<GalleryMediaItem> {
         val result = ArrayList<GalleryMediaItem>()
-        val seenKeys = HashSet<String>()
+        val seenUris = HashSet<String>()
+        val seenPaths = HashSet<String>()
+        val seenSigs = HashSet<String>()
+        val seenMediaIds = HashSet<String>()
 
-        fun addUnique(item: GalleryMediaItem) {
-            val key = "${item.fileType}|${item.displayName.lowercase(Locale.ROOT)}|${item.uri}"
-            if (seenKeys.add(key)) {
-                result.add(item)
+        fun addUnique(item: GalleryMediaItem, realFilePath: String? = null) {
+            val uriKey = item.uri.toString()
+            if (uriKey in seenUris) return
+            val mediaIdKey = if (item.id > 0L && item.uri.scheme == "content") {
+                "${item.fileType}|${item.id}"
+            } else {
+                null
             }
+            if (mediaIdKey != null && mediaIdKey in seenMediaIds) return
+            val pathKey = if (!realFilePath.isNullOrBlank()) realFilePath.lowercase(Locale.ROOT) else null
+            if (pathKey != null && pathKey in seenPaths) return
+            val sigKey = if (item.sizeBytes > 0L) {
+                "${item.fileType}|${item.displayName.lowercase(Locale.ROOT)}|${item.sizeBytes}|${item.folderName.lowercase(Locale.ROOT)}"
+            } else {
+                null
+            }
+            if (sigKey != null && sigKey in seenSigs) return
+            seenUris.add(uriKey)
+            mediaIdKey?.let { seenMediaIds.add(it) }
+            pathKey?.let { seenPaths.add(it) }
+            sigKey?.let { seenSigs.add(it) }
+            result.add(item)
         }
 
         // 1. Photos & Videos
@@ -783,6 +919,9 @@ object FloatingGalleryMusicHelper {
             val musicScope = CoroutineScope(Dispatchers.Main.immediate + musicJob)
             val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
             var hideCallRecordings = prefs.getBoolean(PREF_MUSIC_HIDE_CALL_REC, true)
+            currentPlayMode = runCatching {
+                MusicPlayMode.valueOf(prefs.getString(PREF_MUSIC_PLAY_MODE, MusicPlayMode.ORDER.name) ?: MusicPlayMode.ORDER.name)
+            }.getOrDefault(MusicPlayMode.ORDER)
             var searchQuery = ""
             var allQueriedTracks: List<AudioTrackItem> = cachedAudioTracks ?: emptyList()
             var isReleased = false
@@ -794,6 +933,37 @@ object FloatingGalleryMusicHelper {
                 bgCurrentTrack?.displayName,
                 true
             )
+
+            // Compact inline Title Bar Controls (⏮ ▶/⏸ ⏭), hidden until a song is active
+            val headerControls = LinearLayout(context).apply {
+                tag = "fw_music_header_controls"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = if (bgCurrentTrack != null) View.VISIBLE else View.GONE
+            }
+            fun makeHeaderCtrl(label: String, btnTag: String, desc: String): TextView {
+                return TextView(context).apply {
+                    tag = btnTag
+                    text = label
+                    contentDescription = desc
+                    textSize = 13f
+                    setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(context, 6f), dp(context, 4f), dp(context, 6f), dp(context, 4f))
+                }
+            }
+            val btnHeaderPrev = makeHeaderCtrl("⏮", "fw_music_header_prev", "Previous song")
+            val btnHeaderPlayPause = makeHeaderCtrl(
+                if (isBackgroundPlaying()) "⏸" else "▶",
+                "fw_music_header_play_pause",
+                "Play or pause song"
+            )
+            val btnHeaderNext = makeHeaderCtrl("⏭", "fw_music_header_next", "Next song")
+            headerControls.addView(btnHeaderPrev)
+            headerControls.addView(btnHeaderPlayPause)
+            headerControls.addView(btnHeaderNext)
+            managed.setTitleAccessoryView(headerControls)
 
             // Slim count indicator (no cluttered search/filter bars on main screen)
             val tvCount = TextView(context).apply {
@@ -954,12 +1124,20 @@ object FloatingGalleryMusicHelper {
 
             fun syncPlayerUi() {
                 val track = bgCurrentTrack
+                val playing = isBackgroundPlaying()
                 if (track != null) {
                     playerCard.visibility = View.VISIBLE
+                    headerControls.visibility = View.VISIBLE
                     tvNowPlaying.text = "🎵 ${track.displayName}"
+                } else {
+                    headerControls.visibility = View.GONE
                 }
-                val playing = isBackgroundPlaying()
                 btnPlayPause.text = if (playing) "⏸ Pause" else "▶ Play"
+                btnHeaderPlayPause.text = if (playing) "⏸" else "▶"
+                managed.updateMenuItemLabel(
+                    "fw_music_menu_sleep_timer",
+                    if (sleepTimerMinutes > 0) "⏰ Sleep Timer: ${sleepTimerMinutes}m" else "⏰ Sleep Timer: Off"
+                )
             }
 
             musicWindowUiSync = {
@@ -974,6 +1152,7 @@ object FloatingGalleryMusicHelper {
                 bgCurrentIndex = idx
                 bgCurrentTrack = track
                 playerCard.visibility = View.VISIBLE
+                headerControls.visibility = View.VISIBLE
                 tvNowPlaying.text = "🎵 ${track.displayName}"
                 tvTime.text = "00:00 / ${FloatingMediaFilesHelper.formatDurationMs(track.durationMs)}"
                 seekBar.progress = 0
@@ -997,8 +1176,18 @@ object FloatingGalleryMusicHelper {
                         notifyPlaybackListeners()
                     }
                     setOnCompletionListener {
-                        if (bgCurrentIndex + 1 < bgQueue.size) {
-                            playTrackAt(bgCurrentIndex + 1)
+                        if (bgQueue.isNotEmpty()) {
+                            if (currentPlayMode == MusicPlayMode.ORDER && bgCurrentIndex + 1 >= bgQueue.size) {
+                                notifyPlaybackListeners()
+                            } else {
+                                val nextIdx = resolveNextTrackIndex(
+                                    queueSize = bgQueue.size,
+                                    currentIndex = bgCurrentIndex,
+                                    mode = currentPlayMode,
+                                    fromCompletion = true
+                                )
+                                if (nextIdx >= 0) playTrackAt(nextIdx)
+                            }
                         } else {
                             notifyPlaybackListeners()
                         }
@@ -1271,25 +1460,31 @@ object FloatingGalleryMusicHelper {
                 refreshAudioLibrary()
                 managed.closeMenu()
             }
-            btnPlayPause.setOnClickListener {
+            val onPlayPauseAction = {
                 if (bgMediaPlayer != null) {
                     toggleBackgroundPlayPause()
                 } else if (bgQueue.isNotEmpty()) {
                     playTrackAt(0)
                 }
             }
-            btnPrev.setOnClickListener {
+            val onPrevAction = {
                 if (bgQueue.isNotEmpty()) {
-                    val prev = if (bgCurrentIndex <= 0) bgQueue.lastIndex else bgCurrentIndex - 1
-                    playTrackAt(prev)
+                    val prev = resolvePrevTrackIndex(bgQueue.size, bgCurrentIndex, currentPlayMode)
+                    if (prev >= 0) playTrackAt(prev)
                 }
             }
-            btnNext.setOnClickListener {
+            val onNextAction = {
                 if (bgQueue.isNotEmpty()) {
-                    val next = (bgCurrentIndex + 1) % bgQueue.size
-                    playTrackAt(next)
+                    val next = resolveNextTrackIndex(bgQueue.size, bgCurrentIndex, currentPlayMode, fromCompletion = false)
+                    if (next >= 0) playTrackAt(next)
                 }
             }
+            btnPlayPause.setOnClickListener { onPlayPauseAction() }
+            btnPrev.setOnClickListener { onPrevAction() }
+            btnNext.setOnClickListener { onNextAction() }
+            btnHeaderPlayPause.setOnClickListener { onPlayPauseAction() }
+            btnHeaderPrev.setOnClickListener { onPrevAction() }
+            btnHeaderNext.setOnClickListener { onNextAction() }
             seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) runCatching { bgMediaPlayer?.seekTo(progress) }
@@ -1320,6 +1515,35 @@ object FloatingGalleryMusicHelper {
 
             managed.setMenuItems(
                 listOf(
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "music_play_mode",
+                        label = currentPlayMode.label,
+                        tag = "fw_music_menu_play_mode",
+                        closeOnTap = false
+                    ) {
+                        currentPlayMode = currentPlayMode.next()
+                        prefs.edit().putString(PREF_MUSIC_PLAY_MODE, currentPlayMode.name).apply()
+                        managed.updateMenuItemLabel("fw_music_menu_play_mode", currentPlayMode.label)
+                        Toast.makeText(context, currentPlayMode.label, Toast.LENGTH_SHORT).show()
+                    },
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "music_sleep_timer",
+                        label = if (sleepTimerMinutes > 0) "⏰ Sleep Timer: ${sleepTimerMinutes}m" else "⏰ Sleep Timer: Off",
+                        tag = "fw_music_menu_sleep_timer",
+                        closeOnTap = false
+                    ) {
+                        val nextIdx = (SLEEP_TIMER_MINUTES.indexOf(sleepTimerMinutes) + 1) % SLEEP_TIMER_MINUTES.size
+                        val nextMin = SLEEP_TIMER_MINUTES[nextIdx]
+                        if (nextMin == 0) {
+                            cancelSleepTimer()
+                            managed.updateMenuItemLabel("fw_music_menu_sleep_timer", "⏰ Sleep Timer: Off")
+                            Toast.makeText(context, "Sleep timer turned off", Toast.LENGTH_SHORT).show()
+                        } else {
+                            scheduleSleepTimer(nextMin)
+                            managed.updateMenuItemLabel("fw_music_menu_sleep_timer", "⏰ Sleep Timer: ${nextMin}m")
+                            Toast.makeText(context, "Sleep timer set for $nextMin min", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     FloatingWindowManager.WindowMenuItem("open_audio_saf", "📂 Open Audio File (SAF)", "fw_music_menu_open") {
                         ViewerPickerActivity.pendingCallback = { uri, _ ->
                             val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Audio Track"
@@ -1338,6 +1562,7 @@ object FloatingGalleryMusicHelper {
                     FloatingWindowManager.WindowMenuItem("stop_bg_music", "⏹ Stop Background Playback", "fw_music_menu_stop") {
                         stopBackgroundPlayback()
                         playerCard.visibility = View.GONE
+                        headerControls.visibility = View.GONE
                     }
                 )
             )
@@ -1556,7 +1781,6 @@ object FloatingGalleryMusicHelper {
                 addView(foldersRecyclerView)
                 addView(tvGalleryEmpty)
             }
-            gridRoot.addView(twoTabRow)
             gridRoot.addView(folderBreadcrumbBar)
             gridRoot.addView(btnGrantGalleryPerm)
             gridRoot.addView(gridHost)
@@ -1769,13 +1993,19 @@ object FloatingGalleryMusicHelper {
                 addView(tvDocBody)
             })
 
+            fun stopGalleryVideoAudioCompletely() {
+                runCatching { videoView.stopPlayback() }
+                runCatching { activeVideoPlayer?.release() }
+                activeVideoPlayer = null
+            }
+
             fun showPane(target: View) {
                 gridRoot.visibility = if (target === gridRoot) View.VISIBLE else View.GONE
                 imageViewerView.visibility = if (target === imageViewerView) View.VISIBLE else View.GONE
                 videoPlayerView.visibility = if (target === videoPlayerView) View.VISIBLE else View.GONE
                 docViewerView.visibility = if (target === docViewerView) View.VISIBLE else View.GONE
                 if (target !== videoPlayerView) {
-                    runCatching { if (videoView.isPlaying) videoView.pause() }
+                    stopGalleryVideoAudioCompletely()
                 }
             }
 
@@ -1784,6 +2014,7 @@ object FloatingGalleryMusicHelper {
                 if (found >= 0) {
                     currentViewerIndex = found
                 }
+                stopGalleryVideoAudioCompletely()
                 when (item.fileType) {
                     GalleryFileType.VIDEO -> {
                         showPane(videoPlayerView)
@@ -1852,6 +2083,9 @@ object FloatingGalleryMusicHelper {
             zoomImageView.onHorizontalSwipeListener = { swipeLeftNext ->
                 navigateRelativeVisualItem(if (swipeLeftNext) 1 else -1)
             }
+            var videoDownX = 0f
+            var videoDownY = 0f
+            var videoSwipeHandled = false
             val videoSwipeDetector = GestureDetector(
                 context,
                 object : GestureDetector.SimpleOnGestureListener() {
@@ -1865,6 +2099,7 @@ object FloatingGalleryMusicHelper {
                             val dx = e2.x - e1.x
                             val dy = e2.y - e1.y
                             if (kotlin.math.abs(dx) > 60f && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                videoSwipeHandled = true
                                 navigateRelativeVisualItem(if (dx < 0f) 1 else -1)
                                 return true
                             }
@@ -1875,6 +2110,24 @@ object FloatingGalleryMusicHelper {
             )
             videoHost.setOnTouchListener { _, event ->
                 videoSwipeDetector.onTouchEvent(event)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        videoDownX = event.x
+                        videoDownY = event.y
+                        videoSwipeHandled = false
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!videoSwipeHandled) {
+                            val dx = event.x - videoDownX
+                            val dy = event.y - videoDownY
+                            if (kotlin.math.abs(dx) > 60f && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                navigateRelativeVisualItem(if (dx < 0f) 1 else -1)
+                            }
+                        }
+                        videoSwipeHandled = false
+                    }
+                    MotionEvent.ACTION_CANCEL -> videoSwipeHandled = false
+                }
                 true
             }
 
@@ -2193,6 +2446,7 @@ object FloatingGalleryMusicHelper {
                     bottomMargin = dp(context, 4f)
                 }
             }
+            menuHeader.addView(twoTabRow)
             menuHeader.addView(etMenuSearch)
             menuHeader.addView(chipsGridRow1)
             menuHeader.addView(chipsGridRow2)
@@ -2477,8 +2731,7 @@ object FloatingGalleryMusicHelper {
                 thumbJob.cancel()
                 mainHandler.removeCallbacks(ticker)
                 ViewerPickerActivity.pendingCallback = null
-                runCatching { videoView.stopPlayback() }
-                activeVideoPlayer = null
+                stopGalleryVideoAudioCompletely()
             }
             container to cleanup
         }

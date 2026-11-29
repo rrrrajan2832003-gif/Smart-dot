@@ -1,0 +1,63 @@
+{
+  "entities": {
+    "CloudNote": {
+      "title": "CloudNote",
+      "description": "A user-owned note backed up to Cloud Firestore under the user's Gmail/Google UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "localId": {
+          "type": "integer",
+          "description": "Local Room primary key ID associated with this note."
+        },
+        "title": {
+          "type": "string",
+          "description": "Note title (max 200 characters)."
+        },
+        "content": {
+          "type": "string",
+          "description": "Note body text (max 20000 characters)."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the note is pinned to the top of the list."
+        },
+        "localUpdatedAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the last local edit for bidirectional conflict resolution."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud document was created (submitted via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud document was last updated (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "localId",
+        "title",
+        "content",
+        "pinned",
+        "localUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/notes/{noteId}": {
+      "schema": {
+        "$ref": "#/entities/CloudNote"
+      },
+      "description": "Per-user private cloud notes backup collection."
+    }
+  }
+}

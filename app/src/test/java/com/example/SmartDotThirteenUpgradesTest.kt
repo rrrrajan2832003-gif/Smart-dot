@@ -445,8 +445,18 @@ class SmartDotThirteenUpgradesTest {
         assertFalse(detector.onAccelerationSample(18f, 0f, 0f, 3550L))
         assertEquals(1, triggers)
 
-        // BackTapDetector was completely removed
-        assertFalse(runCatching { Class.forName("com.example.BackTapDetector") }.isSuccess)
+        // BackTapDetector respects lock-screen guard
+        var backTapTriggered = 0
+        val backTapDetector = BackTapDetector(
+            doubleTapEnabled = true,
+            tripleTapEnabled = false,
+            isScreenLocked = { true },
+            onDoubleTap = { backTapTriggered++ },
+            onTripleTap = {}
+        )
+        assertEquals(0, backTapDetector.onAccelerationSample(0f, 0f, 25f, 1000L))
+        assertEquals(0, backTapDetector.onAccelerationSample(0f, 0f, 25f, 1180L))
+        assertEquals(0, backTapTriggered)
     }
 
     @Test

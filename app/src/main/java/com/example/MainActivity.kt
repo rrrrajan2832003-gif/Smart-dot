@@ -2,6 +2,7 @@ package com.example
 
 // Clean refresh trigger comment to unlock preview emulator screen
 
+import android.app.Activity
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -78,7 +79,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.database.SmartDotDatabase
 import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -1134,7 +1139,12 @@ fun SmartDotScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(text = "Sidebar Transparency", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        Text(text = "${sidebarOpacity}%", style = MaterialTheme.typography.bodyMedium, color = Color(android.graphics.Color.parseColor(dotColor)), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (sidebarOpacity == 0) "0% (Invisible)" else "${sidebarOpacity}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(android.graphics.Color.parseColor(dotColor)),
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Slider(
                         value = sidebarOpacity.toFloat(),
@@ -1143,7 +1153,8 @@ fun SmartDotScreen(
                             prefs.edit().putInt("sidebar_opacity", sidebarOpacity).apply()
                             updateServiceStyle()
                         },
-                        valueRange = 10f..100f,
+                        valueRange = 0f..100f,
+                        modifier = Modifier.testTag("slider_sidebar_opacity"),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
                             activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
@@ -1471,7 +1482,12 @@ fun SmartDotScreen(
 
         // 4. Smart Hardware, AI Assistant Key & Persistence Card
         var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
-        var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 26f)) }
+        var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)) }
+        var backTapDoubleEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_BACK_TAP_DOUBLE_ENABLED, false)) }
+        var backTapDoubleAction by remember { mutableStateOf(prefs.getString(FloatingService.PREF_BACK_TAP_DOUBLE_ACTION, "screenshot") ?: "screenshot") }
+        var backTapTripleEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_BACK_TAP_TRIPLE_ENABLED, false)) }
+        var backTapTripleAction by remember { mutableStateOf(prefs.getString(FloatingService.PREF_BACK_TAP_TRIPLE_ACTION, "flashlight") ?: "flashlight") }
+        var activeBackTapPicker by remember { mutableStateOf<Int?>(null) } // 2 = double, 3 = triple
         var geminiApiKeyInput by remember { mutableStateOf(prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "") ?: "") }
         val accentParseColor = Color(android.graphics.Color.parseColor(dotColor))
 
@@ -1491,7 +1507,7 @@ fun SmartDotScreen(
                     color = Color(0xFFF8FAFC)
                 )
                 Text(
-                    text = "Hardware triggers, free AI assistant key, and background keep-alive for Realme UI.",
+                    text = "Hardware triggers (locked-screen safe), AI assistant key, and background keep-alive.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF64748B),
                     modifier = Modifier.padding(bottom = 12.dp)
@@ -1538,8 +1554,8 @@ fun SmartDotScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val shakeSensitivityLabel = when {
-                    shakeSensitivity <= 14.5f -> "Gentle (${shakeSensitivity.roundToInt()})"
-                    shakeSensitivity >= 21.5f -> "Hard (${shakeSensitivity.roundToInt()})"
+                    shakeSensitivity <= 18f -> "Gentle (${shakeSensitivity.roundToInt()})"
+                    shakeSensitivity >= 28f -> "Hard (${shakeSensitivity.roundToInt()})"
                     else -> "Balanced (${shakeSensitivity.roundToInt()})"
                 }
                 Row(
@@ -1560,12 +1576,12 @@ fun SmartDotScreen(
                 }
                 Slider(
                     value = shakeSensitivity,
-                    onValueChange = { shakeSensitivity = it.coerceIn(12f, 26f) },
+                    onValueChange = { shakeSensitivity = it.coerceIn(12f, 36f) },
                     onValueChangeFinished = {
                         prefs.edit().putFloat(FloatingService.PREF_SHAKE_SENSITIVITY, shakeSensitivity).apply()
                         updateServiceStyle()
                     },
-                    valueRange = 12f..26f,
+                    valueRange = 12f..36f,
                     modifier = Modifier.testTag("slider_shake_sensitivity"),
                     colors = SliderDefaults.colors(
                         thumbColor = accentParseColor,
@@ -1578,7 +1594,194 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(text = "Gentle (12)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                    Text(text = "Hard (26)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                    Text(text = "Hard (36)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                }
+
+                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
+
+                // Double-Tap Back Sensor Action
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Double-Tap Back",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF8FAFC)
+                        )
+                        Text(
+                            text = "Tap the back of phone 2x (auto-disabled when locked)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Switch(
+                        checked = backTapDoubleEnabled,
+                        onCheckedChange = { checked ->
+                            backTapDoubleEnabled = checked
+                            prefs.edit().putBoolean(FloatingService.PREF_BACK_TAP_DOUBLE_ENABLED, checked).apply()
+                            updateServiceStyle()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = accentParseColor
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("switch_back_tap_double")
+                    )
+                }
+                OutlinedButton(
+                    onClick = { activeBackTapPicker = 2 },
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("btn_back_tap_double_action")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("2x Tap Action:", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
+                        Text(
+                            text = resolveShortcutShortLabel(backTapDoubleAction, prefs),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentParseColor
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Triple-Tap Back Sensor Action
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Triple-Tap Back",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF8FAFC)
+                        )
+                        Text(
+                            text = "Tap the back of phone 3x (auto-disabled when locked)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Switch(
+                        checked = backTapTripleEnabled,
+                        onCheckedChange = { checked ->
+                            backTapTripleEnabled = checked
+                            prefs.edit().putBoolean(FloatingService.PREF_BACK_TAP_TRIPLE_ENABLED, checked).apply()
+                            updateServiceStyle()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = accentParseColor
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("switch_back_tap_triple")
+                    )
+                }
+                OutlinedButton(
+                    onClick = { activeBackTapPicker = 3 },
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("btn_back_tap_triple_action")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("3x Tap Action:", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
+                        Text(
+                            text = resolveShortcutShortLabel(backTapTripleAction, prefs),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentParseColor
+                        )
+                    }
+                }
+
+                if (activeBackTapPicker != null) {
+                    val tapKind = activeBackTapPicker!!
+                    val currentSelectedId = if (tapKind == 2) backTapDoubleAction else backTapTripleAction
+                    val pickerActions = remember { getAllAvailableActions(prefs) }
+                    AlertDialog(
+                        onDismissRequest = { activeBackTapPicker = null },
+                        containerColor = Color(0xFF1E293B),
+                        title = {
+                            Text(
+                                text = if (tapKind == 2) "Select 2x Back-Tap Action" else "Select 3x Back-Tap Action",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column(
+                                modifier = Modifier
+                                    .heightIn(max = 320.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                pickerActions.forEach { act ->
+                                    val selected = act.id == currentSelectedId
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (tapKind == 2) {
+                                                    backTapDoubleAction = act.id
+                                                    prefs.edit().putString(FloatingService.PREF_BACK_TAP_DOUBLE_ACTION, act.id).apply()
+                                                } else {
+                                                    backTapTripleAction = act.id
+                                                    prefs.edit().putString(FloatingService.PREF_BACK_TAP_TRIPLE_ACTION, act.id).apply()
+                                                }
+                                                updateServiceStyle()
+                                                activeBackTapPicker = null
+                                            }
+                                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(act.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            Text(act.description, color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                        }
+                                        if (selected) {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accentParseColor, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { activeBackTapPicker = null }) {
+                                Text("CLOSE", color = accentParseColor)
+                            }
+                        }
+                    )
                 }
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
@@ -1732,6 +1935,143 @@ fun SmartDotScreen(
                             .testTag("btn_realme_autolaunch")
                     ) {
                         Text("Realme Auto-Launch", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // 4b. Google Account Notes Cloud Backup (Firestore Sync)
+        val cloudScope = rememberCoroutineScope()
+        var cloudUserEmail by remember { mutableStateOf(NotesCloudRepository.getSignedInEmail(context)) }
+        var isCloudBusy by remember { mutableStateOf(false) }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
+                .testTag("cloud_backup_card"),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Google Account Notes Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF8FAFC)
+                )
+                Text(
+                    text = if (cloudUserEmail != null) {
+                        "Signed in as $cloudUserEmail — Notes sync automatically across reinstalls and devices."
+                    } else {
+                        "Sign in with Google to back up and restore your Floating Notes across devices."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (cloudUserEmail != null) Color(0xFF34D399) else Color(0xFF94A3B8),
+                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                )
+
+                if (cloudUserEmail == null) {
+                    Button(
+                        onClick = {
+                            val act = context as? Activity
+                            if (act == null) {
+                                context.startActivity(Intent(context, GoogleSignInActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                })
+                                return@Button
+                            }
+                            isCloudBusy = true
+                            NotesCloudRepository.onGoogleSignInClicked(
+                                activity = act,
+                                scope = cloudScope,
+                                onAuthSuccess = { user ->
+                                    cloudUserEmail = user?.email ?: "Google Account"
+                                    cloudScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            NotesCloudRepository.syncNotesWithDao(
+                                                context,
+                                                SmartDotDatabase.getDatabase(context).smartDotDao()
+                                            )
+                                        }
+                                        isCloudBusy = false
+                                        val count = res.getOrDefault(0)
+                                        Toast.makeText(context, "Signed in & synced ($count notes)", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onAuthError = { err ->
+                                    isCloudBusy = false
+                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                },
+                                onAuthCancelled = {
+                                    isCloudBusy = false
+                                }
+                            )
+                        },
+                        enabled = !isCloudBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("btn_google_signin")
+                    ) {
+                        Text(if (isCloudBusy) "Signing in..." else "Sign in with Google", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                isCloudBusy = true
+                                cloudScope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        NotesCloudRepository.syncNotesWithDao(
+                                            context,
+                                            SmartDotDatabase.getDatabase(context).smartDotDao()
+                                        )
+                                    }
+                                    isCloudBusy = false
+                                    res.onSuccess { count ->
+                                        Toast.makeText(context, "Synced $count note(s)", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "Sync failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            enabled = !isCloudBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_cloud_sync_now")
+                        ) {
+                            Text(if (isCloudBusy) "Syncing..." else "Sync Now", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                isCloudBusy = true
+                                NotesCloudRepository.signOut(context, cloudScope) {
+                                    cloudUserEmail = null
+                                    isCloudBusy = false
+                                    Toast.makeText(context, "Signed out", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = !isCloudBusy,
+                            border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFCA5A5)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_google_signout")
+                        ) {
+                            Text("Sign Out", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -2173,7 +2513,7 @@ fun SmartDotScreen(
                             color = Color(0xFFF8FAFC)
                         )
                         Text(
-                            text = "Reorder or hide the 11 icon buttons for Text Selection & Circle Cutout bars.",
+                            text = "Reorder or hide the 12 icon buttons for Text Selection & Circle Cutout bars.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF94A3B8)
                         )

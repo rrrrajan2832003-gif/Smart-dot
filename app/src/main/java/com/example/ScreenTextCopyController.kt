@@ -331,6 +331,12 @@ class ScreenTextCopyController(
             },
             onCutoutBrowserAiClicked = { boxRect, overlappingNodes, viewW, viewH, question ->
                 launchGoogleAiModeCutout(boxRect, overlappingNodes, viewW, viewH, question)
+            },
+            onCopyFullImageToClipboardClicked = {
+                copyFullScreenImageToClipboard()
+            },
+            onCutoutCopyImageToClipboardClicked = { boxRect, viewW, viewH ->
+                copyCutoutImageToClipboard(boxRect, viewW, viewH)
             }
         )
     }
@@ -490,6 +496,65 @@ class ScreenTextCopyController(
             withContext(Dispatchers.Main.immediate) {
                 val msgRes = if (uri != null) R.string.cutout_saved_gallery else R.string.cutout_save_failed
                 Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun copyFullScreenImageToClipboard() {
+        val source = retainedScreenBitmap?.takeIf { !it.isRecycled }
+        val copy = source?.let { runCatching { it.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() }
+        if (copy == null) {
+            Toast.makeText(context, context.getString(R.string.cutout_save_failed), Toast.LENGTH_SHORT).show()
+            return
+        }
+        serviceScope.launch {
+            val uri = try {
+                withContext(Dispatchers.IO) {
+                    SelectionToolbarHelper.copyBitmapToClipboard(
+                        context = context,
+                        bitmap = copy,
+                        clipboardManager = clipboardManager,
+                        fileName = "smartdot_clip_${System.currentTimeMillis()}.png"
+                    )
+                }
+            } finally {
+                runCatching { if (!copy.isRecycled) copy.recycle() }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                Toast.makeText(
+                    context,
+                    if (uri != null) "Image copied to clipboard" else context.getString(R.string.cutout_save_failed),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun copyCutoutImageToClipboard(boxRect: RectF, viewW: Int, viewH: Int) {
+        val cropped = cropCutoutBitmap(boxRect, viewW, viewH)
+        if (cropped == null) {
+            Toast.makeText(context, context.getString(R.string.cutout_save_failed), Toast.LENGTH_SHORT).show()
+            return
+        }
+        serviceScope.launch {
+            val uri = try {
+                withContext(Dispatchers.IO) {
+                    SelectionToolbarHelper.copyBitmapToClipboard(
+                        context = context,
+                        bitmap = cropped,
+                        clipboardManager = clipboardManager,
+                        fileName = "smartdot_cutout_clip_${System.currentTimeMillis()}.png"
+                    )
+                }
+            } finally {
+                runCatching { if (!cropped.isRecycled) cropped.recycle() }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                Toast.makeText(
+                    context,
+                    if (uri != null) "Image copied to clipboard" else context.getString(R.string.cutout_save_failed),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }

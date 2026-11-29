@@ -417,14 +417,23 @@ object FloatingMediaFilesHelper {
             return currentScale
         }
 
+        private var downX = 0f
+        private var downY = 0f
+        private var swipeHandledInGesture = false
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             scaleDetector.onTouchEvent(event)
-            gestureDetector.onTouchEvent(event)
+            if (gestureDetector.onTouchEvent(event) && event.actionMasked == MotionEvent.ACTION_UP) {
+                swipeHandledInGesture = true
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
                     lastX = event.x
                     lastY = event.y
                     isDragging = true
+                    swipeHandledInGesture = false
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (isDragging && currentScale > 1.02f && !scaleDetector.isInProgress) {
@@ -436,8 +445,20 @@ object FloatingMediaFilesHelper {
                         lastY = event.y
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
+                    if (isDragging && !swipeHandledInGesture && currentScale <= 1.05f && !scaleDetector.isInProgress) {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (kotlin.math.abs(dx) > 60f && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                            onHorizontalSwipeListener?.invoke(dx < 0f)
+                        }
+                    }
                     isDragging = false
+                    swipeHandledInGesture = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    swipeHandledInGesture = false
                 }
             }
             return true
@@ -983,6 +1004,12 @@ object FloatingMediaFilesHelper {
             docViewerView.addView(docTopRow)
             docViewerView.addView(docScroll)
 
+            fun stopVideoAudioCompletely() {
+                runCatching { videoView.stopPlayback() }
+                runCatching { activeVideoPlayer?.release() }
+                activeVideoPlayer = null
+            }
+
             fun showMode(target: View) {
                 browserView.visibility = if (target === browserView) View.VISIBLE else View.GONE
                 imageViewerView.visibility = if (target === imageViewerView) View.VISIBLE else View.GONE
@@ -990,7 +1017,7 @@ object FloatingMediaFilesHelper {
                 audioPlayerView.visibility = if (target === audioPlayerView) View.VISIBLE else View.GONE
                 docViewerView.visibility = if (target === docViewerView) View.VISIBLE else View.GONE
                 if (target !== videoPlayerView) {
-                    runCatching { if (videoView.isPlaying) videoView.pause() }
+                    stopVideoAudioCompletely()
                 }
             }
 
@@ -1065,6 +1092,7 @@ object FloatingMediaFilesHelper {
                 if (foundIdx >= 0) {
                     activeVisualIndex = foundIdx
                 }
+                stopVideoAudioCompletely()
                 when (item.fileType) {
                     MediaFileType.IMAGE -> {
                         showMode(imageViewerView)
@@ -1142,6 +1170,9 @@ object FloatingMediaFilesHelper {
             zoomImageView.onHorizontalSwipeListener = { swipeLeftNext ->
                 navigateVisualSwipe(swipeLeftNext)
             }
+            var videoDownX = 0f
+            var videoDownY = 0f
+            var videoSwipeHandled = false
             val videoSwipeDetector = GestureDetector(
                 context,
                 object : GestureDetector.SimpleOnGestureListener() {
@@ -1155,6 +1186,7 @@ object FloatingMediaFilesHelper {
                             val dx = e2.x - e1.x
                             val dy = e2.y - e1.y
                             if (kotlin.math.abs(dx) > 60f && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                videoSwipeHandled = true
                                 navigateVisualSwipe(dx < 0f)
                                 return true
                             }
@@ -1165,6 +1197,24 @@ object FloatingMediaFilesHelper {
             )
             videoHost.setOnTouchListener { _, event ->
                 videoSwipeDetector.onTouchEvent(event)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        videoDownX = event.x
+                        videoDownY = event.y
+                        videoSwipeHandled = false
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!videoSwipeHandled) {
+                            val dx = event.x - videoDownX
+                            val dy = event.y - videoDownY
+                            if (kotlin.math.abs(dx) > 60f && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                                navigateVisualSwipe(dx < 0f)
+                            }
+                        }
+                        videoSwipeHandled = false
+                    }
+                    MotionEvent.ACTION_CANCEL -> videoSwipeHandled = false
+                }
                 true
             }
 
@@ -1529,6 +1579,7 @@ object FloatingMediaFilesHelper {
                 ViewerPickerActivity.pendingCallback = null
                 ViewerPickerActivity.pendingFolderCallback = null
                 runCatching { videoView.stopPlayback() }
+                runCatching { activeVideoPlayer?.release() }
                 runCatching {
                     mediaPlayer?.stop()
                     mediaPlayer?.release()
