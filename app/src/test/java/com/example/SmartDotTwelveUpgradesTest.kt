@@ -356,9 +356,10 @@ class SmartDotTwelveUpgradesTest {
                 suppressedUntilField.getLong(detector) > 0L
             )
 
-            // BackTapDetector is wired with lock-screen suppression and no wake lock
+            // BackTapDetector and its listener flags are completely removed
             val fieldNames = FloatingService::class.java.declaredFields.map { it.name }
-            assertTrue(fieldNames.contains("isBackTapListenerRegistered"))
+            assertFalse(fieldNames.contains("isBackTapListenerRegistered"))
+            assertFalse(fieldNames.contains("backTapDetector"))
             assertFalse(fieldNames.contains("backTapWakeLock"))
         } finally {
             controller.destroy()
@@ -374,11 +375,13 @@ class SmartDotTwelveUpgradesTest {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val fwm = FloatingWindowManager(appContext, wm)
         try {
-            // Dedicated Floating Music & Voice Player opens directly with Sync button & list
+            // Dedicated Floating Music & Voice Player opens directly with Sync button, Auto Sleep bar & list
             val musicWin = FloatingMiniApps.openFloatingMusicPlayer(appContext, fwm, Color.CYAN)!!
             assertTrue(fwm.hasWindow("floating_music"))
             assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_sync"))
-            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_player_card"))
+            assertNull("Big bottom/top player card must be removed", musicWin.rootView.findViewWithTag<View>("fw_music_player_card"))
+            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_sleep_bar"))
+            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_auto_sleep_switch"))
             assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_list"))
 
             // Dedicated Floating Photos & Videos opens in-app grid directly without launching ViewerPickerActivity

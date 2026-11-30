@@ -269,6 +269,9 @@ class FloatingWindowManager(
                 if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE || ev.actionMasked == MotionEvent.ACTION_DOWN) {
                     outsideMenuDismissHandler?.invoke(ev)
                 }
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN && requiresTextInput) {
+                    managedRef?.let { ensureInputFocusFlags(it) }
+                }
                 return super.dispatchTouchEvent(ev)
             }
 
@@ -303,6 +306,7 @@ class FloatingWindowManager(
             isFocusable = true
             isFocusableInTouchMode = true
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            clipToOutline = true
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 16f * density
@@ -516,15 +520,17 @@ class FloatingWindowManager(
             addView(opacityFooter)
         }
 
-        val gripSize = (24 * density).toInt()
+        val gripSize = (36 * density).toInt()
         val resizeGrip = ImageView(context).apply {
             tag = "fw_resize_grip_$windowId"
             contentDescription = "Resize $title"
             layoutParams = FrameLayout.LayoutParams(gripSize, gripSize, Gravity.BOTTOM or Gravity.END)
+            minimumWidth = gripSize
+            minimumHeight = gripSize
             setImageResource(R.drawable.ic_fw_resize)
             setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
-            setPadding((4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
-            alpha = 0.85f
+            setPadding((10 * density).toInt(), (10 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
+            alpha = 0.9f
         }
 
         val menuBackdrop = View(context).apply {
@@ -543,33 +549,8 @@ class FloatingWindowManager(
         bodyOverlay.addView(menuDrawer)
         bodyOverlay.addView(resizeGrip)
 
-        // Bottom Pill Handle Bar (Swipe up < -80px to close; Drag down > 80px to toggle 100% fullscreen)
-        val bottomPillHandle = FrameLayout(context).apply {
-            tag = "fw_bottom_pill_$windowId"
-            contentDescription = "Swipe up to close or drag down for fullscreen $title"
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (20 * density).toInt()
-            )
-            setPadding(0, (6 * density).toInt(), 0, (6 * density).toInt())
-        }
-        val pillThumb = View(context).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                (48 * density).toInt(),
-                (4 * density).toInt(),
-                Gravity.CENTER
-            )
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 4f * density
-                setColor(Color.parseColor("#64748B"))
-            }
-        }
-        bottomPillHandle.addView(pillThumb)
-
         root.addView(titleBar)
         root.addView(bodyOverlay)
-        root.addView(bottomPillHandle)
 
         val managed = ManagedWindow(
             windowId = windowId,
@@ -591,44 +572,6 @@ class FloatingWindowManager(
             titleAccessoryContainer = titleAccessoryContainer
         )
         managedRef = managed
-
-        bottomPillHandle.setOnTouchListener(object : View.OnTouchListener {
-            private var downRawY = 0f
-            private var triggered = false
-
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downRawY = event.rawY
-                        triggered = false
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dy = event.rawY - downRawY
-                        if (!triggered && dy < -80f) {
-                            triggered = true
-                            closeWindow(managed.windowId)
-                        } else if (!triggered && dy > 80f) {
-                            triggered = true
-                            toggleFullscreen(managed)
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        val dy = event.rawY - downRawY
-                        if (!triggered && dy < -80f) {
-                            triggered = true
-                            closeWindow(managed.windowId)
-                        } else if (!triggered && dy > 80f) {
-                            triggered = true
-                            toggleFullscreen(managed)
-                        }
-                        return true
-                    }
-                }
-                return false
-            }
-        })
 
         val kbListener = ViewTreeObserver.OnGlobalLayoutListener {
             val metrics = context.resources.displayMetrics
@@ -814,22 +757,61 @@ class FloatingWindowManager(
         }
     }
 
+    fun ensureInputFocusFlags(managed: ManagedWindow) {
+        val lp = managed.layoutParams
+        val updatedFlags = (lp.flags and
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() and
+            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()) or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        if (lp.flags != updatedFlags) {
+            lp.flags = updatedFlags
+        }
+        runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
+    }
+
     fun getSystemBarInsets(anchor: View? = null): Rect {
-        val rootInsets = anchor?.let { ViewCompat.getRootWindowInsets(it) }
-            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        if (rootInsets != null) {
-            return Rect(rootInsets.left, rootInsets.top, rootInsets.right, rootInsets.bottom)
+        var left = 0
+        var top = 0
+        var right = 0
+        var bottom = 0
+
+        val rootCompat = anchor?.let { ViewCompat.getRootWindowInsets(it) }
+        if (rootCompat != null) {
+            val nav = rootCompat.getInsets(WindowInsetsCompat.Type.navigationBars())
+            val status = rootCompat.getInsets(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            left = maxOf(nav.left, status.left)
+            top = maxOf(nav.top, status.top)
+            right = maxOf(nav.right, status.right)
+            bottom = maxOf(nav.bottom, status.bottom)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val wmInsets = runCatching {
-                windowManager.currentWindowMetrics.windowInsets
-                    .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars())
-            }.getOrNull()
-            if (wmInsets != null) {
-                return Rect(wmInsets.left, wmInsets.top, wmInsets.right, wmInsets.bottom)
+            runCatching {
+                val wmInsets = windowManager.currentWindowMetrics.windowInsets
+                val nav = wmInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars())
+                val status = wmInsets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout()
+                )
+                left = maxOf(left, nav.left, status.left)
+                top = maxOf(top, nav.top, status.top)
+                right = maxOf(right, nav.right, status.right)
+                bottom = maxOf(bottom, nav.bottom, status.bottom)
             }
         }
-        return Rect(0, 0, 0, 0)
+        if (top <= 0) {
+            val statusResId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (statusResId > 0) {
+                top = runCatching { context.resources.getDimensionPixelSize(statusResId) }.getOrDefault(0)
+            }
+        }
+        if (bottom <= 0) {
+            val navResId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            if (navResId > 0) {
+                bottom = runCatching { context.resources.getDimensionPixelSize(navResId) }.getOrDefault(0)
+            }
+        }
+        return Rect(left, top, right, bottom)
     }
 
     fun handleKeyboardHeightChanged(
@@ -894,13 +876,12 @@ class FloatingWindowManager(
             managed.savedBounds.width = lp.width
             managed.savedBounds.height = lp.height
             val marginH = (8 * density).toInt()
-            val safeTop = maxOf(insets.top + marginH, (24 * density).toInt())
-            val safeBottom = insets.bottom + marginH
+            val statusBarH = insets.top
+            val navBarH = insets.bottom
             lp.x = insets.left + marginH
-            lp.y = safeTop
+            lp.y = statusBarH
             lp.width = (metrics.widthPixels - insets.left - insets.right - marginH * 2).coerceAtLeast(240)
-            val maxSafeH = (metrics.heightPixels - safeTop - safeBottom).coerceAtLeast(320)
-            lp.height = (metrics.heightPixels * 0.84f).toInt().coerceIn(320, maxSafeH)
+            lp.height = (metrics.heightPixels - statusBarH - navBarH - marginH).coerceAtLeast(320)
             managed.isMaximized = true
         } else {
             lp.x = managed.savedBounds.x
@@ -916,8 +897,9 @@ class FloatingWindowManager(
         val metrics = context.resources.displayMetrics
         val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
+        val marginBottom = (8 * density).toInt()
         val scrW = (metrics.widthPixels - insets.left - insets.right).coerceAtLeast(240)
-        val scrH = (metrics.heightPixels - insets.top - insets.bottom).coerceAtLeast(320)
+        val scrH = (metrics.heightPixels - insets.top - insets.bottom - marginBottom).coerceAtLeast(320)
         val alreadyFull = managed.isMaximized &&
             lp.x == insets.left &&
             lp.y == insets.top &&

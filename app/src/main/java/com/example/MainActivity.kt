@@ -945,7 +945,7 @@ fun SmartDotScreen(
         var sidebarWidth by remember { mutableStateOf(prefs.getInt("sidebar_width", 14).coerceIn(3, 16)) }
         var sidebarOpacity by remember { mutableStateOf(prefs.getInt("sidebar_opacity", 70)) }
         var touchSensitivity by remember { mutableStateOf(prefs.getInt("sidebar_touch_sensitivity", 85)) }
-        var menuAnimSpeedMs by remember { mutableStateOf(prefs.getInt("menu_anim_speed_ms", 160)) }
+        var menuAnimSpeedMs by remember { mutableStateOf(prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60)) }
         var sidebarStyle by remember { mutableStateOf(prefs.getString("sidebar_style", "Capsule") ?: "Capsule") }
         var sidebarAutoHide by remember { mutableStateOf(prefs.getBoolean("sidebar_autohide", false)) }
 
@@ -1208,8 +1208,8 @@ fun SmartDotScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     val animLabel = when {
-                        menuAnimSpeedMs <= 120 -> "Fast (${menuAnimSpeedMs}ms)"
-                        menuAnimSpeedMs >= 260 -> "Slow (${menuAnimSpeedMs}ms)"
+                        menuAnimSpeedMs == 0 -> "Instant (0ms)"
+                        menuAnimSpeedMs <= 30 -> "Fast (${menuAnimSpeedMs}ms)"
                         else -> "Smooth (${menuAnimSpeedMs}ms)"
                     }
                     Row(
@@ -1226,7 +1226,7 @@ fun SmartDotScreen(
                             prefs.edit().putInt("menu_anim_speed_ms", menuAnimSpeedMs).apply()
                             updateServiceStyle()
                         },
-                        valueRange = 80f..350f,
+                        valueRange = 0f..60f,
                         modifier = Modifier.testTag("slider_menu_anim_speed"),
                         colors = SliderDefaults.colors(
                             thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
@@ -1238,8 +1238,8 @@ fun SmartDotScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(text = "Fast 80ms", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                        Text(text = "Slow 350ms", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                        Text(text = "Instant 0ms", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                        Text(text = "60ms", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                     }
 
                     Divider(color = Color(0xFF334155), modifier = Modifier.padding(vertical = 12.dp))
@@ -1484,11 +1484,6 @@ fun SmartDotScreen(
         // 4. Smart Hardware, AI Assistant Key & Persistence Card
         var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
         var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)) }
-        var backTapDoubleEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_BACK_TAP_DOUBLE_ENABLED, false)) }
-        var backTapDoubleAction by remember { mutableStateOf(prefs.getString(FloatingService.PREF_BACK_TAP_DOUBLE_ACTION, "screenshot") ?: "screenshot") }
-        var backTapTripleEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_BACK_TAP_TRIPLE_ENABLED, false)) }
-        var backTapTripleAction by remember { mutableStateOf(prefs.getString(FloatingService.PREF_BACK_TAP_TRIPLE_ACTION, "flashlight") ?: "flashlight") }
-        var activeBackTapPicker by remember { mutableStateOf<Int?>(null) } // 2 = double, 3 = triple
         var geminiApiKeyInput by remember { mutableStateOf(prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "") ?: "") }
         val accentParseColor = Color(android.graphics.Color.parseColor(dotColor))
 
@@ -1596,193 +1591,6 @@ fun SmartDotScreen(
                 ) {
                     Text(text = "Gentle (12)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                     Text(text = "Hard (36)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                }
-
-                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
-
-                // Double-Tap Back Sensor Action
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Double-Tap Back",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Tap the back of phone 2x (auto-disabled when locked)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
-                    Switch(
-                        checked = backTapDoubleEnabled,
-                        onCheckedChange = { checked ->
-                            backTapDoubleEnabled = checked
-                            prefs.edit().putBoolean(FloatingService.PREF_BACK_TAP_DOUBLE_ENABLED, checked).apply()
-                            updateServiceStyle()
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = accentParseColor
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("switch_back_tap_double")
-                    )
-                }
-                OutlinedButton(
-                    onClick = { activeBackTapPicker = 2 },
-                    border = BorderStroke(1.dp, Color(0xFF334155)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("btn_back_tap_double_action")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("2x Tap Action:", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
-                        Text(
-                            text = resolveShortcutShortLabel(backTapDoubleAction, prefs),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = accentParseColor
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Triple-Tap Back Sensor Action
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Triple-Tap Back",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Tap the back of phone 3x (auto-disabled when locked)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
-                    Switch(
-                        checked = backTapTripleEnabled,
-                        onCheckedChange = { checked ->
-                            backTapTripleEnabled = checked
-                            prefs.edit().putBoolean(FloatingService.PREF_BACK_TAP_TRIPLE_ENABLED, checked).apply()
-                            updateServiceStyle()
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = accentParseColor
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("switch_back_tap_triple")
-                    )
-                }
-                OutlinedButton(
-                    onClick = { activeBackTapPicker = 3 },
-                    border = BorderStroke(1.dp, Color(0xFF334155)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("btn_back_tap_triple_action")
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("3x Tap Action:", style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
-                        Text(
-                            text = resolveShortcutShortLabel(backTapTripleAction, prefs),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = accentParseColor
-                        )
-                    }
-                }
-
-                if (activeBackTapPicker != null) {
-                    val tapKind = activeBackTapPicker!!
-                    val currentSelectedId = if (tapKind == 2) backTapDoubleAction else backTapTripleAction
-                    val pickerActions = remember { getAllAvailableActions(prefs) }
-                    AlertDialog(
-                        onDismissRequest = { activeBackTapPicker = null },
-                        containerColor = Color(0xFF1E293B),
-                        title = {
-                            Text(
-                                text = if (tapKind == 2) "Select 2x Back-Tap Action" else "Select 3x Back-Tap Action",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        text = {
-                            Column(
-                                modifier = Modifier
-                                    .heightIn(max = 320.dp)
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                pickerActions.forEach { act ->
-                                    val selected = act.id == currentSelectedId
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                if (tapKind == 2) {
-                                                    backTapDoubleAction = act.id
-                                                    prefs.edit().putString(FloatingService.PREF_BACK_TAP_DOUBLE_ACTION, act.id).apply()
-                                                } else {
-                                                    backTapTripleAction = act.id
-                                                    prefs.edit().putString(FloatingService.PREF_BACK_TAP_TRIPLE_ACTION, act.id).apply()
-                                                }
-                                                updateServiceStyle()
-                                                activeBackTapPicker = null
-                                            }
-                                            .padding(vertical = 10.dp, horizontal = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(act.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                            Text(act.description, color = Color(0xFF94A3B8), fontSize = 11.sp)
-                                        }
-                                        if (selected) {
-                                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accentParseColor, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                    HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { activeBackTapPicker = null }) {
-                                Text("CLOSE", color = accentParseColor)
-                            }
-                        }
-                    )
                 }
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))

@@ -34,6 +34,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -306,20 +307,12 @@ class SmartDotNewUpgradesTest {
             assertTrue(win.rootView.dispatchKeyEvent(backUp))
             assertFalse("Back button should close floating window", fwm.hasWindow("floating_notes"))
 
-            // Reopen and verify bottom pill swipe-up (> 80px upward) closes window
+            // Reopen and verify wide black bottom bar is removed cleanly
             val win2 = FloatingMiniApps.openFloatingNotes(appContext, fwm, CoroutineScope(SupervisorJob() + Dispatchers.Main), Color.CYAN)!!
-            val pill = win2.rootView.findViewWithTag<View>("fw_bottom_pill_floating_notes")
-            assertNotNull(pill)
-            val evDown = MotionEvent.obtain(100L, 100L, MotionEvent.ACTION_DOWN, 150f, 500f, 0)
-            val evMove = MotionEvent.obtain(100L, 120L, MotionEvent.ACTION_MOVE, 150f, 380f, 0) // dy = -120f
-            val evUp = MotionEvent.obtain(100L, 140L, MotionEvent.ACTION_UP, 150f, 380f, 0)
-            pill.dispatchTouchEvent(evDown)
-            pill.dispatchTouchEvent(evMove)
-            pill.dispatchTouchEvent(evUp)
-            evDown.recycle()
-            evMove.recycle()
-            evUp.recycle()
-            assertFalse("Swiping bottom pill upward must close window", fwm.hasWindow("floating_notes"))
+            assertNull(win2.rootView.findViewWithTag<View>("fw_bottom_pill_floating_notes"))
+            assertEquals("Root must only contain titleBar and bodyOverlay", 2, win2.rootView.childCount)
+            fwm.closeWindow("floating_notes")
+            assertFalse("Closing window must remove floating window", fwm.hasWindow("floating_notes"))
 
             // Reopen and verify keyboard auto-lift & restore
             val win3 = FloatingMiniApps.openFloatingNotes(appContext, fwm, CoroutineScope(SupervisorJob() + Dispatchers.Main), Color.CYAN)!!

@@ -118,13 +118,15 @@ object FloatingGalleryMusicHelper {
 
     const val PREF_MUSIC_HIDE_CALL_REC = "music_hide_call_recordings"
     const val PREF_MUSIC_PLAY_MODE = "music_play_mode"
+    const val PREF_MUSIC_AUTO_SLEEP_ENABLED = "music_auto_sleep_enabled"
+    const val PREF_MUSIC_AUTO_SLEEP_MINUTES = "music_auto_sleep_minutes"
 
     private val AUDIO_EXTS = setOf("mp3", "m4a", "wav", "ogg", "aac", "flac", "opus", "amr", "3ga")
     private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
     private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi")
     private val DOC_EXTS = setOf("pdf", "doc", "docx", "txt", "csv", "xls", "xlsx", "ppt", "pptx", "rtf", "md")
     private val APK_EXTS = setOf("apk", "xapk", "apks")
-    private val SLEEP_TIMER_MINUTES = listOf(0, 15, 30, 45, 60)
+    private val SLEEP_TIMER_MINUTES = listOf(0, 15, 30, 60)
 
     private val PHONE_CALL_FILENAME_REGEX = Regex("^\\+?\\d[\\d\\s\\-()]{5,}.*")
 
@@ -851,7 +853,7 @@ object FloatingGalleryMusicHelper {
 
     private fun thumbnailCacheKey(item: GalleryMediaItem, sizePx: Int): String = "${item.uri}|$sizePx"
 
-    private fun loadThumbnailBitmap(context: Context, item: GalleryMediaItem, sizePx: Int): Bitmap? {
+    internal fun loadThumbnailBitmap(context: Context, item: GalleryMediaItem, sizePx: Int): Bitmap? {
         if (item.fileType != GalleryFileType.IMAGE && item.fileType != GalleryFileType.VIDEO) return null
         val key = thumbnailCacheKey(item, sizePx)
         thumbnailCache.get(key)?.let { cached ->
@@ -864,7 +866,15 @@ object FloatingGalleryMusicHelper {
         } else {
             null
         } ?: if (item.isVideo) {
-            null
+            @Suppress("DEPRECATION")
+            runCatching {
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    context.contentResolver,
+                    item.id,
+                    MediaStore.Video.Thumbnails.MINI_KIND,
+                    null
+                )
+            }.getOrNull()
         } else {
             runCatching {
                 val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -922,6 +932,10 @@ object FloatingGalleryMusicHelper {
             currentPlayMode = runCatching {
                 MusicPlayMode.valueOf(prefs.getString(PREF_MUSIC_PLAY_MODE, MusicPlayMode.ORDER.name) ?: MusicPlayMode.ORDER.name)
             }.getOrDefault(MusicPlayMode.ORDER)
+            var autoSleepEnabled = prefs.getBoolean(PREF_MUSIC_AUTO_SLEEP_ENABLED, false)
+            var autoSleepMinutes = prefs.getInt(PREF_MUSIC_AUTO_SLEEP_MINUTES, 15).let { mins ->
+                if (mins in listOf(15, 30, 60)) mins else 15
+            }
             var searchQuery = ""
             var allQueriedTracks: List<AudioTrackItem> = cachedAudioTracks ?: emptyList()
             var isReleased = false
@@ -934,37 +948,6 @@ object FloatingGalleryMusicHelper {
                 true
             )
 
-            // Compact inline Title Bar Controls (⏮ ▶/⏸ ⏭), hidden until a song is active
-            val headerControls = LinearLayout(context).apply {
-                tag = "fw_music_header_controls"
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                visibility = if (bgCurrentTrack != null) View.VISIBLE else View.GONE
-            }
-            fun makeHeaderCtrl(label: String, btnTag: String, desc: String): TextView {
-                return TextView(context).apply {
-                    tag = btnTag
-                    text = label
-                    contentDescription = desc
-                    textSize = 13f
-                    setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
-                    setPadding(dp(context, 6f), dp(context, 4f), dp(context, 6f), dp(context, 4f))
-                }
-            }
-            val btnHeaderPrev = makeHeaderCtrl("⏮", "fw_music_header_prev", "Previous song")
-            val btnHeaderPlayPause = makeHeaderCtrl(
-                if (isBackgroundPlaying()) "⏸" else "▶",
-                "fw_music_header_play_pause",
-                "Play or pause song"
-            )
-            val btnHeaderNext = makeHeaderCtrl("⏭", "fw_music_header_next", "Next song")
-            headerControls.addView(btnHeaderPrev)
-            headerControls.addView(btnHeaderPlayPause)
-            headerControls.addView(btnHeaderNext)
-            managed.setTitleAccessoryView(headerControls)
-
             // Slim count indicator (no cluttered search/filter bars on main screen)
             val tvCount = TextView(context).apply {
                 tag = "fw_music_count"
@@ -976,52 +959,21 @@ object FloatingGalleryMusicHelper {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = dp(context, 6f)
+                    bottomMargin = dp(context, 4f)
                 }
             }
 
-            // Player Card — hidden initially until user taps a track (or reopening while active in background)
-            val playerCard = LinearLayout(context).apply {
-                tag = "fw_music_player_card"
-                orientation = LinearLayout.VERTICAL
-                visibility = if (bgCurrentTrack != null) View.VISIBLE else View.GONE
-                setPadding(dp(context, 10f), dp(context, 10f), dp(context, 10f), dp(context, 10f))
+            // Compact Persistent Auto-Sleep Bar (15m / 30m / 60m + Switch)
+            val sleepTimerBar = LinearLayout(context).apply {
+                tag = "fw_music_sleep_bar"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(context, 8f), dp(context, 4f), dp(context, 8f), dp(context, 4f))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(context, 10f).toFloat()
+                    cornerRadius = dp(context, 8f).toFloat()
                     setColor(Color.parseColor("#1E293B"))
-                    setStroke(1, Color.argb(90, 148, 163, 184))
+                    setStroke(1, Color.argb(70, 148, 163, 184))
                 }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(context, 8f)
-                }
-            }
-            val tvNowPlaying = TextView(context).apply {
-                tag = "fw_music_now_playing"
-                text = bgCurrentTrack?.let { "🎵 ${it.displayName}" } ?: "Select a track to play"
-                textSize = 13f
-                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val seekBar = SeekBar(context).apply {
-                tag = "fw_music_seekbar"
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(context, 4f)
-                }
-            }
-            val tvTime = TextView(context).apply {
-                tag = "fw_music_time"
-                text = "00:00 / 00:00"
-                textSize = 10.5f
-                setTextColor(Color.parseColor("#94A3B8"))
-                gravity = Gravity.END
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1029,43 +981,54 @@ object FloatingGalleryMusicHelper {
                     bottomMargin = dp(context, 6f)
                 }
             }
-            val controlsRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
+            val tvAutoSleepLabel = TextView(context).apply {
+                text = "⏰ Auto Sleep"
+                textSize = 11f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor("#E2E8F0"))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            fun makeCtrlBtn(label: String, btnTag: String, primary: Boolean = false): TextView {
+            fun makeSleepPill(minutes: Int): TextView {
                 return TextView(context).apply {
-                    tag = btnTag
-                    text = label
-                    textSize = 12f
+                    tag = "fw_music_sleep_${minutes}m"
+                    text = "${minutes}m"
+                    textSize = 10.5f
                     setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                    setTextColor(if (primary) Color.BLACK else Color.WHITE)
                     gravity = Gravity.CENTER
-                    setPadding(dp(context, 12f), dp(context, 7f), dp(context, 12f), dp(context, 7f))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(context, 8f).toFloat()
-                        setColor(if (primary) accentColor else Color.parseColor("#0F172A"))
-                    }
+                    setPadding(dp(context, 8f), dp(context, 4f), dp(context, 8f), dp(context, 4f))
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply {
-                        marginStart = dp(context, 5f)
-                        marginEnd = dp(context, 5f)
+                        marginEnd = dp(context, 4f)
                     }
                 }
             }
-            val btnPrev = makeCtrlBtn("⏮ Prev", "fw_music_prev")
-            val btnPlayPause = makeCtrlBtn(if (isBackgroundPlaying()) "⏸ Pause" else "▶ Play", "fw_music_play_pause", primary = true)
-            val btnNext = makeCtrlBtn("Next ⏭", "fw_music_next")
-            controlsRow.addView(btnPrev)
-            controlsRow.addView(btnPlayPause)
-            controlsRow.addView(btnNext)
+            val btnSleep15 = makeSleepPill(15)
+            val btnSleep30 = makeSleepPill(30)
+            val btnSleep60 = makeSleepPill(60)
+            val switchAutoSleep = Switch(context).apply {
+                tag = "fw_music_auto_sleep_switch"
+                isChecked = autoSleepEnabled
+                contentDescription = "Auto sleep timer"
+            }
+            sleepTimerBar.addView(tvAutoSleepLabel)
+            sleepTimerBar.addView(btnSleep15)
+            sleepTimerBar.addView(btnSleep30)
+            sleepTimerBar.addView(btnSleep60)
+            sleepTimerBar.addView(switchAutoSleep)
 
-            playerCard.addView(tvNowPlaying)
-            playerCard.addView(seekBar)
-            playerCard.addView(tvTime)
-            playerCard.addView(controlsRow)
+            fun styleSleepPills() {
+                listOf(15 to btnSleep15, 30 to btnSleep30, 60 to btnSleep60).forEach { (mins, pill) ->
+                    val selected = autoSleepMinutes == mins
+                    pill.setTextColor(if (selected) Color.BLACK else Color.parseColor("#CBD5E1"))
+                    pill.background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 6f).toFloat()
+                        setColor(if (selected) accentColor else Color.parseColor("#0F172A"))
+                    }
+                }
+            }
+            styleSleepPills()
 
             // Grant Media Permission Banner
             val btnGrantAudioPerm = TextView(context).apply {
@@ -1122,22 +1085,180 @@ object FloatingGalleryMusicHelper {
                 addView(tvMusicEmpty)
             }
 
-            fun syncPlayerUi() {
-                val track = bgCurrentTrack
-                val playing = isBackgroundPlaying()
-                if (track != null) {
-                    playerCard.visibility = View.VISIBLE
-                    headerControls.visibility = View.VISIBLE
-                    tvNowPlaying.text = "🎵 ${track.displayName}"
-                } else {
-                    headerControls.visibility = View.GONE
+            var playTrackAtRef: ((Int) -> Unit)? = null
+            val onPlayPauseAction = {
+                if (bgMediaPlayer != null) {
+                    toggleBackgroundPlayPause()
+                } else if (bgQueue.isNotEmpty()) {
+                    val target = if (bgCurrentIndex in bgQueue.indices) bgCurrentIndex else 0
+                    playTrackAtRef?.invoke(target)
                 }
-                btnPlayPause.text = if (playing) "⏸ Pause" else "▶ Play"
-                btnHeaderPlayPause.text = if (playing) "⏸" else "▶"
+            }
+            val onPrevAction = {
+                if (bgQueue.isNotEmpty()) {
+                    val prev = resolvePrevTrackIndex(bgQueue.size, bgCurrentIndex, currentPlayMode)
+                    if (prev >= 0) playTrackAtRef?.invoke(prev)
+                }
+            }
+            val onNextAction = {
+                if (bgQueue.isNotEmpty()) {
+                    val next = resolveNextTrackIndex(bgQueue.size, bgCurrentIndex, currentPlayMode, fromCompletion = false)
+                    if (next >= 0) playTrackAtRef?.invoke(next)
+                }
+            }
+
+            class MusicTrackViewHolder(
+                val row: LinearLayout,
+                val tvTitle: TextView,
+                val tvMeta: TextView,
+                val inlineControls: LinearLayout,
+                val btnPrev: TextView,
+                val btnPlayPause: TextView,
+                val btnNext: TextView
+            ) : RecyclerView.ViewHolder(row)
+
+            val musicAdapter = object : RecyclerView.Adapter<MusicTrackViewHolder>() {
+                private var items: List<AudioTrackItem> = emptyList()
+
+                fun submitList(newItems: List<AudioTrackItem>) {
+                    items = newItems
+                    notifyDataSetChanged()
+                }
+
+                override fun getItemCount(): Int = items.size
+
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MusicTrackViewHolder {
+                    val row = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(context, 10f), dp(context, 8f), dp(context, 8f), dp(context, 8f))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(context, 8f).toFloat()
+                            setColor(Color.parseColor("#1E293B"))
+                        }
+                        layoutParams = RecyclerView.LayoutParams(
+                            RecyclerView.LayoutParams.MATCH_PARENT,
+                            RecyclerView.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            bottomMargin = dp(context, 5f)
+                        }
+                    }
+                    row.addView(TextView(context).apply {
+                        text = "🎵"
+                        textSize = 16f
+                        setPadding(0, 0, dp(context, 8f), 0)
+                    })
+                    val textCol = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    val tvTitle = TextView(context).apply {
+                        textSize = 12.5f
+                        setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                    val tvMeta = TextView(context).apply {
+                        textSize = 10.5f
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                    textCol.addView(tvTitle)
+                    textCol.addView(tvMeta)
+                    row.addView(textCol)
+
+                    // Compact right-side inline mini controls (⏮ ▶/⏸ ⏭) on active song row
+                    val inlineControls = LinearLayout(context).apply {
+                        tag = "fw_music_inline_controls"
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        visibility = View.GONE
+                        setPadding(dp(context, 4f), 0, 0, 0)
+                    }
+                    fun makeInlineBtn(label: String, btnTag: String, desc: String, primary: Boolean = false): TextView {
+                        return TextView(context).apply {
+                            tag = btnTag
+                            text = label
+                            contentDescription = desc
+                            textSize = 12f
+                            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                            setTextColor(if (primary) Color.BLACK else Color.WHITE)
+                            gravity = Gravity.CENTER
+                            minWidth = dp(context, 28f)
+                            minHeight = dp(context, 28f)
+                            setPadding(dp(context, 6f), dp(context, 4f), dp(context, 6f), dp(context, 4f))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(context, 6f).toFloat()
+                                setColor(if (primary) accentColor else Color.parseColor("#0F172A"))
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                marginStart = dp(context, 3f)
+                            }
+                        }
+                    }
+                    val btnPrev = makeInlineBtn("⏮", "fw_music_row_prev", "Previous song")
+                    val btnPlayPause = makeInlineBtn("▶", "fw_music_row_play_pause", "Play or pause song", primary = true)
+                    val btnNext = makeInlineBtn("⏭", "fw_music_row_next", "Next song")
+                    inlineControls.addView(btnPrev)
+                    inlineControls.addView(btnPlayPause)
+                    inlineControls.addView(btnNext)
+                    row.addView(inlineControls)
+
+                    return MusicTrackViewHolder(row, tvTitle, tvMeta, inlineControls, btnPrev, btnPlayPause, btnNext)
+                }
+
+                override fun onBindViewHolder(holder: MusicTrackViewHolder, position: Int) {
+                    val track = items[position]
+                    holder.row.tag = "fw_music_row_$position"
+                    holder.tvTitle.text = track.displayName
+                    val durLabel = if (track.durationMs > 0L) {
+                        FloatingMediaFilesHelper.formatDurationMs(track.durationMs)
+                    } else {
+                        "Audio"
+                    }
+                    holder.tvMeta.text = "${track.folderName} • $durLabel"
+
+                    val playing = isBackgroundPlaying()
+                    val isActiveRow = (bgCurrentTrack != null && (track.uri == bgCurrentTrack?.uri || position == bgCurrentIndex)) ||
+                        (bgCurrentTrack == null && playing && position == 0)
+
+                    holder.inlineControls.visibility = if (isActiveRow) View.VISIBLE else View.GONE
+                    holder.btnPlayPause.text = if (playing) "⏸" else "▶"
+                    holder.row.background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 8f).toFloat()
+                        setColor(if (isActiveRow) Color.parseColor("#263348") else Color.parseColor("#1E293B"))
+                        if (isActiveRow) {
+                            setStroke(dp(context, 1f).coerceAtLeast(1), accentColor)
+                        }
+                    }
+
+                    holder.btnPrev.setOnClickListener { onPrevAction() }
+                    holder.btnPlayPause.setOnClickListener { onPlayPauseAction() }
+                    holder.btnNext.setOnClickListener { onNextAction() }
+                    holder.row.setOnClickListener {
+                        val adapterPos = holder.bindingAdapterPosition
+                        val targetIdx = if (adapterPos != RecyclerView.NO_POSITION) adapterPos else position
+                        playTrackAtRef?.invoke(targetIdx)
+                    }
+                }
+            }
+            musicRecyclerView.adapter = musicAdapter
+
+            fun syncPlayerUi() {
+                styleSleepPills()
+                if (switchAutoSleep.isChecked != autoSleepEnabled) {
+                    switchAutoSleep.isChecked = autoSleepEnabled
+                }
                 managed.updateMenuItemLabel(
                     "fw_music_menu_sleep_timer",
                     if (sleepTimerMinutes > 0) "⏰ Sleep Timer: ${sleepTimerMinutes}m" else "⏰ Sleep Timer: Off"
                 )
+                musicAdapter.notifyDataSetChanged()
             }
 
             musicWindowUiSync = {
@@ -1151,11 +1272,9 @@ object FloatingGalleryMusicHelper {
                 val track = queue.getOrNull(idx) ?: return
                 bgCurrentIndex = idx
                 bgCurrentTrack = track
-                playerCard.visibility = View.VISIBLE
-                headerControls.visibility = View.VISIBLE
-                tvNowPlaying.text = "🎵 ${track.displayName}"
-                tvTime.text = "00:00 / ${FloatingMediaFilesHelper.formatDurationMs(track.durationMs)}"
-                seekBar.progress = 0
+                if (autoSleepEnabled) {
+                    scheduleSleepTimer(autoSleepMinutes)
+                }
 
                 runCatching {
                     bgMediaPlayer?.stop()
@@ -1212,83 +1331,28 @@ object FloatingGalleryMusicHelper {
                     notifyPlaybackListeners()
                 }
             }
+            playTrackAtRef = ::playTrackAt
 
-            class MusicTrackViewHolder(
-                val row: LinearLayout,
-                val tvTitle: TextView,
-                val tvMeta: TextView
-            ) : RecyclerView.ViewHolder(row)
-
-            val musicAdapter = object : RecyclerView.Adapter<MusicTrackViewHolder>() {
-                private var items: List<AudioTrackItem> = emptyList()
-
-                fun submitList(newItems: List<AudioTrackItem>) {
-                    items = newItems
-                    notifyDataSetChanged()
+            switchAutoSleep.setOnCheckedChangeListener { _, isChecked ->
+                autoSleepEnabled = isChecked
+                prefs.edit().putBoolean(PREF_MUSIC_AUTO_SLEEP_ENABLED, isChecked).apply()
+                if (isChecked) {
+                    scheduleSleepTimer(autoSleepMinutes)
+                } else {
+                    cancelSleepTimer()
                 }
-
-                override fun getItemCount(): Int = items.size
-
-                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MusicTrackViewHolder {
-                    val row = LinearLayout(context).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
-                        background = GradientDrawable().apply {
-                            cornerRadius = dp(context, 8f).toFloat()
-                            setColor(Color.parseColor("#1E293B"))
-                        }
-                        layoutParams = RecyclerView.LayoutParams(
-                            RecyclerView.LayoutParams.MATCH_PARENT,
-                            RecyclerView.LayoutParams.WRAP_CONTENT
-                        ).apply {
-                            bottomMargin = dp(context, 5f)
-                        }
+                syncPlayerUi()
+            }
+            listOf(15 to btnSleep15, 30 to btnSleep30, 60 to btnSleep60).forEach { (mins, pill) ->
+                pill.setOnClickListener {
+                    autoSleepMinutes = mins
+                    prefs.edit().putInt(PREF_MUSIC_AUTO_SLEEP_MINUTES, mins).apply()
+                    if (autoSleepEnabled || sleepTimerMinutes > 0) {
+                        scheduleSleepTimer(mins)
                     }
-                    row.addView(TextView(context).apply {
-                        text = "🎵"
-                        textSize = 16f
-                        setPadding(0, 0, dp(context, 8f), 0)
-                    })
-                    val textCol = LinearLayout(context).apply {
-                        orientation = LinearLayout.VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    }
-                    val tvTitle = TextView(context).apply {
-                        textSize = 12.5f
-                        setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                        setTextColor(Color.WHITE)
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    }
-                    val tvMeta = TextView(context).apply {
-                        textSize = 10.5f
-                        setTextColor(Color.parseColor("#94A3B8"))
-                    }
-                    textCol.addView(tvTitle)
-                    textCol.addView(tvMeta)
-                    row.addView(textCol)
-                    return MusicTrackViewHolder(row, tvTitle, tvMeta)
-                }
-
-                override fun onBindViewHolder(holder: MusicTrackViewHolder, position: Int) {
-                    val track = items[position]
-                    holder.row.tag = "fw_music_row_$position"
-                    holder.tvTitle.text = track.displayName
-                    val durLabel = if (track.durationMs > 0L) {
-                        FloatingMediaFilesHelper.formatDurationMs(track.durationMs)
-                    } else {
-                        "Audio"
-                    }
-                    holder.tvMeta.text = "${track.folderName} • $durLabel"
-                    holder.row.setOnClickListener {
-                        val adapterPos = holder.bindingAdapterPosition
-                        val targetIdx = if (adapterPos != RecyclerView.NO_POSITION) adapterPos else position
-                        playTrackAt(targetIdx)
-                    }
+                    syncPlayerUi()
                 }
             }
-            musicRecyclerView.adapter = musicAdapter
 
             fun applyAudioFilterAndRender() {
                 val base = if (hideCallRecordings) {
@@ -1460,58 +1524,6 @@ object FloatingGalleryMusicHelper {
                 refreshAudioLibrary()
                 managed.closeMenu()
             }
-            val onPlayPauseAction = {
-                if (bgMediaPlayer != null) {
-                    toggleBackgroundPlayPause()
-                } else if (bgQueue.isNotEmpty()) {
-                    playTrackAt(0)
-                }
-            }
-            val onPrevAction = {
-                if (bgQueue.isNotEmpty()) {
-                    val prev = resolvePrevTrackIndex(bgQueue.size, bgCurrentIndex, currentPlayMode)
-                    if (prev >= 0) playTrackAt(prev)
-                }
-            }
-            val onNextAction = {
-                if (bgQueue.isNotEmpty()) {
-                    val next = resolveNextTrackIndex(bgQueue.size, bgCurrentIndex, currentPlayMode, fromCompletion = false)
-                    if (next >= 0) playTrackAt(next)
-                }
-            }
-            btnPlayPause.setOnClickListener { onPlayPauseAction() }
-            btnPrev.setOnClickListener { onPrevAction() }
-            btnNext.setOnClickListener { onNextAction() }
-            btnHeaderPlayPause.setOnClickListener { onPlayPauseAction() }
-            btnHeaderPrev.setOnClickListener { onPrevAction() }
-            btnHeaderNext.setOnClickListener { onNextAction() }
-            seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) runCatching { bgMediaPlayer?.seekTo(progress) }
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-
-            val ticker = object : Runnable {
-                override fun run() {
-                    if (isReleased) return
-                    val mp = bgMediaPlayer
-                    if (mp != null) {
-                        runCatching {
-                            val dur = mp.duration
-                            if (dur > 0) {
-                                val pos = mp.currentPosition
-                                seekBar.max = dur
-                                seekBar.progress = pos
-                                tvTime.text = "${FloatingMediaFilesHelper.formatDurationMs(pos.toLong())} / ${FloatingMediaFilesHelper.formatDurationMs(dur.toLong())}"
-                            }
-                        }
-                    }
-                    mainHandler.postDelayed(this, 500L)
-                }
-            }
-            mainHandler.postDelayed(ticker, 500L)
 
             managed.setMenuItems(
                 listOf(
@@ -1535,12 +1547,20 @@ object FloatingGalleryMusicHelper {
                         val nextIdx = (SLEEP_TIMER_MINUTES.indexOf(sleepTimerMinutes) + 1) % SLEEP_TIMER_MINUTES.size
                         val nextMin = SLEEP_TIMER_MINUTES[nextIdx]
                         if (nextMin == 0) {
+                            autoSleepEnabled = false
+                            prefs.edit().putBoolean(PREF_MUSIC_AUTO_SLEEP_ENABLED, false).apply()
                             cancelSleepTimer()
-                            managed.updateMenuItemLabel("fw_music_menu_sleep_timer", "⏰ Sleep Timer: Off")
+                            syncPlayerUi()
                             Toast.makeText(context, "Sleep timer turned off", Toast.LENGTH_SHORT).show()
                         } else {
+                            autoSleepEnabled = true
+                            autoSleepMinutes = nextMin
+                            prefs.edit()
+                                .putBoolean(PREF_MUSIC_AUTO_SLEEP_ENABLED, true)
+                                .putInt(PREF_MUSIC_AUTO_SLEEP_MINUTES, nextMin)
+                                .apply()
                             scheduleSleepTimer(nextMin)
-                            managed.updateMenuItemLabel("fw_music_menu_sleep_timer", "⏰ Sleep Timer: ${nextMin}m")
+                            syncPlayerUi()
                             Toast.makeText(context, "Sleep timer set for $nextMin min", Toast.LENGTH_SHORT).show()
                         }
                     },
@@ -1561,8 +1581,7 @@ object FloatingGalleryMusicHelper {
                     },
                     FloatingWindowManager.WindowMenuItem("stop_bg_music", "⏹ Stop Background Playback", "fw_music_menu_stop") {
                         stopBackgroundPlayback()
-                        playerCard.visibility = View.GONE
-                        headerControls.visibility = View.GONE
+                        syncPlayerUi()
                     }
                 )
             )
@@ -1574,7 +1593,7 @@ object FloatingGalleryMusicHelper {
             refreshAudioLibrary()
 
             container.addView(tvCount)
-            container.addView(playerCard)
+            container.addView(sleepTimerBar)
             container.addView(btnGrantAudioPerm)
             container.addView(listHost)
 
@@ -1583,7 +1602,6 @@ object FloatingGalleryMusicHelper {
                 isMusicWindowOpen = false
                 musicWindowUiSync = null
                 musicJob.cancel()
-                mainHandler.removeCallbacks(ticker)
                 // Keep bgMediaPlayer running cleanly in FloatingService for true background playback!
                 onBackgroundPlaybackChanged?.invoke(
                     isBackgroundPlaying(),

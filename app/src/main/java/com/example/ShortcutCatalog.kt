@@ -127,6 +127,7 @@ val ACTION_LIST = listOf(
     AvailableAction("floating_media_files", "Floating Media & Files", "Floating Mini-Apps", "All-in-one floating file manager, image viewer, video & audio player"),
     AvailableAction("floating_whatsapp", "Floating WhatsApp", "Floating Mini-Apps", "Movable resizable WhatsApp Web window with persistent login"),
     AvailableAction("whatsapp_meta_ai", "WhatsApp Meta AI", "Floating Mini-Apps", "Open Meta AI chat directly inside Floating WhatsApp"),
+    AvailableAction("floating_meta_ai", "Floating Meta AI", "Floating Mini-Apps", "Open Meta AI directly in SmartDot's movable floating browser window"),
     AvailableAction("floating_instagram", "Floating Instagram", "Floating Mini-Apps", "Movable resizable Instagram window inside SmartDot"),
     AvailableAction("floating_facebook", "Floating Facebook", "Floating Mini-Apps", "Movable resizable Facebook window inside SmartDot"),
     AvailableAction("floating_telegram", "Floating Telegram", "Floating Mini-Apps", "Movable resizable Telegram Web window inside SmartDot"),
@@ -228,6 +229,7 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "floating_media_files" -> "Media/Files"
         "floating_whatsapp" -> "WhatsApp"
         "whatsapp_meta_ai" -> "Meta AI"
+        "floating_meta_ai" -> "Meta AI"
         "floating_instagram" -> "Instagram"
         "floating_facebook" -> "Facebook"
         "floating_telegram" -> "Telegram"

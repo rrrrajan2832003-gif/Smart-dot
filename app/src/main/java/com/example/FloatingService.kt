@@ -152,12 +152,10 @@ class FloatingService : Service() {
     private var proToolsOverlayManager: ProToolsOverlayManager? = null
     private var isShieldHidden = false
 
-    // Accelerometer Triple-Shake-to-Torch & Back-Tap detectors (zero vibration, lock/unlock-suppressed)
+    // Accelerometer Triple-Shake-to-Torch detector (zero vibration, lock/unlock-suppressed)
     private var sensorManager: SensorManager? = null
     private var shakeDetector: ShakeDetector? = null
     private var isShakeListenerRegistered = false
-    private var backTapDetector: BackTapDetector? = null
-    private var isBackTapListenerRegistered = false
     private var isScreenStateReceiverRegistered = false
 
     // Background Music Mini-Pill overlay when music continues playing after closing Floating Music
@@ -181,11 +179,9 @@ class FloatingService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     shakeDetector?.suppressFor(3000L)
-                    backTapDetector?.suppressFor(3000L)
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     shakeDetector?.reset()
-                    backTapDetector?.reset()
                 }
             }
         }
@@ -201,10 +197,6 @@ class FloatingService : Service() {
         const val EXTRA_RECORD_WITH_AUDIO = "extra_record_with_audio"
         const val PREF_SHAKE_TORCH_ENABLED = "shake_torch_enabled"
         const val PREF_SHAKE_SENSITIVITY = "shake_sensitivity_threshold"
-        const val PREF_BACK_TAP_DOUBLE_ENABLED = "back_tap_double_enabled"
-        const val PREF_BACK_TAP_DOUBLE_ACTION = "back_tap_double_action"
-        const val PREF_BACK_TAP_TRIPLE_ENABLED = "back_tap_triple_enabled"
-        const val PREF_BACK_TAP_TRIPLE_ACTION = "back_tap_triple_action"
         const val PREF_HIDE_SHORTCUT_LABELS = "hide_shortcut_labels"
         var isRunning = false
             private set
@@ -248,7 +240,6 @@ class FloatingService : Service() {
             }
         }
         syncShakeTorchListener()
-        syncBackTapListener()
         FloatingGalleryMusicHelper.preloadAllMediaAsync(this, serviceScope)
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = { isPlaying, trackTitle, windowOpen ->
             Handler(Looper.getMainLooper()).post {
@@ -260,6 +251,11 @@ class FloatingService : Service() {
         SmartDotAccessibilityService.onShieldStateChangedListener = { shieldActive ->
             Handler(Looper.getMainLooper()).post {
                 setBankingShieldHidden(shieldActive)
+            }
+        }
+        SmartDotAccessibilityService.onSystemUiOverlayEventListener = {
+            Handler(Looper.getMainLooper()).post {
+                ensureEdgeSidebarVisibleForSystemUi()
             }
         }
     }
@@ -639,7 +635,7 @@ class FloatingService : Service() {
         }
 
         val clickTime = System.currentTimeMillis()
-        if (clickTime - lastDismissTime < 250) {
+        if (clickTime - lastDismissTime < 60) {
             return
         }
 
@@ -795,6 +791,7 @@ class FloatingService : Service() {
 
             popupWindow.isOutsideTouchable = true
             popupWindow.isFocusable = true
+            popupWindow.inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
             popupWindow.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             popupWindow.setTouchInterceptor { _, event ->
                 val isOutsideBounds = event.action == MotionEvent.ACTION_OUTSIDE ||
@@ -909,23 +906,71 @@ class FloatingService : Service() {
                 posY = pY.coerceIn(minPosY, maxPosY)
             }
 
-            // Launch expansion animation
+            // Zero-lag popup display (0ms instant reveal or fast <= 60ms fade)
             val panel = popupView.findViewById<LinearLayout>(R.id.ll_popup_container)
-            panel.alpha = 0f
-            panel.scaleX = 0.5f
-            panel.scaleY = 0.5f
+            val animDurationMs = prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60).toLong()
+            panel.scaleX = 1f
+            panel.scaleY = 1f
+            panel.alpha = if (animDurationMs <= 0L) 1f else 0f
 
             activePopupWindow = popupWindow
             popupWindow.showAtLocation(anchorToken, Gravity.TOP or Gravity.START, posX, posY)
 
-            val animDurationMs = prefs.getInt("menu_anim_speed_ms", 160).coerceIn(80, 350).toLong()
-            panel.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(animDurationMs)
-                .setInterpolator(OvershootInterpolator(1.05f))
-                .start()
+            if (animDurationMs > 0L) {
+                panel.animate()
+                    .alpha(1f)
+                    .setDuration(animDurationMs)
+                    .start()
+            }
+
+            // 36dp x 36dp bottom-right corner resize handle for Shortcuts Menu
+            popupView.findViewById<ImageView>(R.id.btn_popup_resize_grip)?.let { resizeGrip ->
+                resizeGrip.setColorFilter(activeAccentColor, PorterDuff.Mode.SRC_IN)
+                resizeGrip.setOnTouchListener(object : View.OnTouchListener {
+                    private var downRawX = 0f
+                    private var downRawY = 0f
+                    private var startW = popupWidth
+                    private var startH = popupHeight
+                    private var curW = popupWidth
+                    private var curH = popupHeight
+
+                    override fun onTouch(v: View, event: MotionEvent): Boolean {
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                downRawX = event.rawX
+                                downRawY = event.rawY
+                                startW = container.width.takeIf { it > 0 } ?: curW
+                                startH = container.height.takeIf { it > 0 } ?: curH
+                                return true
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                val minW = (200 * currentDensity).toInt()
+                                val minH = (220 * currentDensity).toInt()
+                                val maxW = (screenWidth - marginPx).coerceAtLeast(minW)
+                                val maxH = (screenHeight - marginPx).coerceAtLeast(minH)
+                                curW = (startW + (event.rawX - downRawX).toInt()).coerceIn(minW, maxW)
+                                curH = (startH + (event.rawY - downRawY).toInt()).coerceIn(minH, maxH)
+                                container.layoutParams = container.layoutParams?.apply {
+                                    width = curW
+                                    height = curH
+                                } ?: LinearLayout.LayoutParams(curW, curH)
+                                runCatching { popupWindow.update(posX, posY, curW, curH) }
+                                return true
+                            }
+                            MotionEvent.ACTION_UP -> {
+                                val newWidthDp = (curW / currentDensity.coerceAtLeast(1f)).roundToInt().coerceIn(200, 460)
+                                val newHeightDp = (curH / currentDensity.coerceAtLeast(1f)).roundToInt().coerceIn(220, 760)
+                                prefs.edit()
+                                    .putInt("menu_width_dp", newWidthDp)
+                                    .putInt("menu_height_dp", newHeightDp)
+                                    .apply()
+                                return true
+                            }
+                        }
+                        return false
+                    }
+                })
+            }
         } catch (e: Exception) {
             Log.e("FloatingService", "Failed opening assistant sidebar popup", e)
             activePopupWindow = null
@@ -1321,6 +1366,7 @@ class FloatingService : Service() {
             "floating_music" -> android.R.drawable.ic_media_play
             "floating_media_files" -> android.R.drawable.ic_menu_gallery
             "floating_whatsapp" -> R.drawable.ic_radial_whatsapp
+            "floating_meta_ai" -> R.drawable.ic_floating_meta_ai
             "floating_instagram", "floating_facebook", "floating_telegram" -> R.drawable.ic_floating_window
             "google_ai_mode" -> R.drawable.ic_toolbar_ai_mode
             "gemini" -> R.drawable.ic_toolbar_gemini
@@ -1483,6 +1529,23 @@ class FloatingService : Service() {
         }
         floatingWindowManager?.setShieldHidden(hidden)
         proToolsOverlayManager?.setShieldHidden(hidden)
+    }
+
+    private fun ensureEdgeSidebarVisibleForSystemUi() {
+        if (isShieldHidden) return
+        val sidebarEnabled = prefs.getBoolean("sidebar_enabled", true)
+        val sb = sidebarView ?: return
+        val sp = sidebarParams ?: return
+        if (sidebarEnabled) {
+            if (!isSidebarViewAdded && !sb.isAttachedToWindow) {
+                runCatching {
+                    windowManager.addView(sb, sp)
+                    isSidebarViewAdded = true
+                }
+            }
+            sb.visibility = View.VISIBLE
+            runCatching { windowManager.updateViewLayout(sb, sp) }
+        }
     }
 
     private fun removeAllTextCopyOverlays() {
@@ -1828,6 +1891,16 @@ class FloatingService : Service() {
                         getOrCreateFloatingWindowManager(),
                         getConfiguredAccentColor(),
                         actionId
+                    )
+                }
+                "floating_meta_ai" -> {
+                    activePopupWindow?.dismiss()
+                    FloatingMiniApps.openFloatingBrowser(
+                        context = this,
+                        manager = getOrCreateFloatingWindowManager(),
+                        accentColor = getConfiguredAccentColor(),
+                        initialUrl = "https://www.meta.ai",
+                        navigateIfOpen = true
                     )
                 }
                 "google_lens" -> triggerGoogleLensOneTap()
@@ -2721,7 +2794,6 @@ class FloatingService : Service() {
     // -------------------------------------------------------------
     private fun bindNotesTab(popupView: View, accentColor: Int) {
         val notesScroller = popupView.findViewById<LinearLayout>(R.id.ll_notes_scroller)
-        val etNoteTitle = popupView.findViewById<EditText>(R.id.et_note_title)
         val etNote = popupView.findViewById<EditText>(R.id.et_note_input)
         val btnSaveNote = popupView.findViewById<Button>(R.id.btn_save_note)
         val editBanner = popupView.findViewById<LinearLayout>(R.id.ll_note_edit_banner)
@@ -2734,17 +2806,23 @@ class FloatingService : Service() {
             editingNote = null
             editBanner?.visibility = View.GONE
             btnSaveNote.text = "Save"
-            etNoteTitle?.setText("")
             etNote.setText("")
         }
 
         fun enterEditMode(note: NoteEntry) {
             editingNote = note
+            val firstLine = note.title.ifBlank {
+                note.content.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            }
             editBanner?.visibility = View.VISIBLE
-            editStatus?.text = "Editing: ${note.title.ifBlank { note.content.take(18) }}"
+            editStatus?.text = "Editing: ${firstLine.take(18)}"
             btnSaveNote.text = "Update Note"
-            etNoteTitle?.setText(note.title)
-            etNote.setText(note.content)
+            val combinedBody = if (note.title.isNotBlank() && !note.content.startsWith(note.title)) {
+                "${note.title}\n${note.content}"
+            } else {
+                note.content
+            }
+            etNote.setText(combinedBody)
             etNote.setSelection(etNote.text.length)
         }
 
@@ -2758,7 +2836,6 @@ class FloatingService : Service() {
         btnCancelEdit?.setOnClickListener { exitEditMode() }
 
         btnSaveNote.setOnClickListener {
-            val noteTitle = etNoteTitle?.text?.toString()?.trim().orEmpty()
             val noteContent = etNote.text.toString().trim()
             if (noteContent.isEmpty()) {
                 Toast.makeText(this, "Note can't be blank", Toast.LENGTH_SHORT).show()
@@ -2773,14 +2850,14 @@ class FloatingService : Service() {
                     if (currentEditing != null) {
                         dao.updateNote(
                             currentEditing.copy(
-                                title = noteTitle,
+                                title = "",
                                 content = noteContent,
                                 timestamp = now
                             )
                         )
                     } else {
                         dao.insertNoteReturningId(
-                            NoteEntry(title = noteTitle, content = noteContent, timestamp = now)
+                            NoteEntry(title = "", content = noteContent, timestamp = now)
                         )
                     }
                 }
@@ -3455,43 +3532,6 @@ class FloatingService : Service() {
         }
     }
 
-    private fun syncBackTapListener() {
-        val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
-            sensorManager = it
-        } ?: return
-        val doubleEnabled = prefs.getBoolean(PREF_BACK_TAP_DOUBLE_ENABLED, false)
-        val tripleEnabled = prefs.getBoolean(PREF_BACK_TAP_TRIPLE_ENABLED, false)
-        if (doubleEnabled || tripleEnabled) {
-            val detector = backTapDetector ?: BackTapDetector(
-                doubleTapEnabled = doubleEnabled,
-                tripleTapEnabled = tripleEnabled,
-                isScreenLocked = { isDeviceLocked() },
-                onDoubleTap = {
-                    val action = prefs.getString(PREF_BACK_TAP_DOUBLE_ACTION, "screenshot") ?: "screenshot"
-                    if (action != "none" && !isDeviceLocked()) {
-                        Handler(Looper.getMainLooper()).post { executeAction(action) }
-                    }
-                },
-                onTripleTap = {
-                    val action = prefs.getString(PREF_BACK_TAP_TRIPLE_ACTION, "flashlight") ?: "flashlight"
-                    if (action != "none" && !isDeviceLocked()) {
-                        Handler(Looper.getMainLooper()).post { executeAction(action) }
-                    }
-                }
-            ).also { backTapDetector = it }
-            detector.doubleTapEnabled = doubleEnabled
-            detector.tripleTapEnabled = tripleEnabled
-            if (!isBackTapListenerRegistered) {
-                val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-                isBackTapListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_GAME)
-            }
-        } else if (isBackTapListenerRegistered) {
-            backTapDetector?.let { manager.unregisterListener(it) }
-            backTapDetector?.reset()
-            isBackTapListenerRegistered = false
-        }
-    }
-
     // -------------------------------------------------------------
     // Background Music Mini-Pill & Notification Sync
     // -------------------------------------------------------------
@@ -3959,7 +3999,6 @@ class FloatingService : Service() {
         }
         setupSidebarWidget()
         syncShakeTorchListener()
-        syncBackTapListener()
     }
 
     private fun buildSidebarPillBackground(
@@ -4114,7 +4153,10 @@ class FloatingService : Service() {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = if (sidebarEdge == "Right") {
@@ -4290,15 +4332,12 @@ class FloatingService : Service() {
         super.onDestroy()
         isRunning = false
         SmartDotAccessibilityService.onShieldStateChangedListener = null
+        SmartDotAccessibilityService.onSystemUiOverlayEventListener = null
         serviceScope.cancel()
 
         if (isShakeListenerRegistered) {
             shakeDetector?.let { sensorManager?.unregisterListener(it) }
             isShakeListenerRegistered = false
-        }
-        if (isBackTapListenerRegistered) {
-            backTapDetector?.let { sensorManager?.unregisterListener(it) }
-            isBackTapListenerRegistered = false
         }
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = null
         FloatingGalleryMusicHelper.stopBackgroundPlayback()

@@ -44,8 +44,12 @@ class SmartDotAccessibilityService : AccessibilityService() {
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
-            val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() }
-                ?: getActiveForegroundPackageName(packageName)
+            val eventPkg = event.packageName?.toString()?.takeIf { it.isNotBlank() }
+            if (isSystemUiPackage(eventPkg)) {
+                onSystemUiOverlayEventListener?.invoke()
+                return
+            }
+            val pkg = eventPkg ?: getActiveForegroundPackageName(packageName)
             updateBankingShieldForPackage(pkg)
         }
     }
@@ -60,7 +64,7 @@ class SmartDotAccessibilityService : AccessibilityService() {
         }
         if (pkg.isNullOrBlank()) return
         val normalized = pkg.trim()
-        if (normalized == packageName || normalized == "com.android.systemui") {
+        if (normalized == packageName || isSystemUiPackage(normalized)) {
             return
         }
         val shouldShield = isProtectedBankingPackage(normalized, packageName)
@@ -483,7 +487,7 @@ class SmartDotAccessibilityService : AccessibilityService() {
         val activePkg = runCatching { safeRootInActiveWindow()?.packageName?.toString() }.getOrNull()
         if (!activePkg.isNullOrBlank() &&
             activePkg != excludedPackage &&
-            activePkg != "com.android.systemui"
+            !isSystemUiPackage(activePkg)
         ) {
             return activePkg
         }
@@ -496,7 +500,7 @@ class SmartDotAccessibilityService : AccessibilityService() {
                 val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull()
                 if (!pkg.isNullOrBlank() &&
                     pkg != excludedPackage &&
-                    pkg != "com.android.systemui"
+                    !isSystemUiPackage(pkg)
                 ) {
                     return pkg
                 }
@@ -597,6 +601,18 @@ class SmartDotAccessibilityService : AccessibilityService() {
         @Volatile
         var onShieldStateChangedListener: ((Boolean) -> Unit)? = null
 
+        @Volatile
+        var onSystemUiOverlayEventListener: (() -> Unit)? = null
+
+        fun isSystemUiPackage(pkg: String?): Boolean {
+            if (pkg.isNullOrBlank()) return false
+            val lower = pkg.lowercase().trim()
+            return lower == "com.android.systemui" ||
+                lower.contains("systemui") ||
+                lower == "android" ||
+                lower == "com.android.system"
+        }
+
         fun syncUserPausedFromPrefs(context: Context): Boolean {
             val prefs = context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
             val paused = prefs.getBoolean(PREF_USER_PAUSED, false)
@@ -629,7 +645,10 @@ class SmartDotAccessibilityService : AccessibilityService() {
         fun isProtectedBankingPackage(pkg: String?, ownPackage: String = "com.example"): Boolean {
             if (pkg.isNullOrBlank()) return false
             val lower = pkg.lowercase().trim()
-            if (lower == ownPackage.lowercase() || lower in EXCLUDED_NON_BANKING_PACKAGES) {
+            if (lower == ownPackage.lowercase() ||
+                lower in EXCLUDED_NON_BANKING_PACKAGES ||
+                isSystemUiPackage(lower)
+            ) {
                 return false
             }
             if (lower in EXACT_PAYMENT_PACKAGES) {

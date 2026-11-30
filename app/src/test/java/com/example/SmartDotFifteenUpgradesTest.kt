@@ -197,7 +197,10 @@ class SmartDotFifteenUpgradesTest {
         val scope = CoroutineScope(Dispatchers.Main + Job())
         try {
             val win = FloatingMiniApps.openFloatingNotes(appContext, fwm, scope, Color.CYAN)!!
-            val saveBtn = win.rootView.findViewWithTag<TextView>("fw_notes_save_btn")
+            val fabAdd = win.rootView.findViewWithTag<View>("fw_notes_fab_add")
+            assertNotNull("Floating + FAB must exist", fabAdd)
+            fabAdd.performClick()
+            val saveBtn = win.rootView.findViewWithTag<TextView>("fw_notes_save")
             assertNotNull("Compact bottom-right Save button must exist", saveBtn)
             assertNotNull("Export JSON menu item must exist", win.rootView.findViewWithTag<View>("fw_notes_menu_export_json"))
             assertNotNull("Restore JSON menu item must exist", win.rootView.findViewWithTag<View>("fw_notes_menu_import_json"))
@@ -308,22 +311,25 @@ class SmartDotFifteenUpgradesTest {
         val fwm = FloatingWindowManager(appContext, wm)
         try {
             val musicWin = FloatingGalleryMusicHelper.openFloatingMusicPlayer(appContext, fwm, Color.CYAN)!!
-            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_header_controls"))
-            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_header_prev"))
-            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_header_play_pause"))
-            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_header_next"))
+            assertNull("Title header playback controls must be removed", musicWin.rootView.findViewWithTag<View>("fw_music_header_controls"))
+            assertNull("Big player card must be removed", musicWin.rootView.findViewWithTag<View>("fw_music_player_card"))
+            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_sleep_bar"))
+            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_auto_sleep_switch"))
+            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_sleep_15m"))
+            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_sleep_30m"))
+            assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_sleep_60m"))
             assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_menu_play_mode"))
             assertNotNull(musicWin.rootView.findViewWithTag<View>("fw_music_menu_sleep_timer"))
 
             val playModeMenu = musicWin.rootView.findViewWithTag<TextView>("fw_music_menu_play_mode")
-            assertEquals("🔁 Mode: Play in Order", playModeMenu.text.toString())
+            assertEquals("🔁 Mode: Order", playModeMenu.text.toString())
             playModeMenu.performClick()
             assertEquals("🔂 Mode: Repeat One", playModeMenu.text.toString())
 
             val sleepMenu = musicWin.rootView.findViewWithTag<TextView>("fw_music_menu_sleep_timer")
             assertEquals("⏰ Sleep Timer: Off", sleepMenu.text.toString())
             sleepMenu.performClick()
-            assertEquals("⏰ Sleep Timer: 10m", sleepMenu.text.toString())
+            assertEquals("⏰ Sleep Timer: 15m", sleepMenu.text.toString())
             FloatingGalleryMusicHelper.cancelSleepTimer()
         } finally {
             fwm.closeAllWindows()
@@ -331,13 +337,13 @@ class SmartDotFifteenUpgradesTest {
     }
 
     @Test
-    fun `Upgrade 9 - Calc History Panel, BackTapDetector 2x & 3x, Shake 12 to 36, and Lock-Screen Guard`() {
-        // MainActivity UI toggles for 2x/3x back tap + action buttons
+    fun `Upgrade 9 - Calc History Panel, Shake 12 to 36 Lock-Screen Guard, and Back-Tap Completely Removed`() {
+        // MainActivity UI has shake slider and NO 2x/3x back tap toggles
         composeRule.onNodeWithTag("slider_shake_sensitivity").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("switch_back_tap_double").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_back_tap_double_action").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("switch_back_tap_triple").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_back_tap_triple_action").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("switch_back_tap_double").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_back_tap_double_action").assertDoesNotExist()
+        composeRule.onNodeWithTag("switch_back_tap_triple").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_back_tap_triple_action").assertDoesNotExist()
 
         // ShakeDetector supports up to 36f and blocks when locked
         var locked = true
@@ -360,42 +366,7 @@ class SmartDotFifteenUpgradesTest {
         assertTrue(shakeDetector.onAccelerationSample(35f, 0f, 0f, 2340L))
         assertEquals(1, shakeCount)
 
-        // BackTapDetector distinguishes 2x vs 3x and honors lock-screen block
-        var backTapLocked = true
-        var dblCount = 0
-        var tplCount = 0
-        val backTap = BackTapDetector(
-            doubleTapEnabled = true,
-            tripleTapEnabled = true,
-            impulseThreshold = 5.5f,
-            isScreenLocked = { backTapLocked },
-            onDoubleTap = { dblCount++ },
-            onTripleTap = { tplCount++ }
-        )
-        // Locked -> blocks all taps
-        backTap.onAccelerationSample(0f, 0f, 9.8f, 100L)
-        backTap.onAccelerationSample(0f, 0f, 20f, 300L)
-        backTap.onAccelerationSample(0f, 0f, 20f, 480L)
-        assertEquals(0, dblCount)
-
-        // Unlocked -> 3x tap fires triple
-        backTapLocked = false
-        backTap.reset()
-        backTap.onAccelerationSample(0f, 0f, 9.8f, 1000L)
-        backTap.onAccelerationSample(0f, 0f, 22f, 1200L)
-        backTap.onAccelerationSample(0f, 0f, 22f, 1380L)
-        val tplRes = backTap.onAccelerationSample(0f, 0f, 22f, 1560L)
-        assertEquals(3, tplRes)
-        assertEquals(1, tplCount)
-        assertEquals(0, dblCount)
-
-        // Unlocked -> 2x tap matures after disambiguation window
-        backTap.reset()
-        backTap.onAccelerationSample(0f, 0f, 9.8f, 3000L)
-        backTap.onAccelerationSample(0f, 0f, 22f, 3200L)
-        backTap.onAccelerationSample(0f, 0f, 22f, 3380L)
-        assertTrue(backTap.flushPendingDoubleTap(3750L))
-        assertEquals(1, dblCount)
+        assertFalse(runCatching { Class.forName("com.example.BackTapDetector") }.isSuccess)
 
         // Floating Mini Calculator history panel & clear button
         FloatingMiniApps.clearCalcHistory(appContext)

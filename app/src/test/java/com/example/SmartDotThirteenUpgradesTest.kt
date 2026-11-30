@@ -124,18 +124,12 @@ class SmartDotThirteenUpgradesTest {
             win.rootView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
             assertFalse("Back button must close window", fwm.hasWindow("floating_notes"))
 
-            // 2. Bottom pill swipe-up closes window
+            // 2. Wide bottom pill bar is removed so content extends cleanly to bottom edge
             val win2 = FloatingMiniApps.openFloatingNotes(appContext, fwm, scope, Color.CYAN)!!
-            val pill = win2.rootView.findViewWithTag<View>("fw_bottom_pill_floating_notes")
-            assertNotNull(pill)
-            val d = MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, 120f, 400f, 0)
-            val m = MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_MOVE, 120f, 290f, 0) // dy = -110
-            val u = MotionEvent.obtain(10L, 40L, MotionEvent.ACTION_UP, 120f, 290f, 0)
-            pill.dispatchTouchEvent(d)
-            pill.dispatchTouchEvent(m)
-            pill.dispatchTouchEvent(u)
-            d.recycle(); m.recycle(); u.recycle()
-            assertFalse("Bottom swipe-up must close window", fwm.hasWindow("floating_notes"))
+            assertNull(win2.rootView.findViewWithTag<View>("fw_bottom_pill_floating_notes"))
+            assertEquals("Root must only hold titleBar and bodyOverlay", 2, win2.rootView.childCount)
+            fwm.closeWindow("floating_notes")
+            assertFalse("Closing window removes it cleanly", fwm.hasWindow("floating_notes"))
 
             // 3. Drag top title bar to LEFT edge -> half-hidden bubble (-width/2, FLAG_LAYOUT_NO_LIMITS)
             val winLeft = FloatingMiniApps.openFloatingNotes(appContext, fwm, scope, Color.CYAN)!!
@@ -445,18 +439,9 @@ class SmartDotThirteenUpgradesTest {
         assertFalse(detector.onAccelerationSample(18f, 0f, 0f, 3550L))
         assertEquals(1, triggers)
 
-        // BackTapDetector respects lock-screen guard
-        var backTapTriggered = 0
-        val backTapDetector = BackTapDetector(
-            doubleTapEnabled = true,
-            tripleTapEnabled = false,
-            isScreenLocked = { true },
-            onDoubleTap = { backTapTriggered++ },
-            onTripleTap = {}
-        )
-        assertEquals(0, backTapDetector.onAccelerationSample(0f, 0f, 25f, 1000L))
-        assertEquals(0, backTapDetector.onAccelerationSample(0f, 0f, 25f, 1180L))
-        assertEquals(0, backTapTriggered)
+        // BackTapDetector has been completely removed
+        val hasBackTapClass = runCatching { Class.forName("com.example.BackTapDetector") }.isSuccess
+        assertFalse("BackTapDetector class must be completely removed", hasBackTapClass)
     }
 
     @Test

@@ -429,27 +429,6 @@
                     android:focusable="true" />
             </LinearLayout>
 
-            <EditText
-                android:id="@+id/et_note_title"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="@string/note_title_hint"
-                android:textColorHint="#627D98"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp"
-                android:textStyle="bold"
-                android:background="#0F172A"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp"
-                android:layout_marginBottom="4dp"
-                android:singleLine="true"
-                android:focusable="true"
-                android:focusableInTouchMode="true"
-                android:longClickable="true"
-                android:inputType="textCapSentences" />
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1231,6 +1210,20 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
+
+        <ImageView
+            android:id="@+id/btn_popup_resize_grip"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_gravity="bottom|end"
+            android:tag="popup_resize_grip"
+            android:contentDescription="Resize Shortcuts Menu"
+            android:src="@drawable/ic_fw_resize"
+            android:paddingStart="10dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="4dp"
+            android:alpha="0.85" />
 
     </FrameLayout>
 

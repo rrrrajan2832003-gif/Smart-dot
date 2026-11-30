@@ -38,6 +38,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -208,8 +209,10 @@ class SmartDotFourteenUpgradesTest {
             val musicWin = FloatingGalleryMusicHelper.openFloatingMusicPlayer(appContext, fwm, Color.CYAN)!!
             ShadowLooper.idleMainLooper(200L, TimeUnit.MILLISECONDS)
 
-            val playerCard = musicWin.rootView.findViewWithTag<View>("fw_music_player_card")
-            assertEquals("Bottom player card must be GONE initially", View.GONE, playerCard.visibility)
+            assertNull("Big player card must be removed", musicWin.rootView.findViewWithTag<View>("fw_music_player_card"))
+            val sleepBar = musicWin.rootView.findViewWithTag<View>("fw_music_sleep_bar")
+            assertNotNull("Persistent Auto Sleep bar must exist", sleepBar)
+            assertEquals(View.VISIBLE, sleepBar.visibility)
 
             val rvMusic = musicWin.rootView.findViewWithTag<RecyclerView>("fw_music_list")
             assertEquals("Only non-call-recording track shown by default", 1, rvMusic.adapter!!.itemCount)
@@ -362,21 +365,16 @@ class SmartDotFourteenUpgradesTest {
             assertTrue(adToggle.text.toString().contains("ON"))
             assertTrue(proxyToggle.text.toString().contains("OFF"))
 
-            // Bottom pill downward drag (> 80px) toggles 100% fullscreen and restores on second downward drag
-            val pill = browserWin.rootView.findViewWithTag<View>("fw_bottom_pill_floating_browser")
+            // Wide black bottom bar is removed; toggleFullscreen maximizes strictly above navigation bar and restores
+            assertNull(browserWin.rootView.findViewWithTag<View>("fw_bottom_pill_floating_browser"))
             val dm = appContext.resources.displayMetrics
-            pill.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, 100f, 100f, 0))
-            pill.dispatchTouchEvent(MotionEvent.obtain(10L, 40L, MotionEvent.ACTION_MOVE, 100f, 220f, 0))
-            pill.dispatchTouchEvent(MotionEvent.obtain(10L, 60L, MotionEvent.ACTION_UP, 100f, 220f, 0))
+            fwm.toggleFullscreen(browserWin)
             assertTrue(browserWin.isMaximized)
             assertEquals(0, browserWin.layoutParams.x)
-            assertEquals(0, browserWin.layoutParams.y)
             assertEquals(dm.widthPixels, browserWin.layoutParams.width)
-            assertEquals(dm.heightPixels, browserWin.layoutParams.height)
+            assertTrue(browserWin.layoutParams.y + browserWin.layoutParams.height <= dm.heightPixels)
 
-            pill.dispatchTouchEvent(MotionEvent.obtain(100L, 100L, MotionEvent.ACTION_DOWN, 100f, 100f, 0))
-            pill.dispatchTouchEvent(MotionEvent.obtain(100L, 140L, MotionEvent.ACTION_MOVE, 100f, 220f, 0))
-            pill.dispatchTouchEvent(MotionEvent.obtain(100L, 160L, MotionEvent.ACTION_UP, 100f, 220f, 0))
+            fwm.toggleFullscreen(browserWin)
             assertFalse(browserWin.isMaximized)
 
             // Floating YouTube ad-block & voice search menu items + audio permission grant

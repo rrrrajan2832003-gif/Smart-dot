@@ -18,9 +18,12 @@ import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -43,6 +46,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.example.database.NoteEntry
 import com.example.database.SmartDotDatabase
 import kotlinx.coroutines.CoroutineScope
@@ -630,27 +635,154 @@ object FloatingMiniApps {
             }
         }
 
-        val listCol = LinearLayout(context).apply {
-            tag = "fw_picker_list"
-            orientation = LinearLayout.VERTICAL
+        val pickerScope = CoroutineScope(Dispatchers.Main + Job())
+        val rvGrid = RecyclerView(context).apply {
+            tag = "fw_picker_grid"
+            layoutManager = GridLayoutManager(context, 3)
+            setHasFixedSize(true)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         }
-        val listScroll = ScrollView(context).apply {
+        val tvPickerEmpty = TextView(context).apply {
+            tag = "fw_picker_empty"
+            text = "No matching photos or videos found. Tap 'Browse System Files' above to pick any file."
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(dp(context, 12f), dp(context, 20f), dp(context, 12f), dp(context, 20f))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+        val gridHost = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-            addView(listCol)
+            addView(rvGrid)
+            addView(tvPickerEmpty)
         }
 
         var loadedFiles: List<FloatingGalleryMusicHelper.GalleryMediaItem> =
-            FloatingGalleryMusicHelper.cachedAllFiles.orEmpty()
+            (FloatingGalleryMusicHelper.cachedGalleryMedia ?: FloatingGalleryMusicHelper.cachedAllFiles).orEmpty()
+
+        class PickerThumbViewHolder(
+            val cell: FrameLayout,
+            val thumb: ImageView,
+            val badge: TextView,
+            var boundUri: Uri? = null,
+            var loadJob: Job? = null
+        ) : RecyclerView.ViewHolder(cell)
+
+        val gridAdapter = object : RecyclerView.Adapter<PickerThumbViewHolder>() {
+            private var items: List<FloatingGalleryMusicHelper.GalleryMediaItem> = emptyList()
+
+            fun submitList(newItems: List<FloatingGalleryMusicHelper.GalleryMediaItem>) {
+                items = newItems
+                notifyDataSetChanged()
+            }
+
+            override fun getItemCount(): Int = items.size
+
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PickerThumbViewHolder {
+                val availW = parent.width.takeIf { it > 0 } ?: dp(context, 280f)
+                val side = ((availW - dp(context, 12f)) / 3).coerceAtLeast(dp(context, 72f))
+                val cell = FrameLayout(context).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 6f).toFloat()
+                        setColor(Color.parseColor("#1E293B"))
+                    }
+                    clipToOutline = true
+                    layoutParams = RecyclerView.LayoutParams(side, side).apply {
+                        setMargins(dp(context, 2f), dp(context, 2f), dp(context, 2f), dp(context, 2f))
+                    }
+                }
+                val thumb = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                }
+                val badge = TextView(context).apply {
+                    textSize = 10f
+                    setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(context, 5f), dp(context, 2f), dp(context, 5f), dp(context, 2f))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(context, 6f).toFloat()
+                        setColor(Color.argb(175, 2, 6, 23))
+                    }
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM or Gravity.START
+                    ).apply {
+                        marginStart = dp(context, 4f)
+                        bottomMargin = dp(context, 4f)
+                    }
+                }
+                cell.addView(thumb)
+                cell.addView(badge)
+                return PickerThumbViewHolder(cell, thumb, badge)
+            }
+
+            override fun onBindViewHolder(holder: PickerThumbViewHolder, position: Int) {
+                val item = items[position]
+                holder.cell.tag = "fw_picker_item_$position"
+                holder.cell.contentDescription = item.displayName
+                holder.boundUri = item.uri
+                holder.loadJob?.cancel()
+                holder.thumb.setImageDrawable(null)
+
+                if (item.isVideo) {
+                    holder.badge.visibility = View.VISIBLE
+                    val dur = if (item.durationMs > 0L) {
+                        " ${FloatingMediaFilesHelper.formatDurationMs(item.durationMs)}"
+                    } else {
+                        ""
+                    }
+                    holder.badge.text = "▶$dur"
+                } else if (item.fileType == FloatingGalleryMusicHelper.GalleryFileType.AUDIO) {
+                    holder.badge.visibility = View.VISIBLE
+                    holder.badge.text = "🎵 ${item.displayName.take(10)}"
+                } else {
+                    holder.badge.visibility = View.GONE
+                }
+
+                if (item.fileType == FloatingGalleryMusicHelper.GalleryFileType.IMAGE ||
+                    item.fileType == FloatingGalleryMusicHelper.GalleryFileType.VIDEO
+                ) {
+                    holder.loadJob = pickerScope.launch {
+                        val bmp = withContext(Dispatchers.IO) {
+                            FloatingGalleryMusicHelper.loadThumbnailBitmap(context, item, 300)
+                        }
+                        if (!settled && holder.boundUri == item.uri && bmp != null && !bmp.isRecycled) {
+                            holder.thumb.setImageBitmap(bmp)
+                        }
+                    }
+                }
+
+                holder.cell.setOnClickListener {
+                    val resolved = resolvePickedMediaUriForWeb(context, item)
+                    finishWith(arrayOf(resolved))
+                }
+            }
+        }
+        rvGrid.adapter = gridAdapter
 
         fun renderPickerRows() {
-            listCol.removeAllViews()
             val filtered = loadedFiles.filter { item ->
                 when (currentFilter) {
-                    FloatingGalleryMusicHelper.GalleryFilter.ALL -> true
+                    FloatingGalleryMusicHelper.GalleryFilter.ALL ->
+                        item.fileType == FloatingGalleryMusicHelper.GalleryFileType.IMAGE ||
+                            item.fileType == FloatingGalleryMusicHelper.GalleryFileType.VIDEO
                     FloatingGalleryMusicHelper.GalleryFilter.PHOTOS ->
                         item.fileType == FloatingGalleryMusicHelper.GalleryFileType.IMAGE
                     FloatingGalleryMusicHelper.GalleryFilter.VIDEOS ->
@@ -659,73 +791,15 @@ object FloatingMiniApps {
                         item.fileType == FloatingGalleryMusicHelper.GalleryFileType.AUDIO
                     else -> true
                 }
-            }.take(120)
+            }.sortedByDescending { it.dateAddedSec }
 
+            gridAdapter.submitList(filtered)
             if (filtered.isEmpty()) {
-                listCol.addView(TextView(context).apply {
-                    tag = "fw_picker_empty"
-                    text = "No matching media cached yet. Tap 'Browse System Files' above to pick any document or photo."
-                    textSize = 11.5f
-                    setTextColor(Color.parseColor("#94A3B8"))
-                    gravity = Gravity.CENTER
-                    setPadding(dp(context, 12f), dp(context, 20f), dp(context, 12f), dp(context, 20f))
-                })
-                return
-            }
-
-            filtered.forEachIndexed { idx, item ->
-                val badge = when (item.fileType) {
-                    FloatingGalleryMusicHelper.GalleryFileType.IMAGE -> "🖼"
-                    FloatingGalleryMusicHelper.GalleryFileType.VIDEO -> "🎬"
-                    FloatingGalleryMusicHelper.GalleryFileType.AUDIO -> "🎵"
-                    FloatingGalleryMusicHelper.GalleryFileType.APK -> "📦"
-                    FloatingGalleryMusicHelper.GalleryFileType.DOCUMENT -> "📄"
-                }
-                val row = LinearLayout(context).apply {
-                    tag = "fw_picker_item_$idx"
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(context, 8f), dp(context, 7f), dp(context, 8f), dp(context, 7f))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(context, 8f).toFloat()
-                        setColor(Color.parseColor("#1E293B"))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        bottomMargin = dp(context, 5f)
-                    }
-                    setOnClickListener {
-                        val resolved = resolvePickedMediaUriForWeb(context, item)
-                        finishWith(arrayOf(resolved))
-                    }
-                }
-                row.addView(TextView(context).apply {
-                    text = badge
-                    textSize = 15f
-                    setPadding(0, 0, dp(context, 8f), 0)
-                })
-                val col = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                col.addView(TextView(context).apply {
-                    text = item.displayName
-                    textSize = 12f
-                    setTextColor(Color.WHITE)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                col.addView(TextView(context).apply {
-                    text = item.folderName
-                    textSize = 10f
-                    setTextColor(Color.parseColor("#94A3B8"))
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                row.addView(col)
-                listCol.addView(row)
+                rvGrid.visibility = View.GONE
+                tvPickerEmpty.visibility = View.VISIBLE
+            } else {
+                tvPickerEmpty.visibility = View.GONE
+                rvGrid.visibility = View.VISIBLE
             }
         }
 
@@ -770,16 +844,23 @@ object FloatingMiniApps {
 
         overlay.addView(header)
         overlay.addView(filterStrip)
-        overlay.addView(listScroll)
+        overlay.addView(gridHost)
         host.addView(overlay)
 
-        CoroutineScope(Dispatchers.IO).launch {
-            val fresh = FloatingGalleryMusicHelper.queryAllFiles(context)
-            withContext(Dispatchers.Main) {
-                if (!settled && overlay.isAttachedToWindow) {
-                    loadedFiles = fresh
-                    renderPickerRows()
+        pickerScope.launch {
+            val fresh = withContext(Dispatchers.IO) {
+                if (currentFilter == FloatingGalleryMusicHelper.GalleryFilter.AUDIO) {
+                    FloatingGalleryMusicHelper.queryAllFiles(context)
+                } else {
+                    FloatingGalleryMusicHelper.queryPhotosAndVideos(
+                        context,
+                        FloatingGalleryMusicHelper.GalleryFilter.ALL
+                    )
                 }
+            }
+            if (!settled && overlay.isAttachedToWindow) {
+                loadedFiles = fresh
+                renderPickerRows()
             }
         }
         return true
@@ -818,7 +899,7 @@ object FloatingMiniApps {
         ) { managed ->
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), dp(context, 4f))
+                setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), 0)
             }
 
             val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
@@ -856,6 +937,9 @@ object FloatingMiniApps {
                 setHintTextColor(Color.parseColor("#64748B"))
                 textSize = 12f
                 isSingleLine = true
+                isFocusable = true
+                isFocusableInTouchMode = true
+                isLongClickable = true
                 imeOptions = EditorInfo.IME_ACTION_GO
                 setPadding(dp(context, 10f), dp(context, 6f), dp(context, 10f), dp(context, 6f))
                 background = GradientDrawable().apply {
@@ -864,6 +948,29 @@ object FloatingMiniApps {
                     setColor(Color.parseColor("#1E293B"))
                 }
                 layoutParams = LinearLayout.LayoutParams(0, dp(context, 34f), 1f).apply {
+                    marginEnd = dp(context, 4f)
+                }
+            }
+
+            val btnPasteQuick = TextView(context).apply {
+                tag = "fw_browser_paste_img_btn"
+                text = "📋"
+                contentDescription = "Paste Clipboard Image or Text"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(accentColor)
+                minWidth = dp(context, 34f)
+                minHeight = dp(context, 34f)
+                setPadding(dp(context, 7f), 0, dp(context, 7f), 0)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(context, 10f).toFloat()
+                    setColor(Color.parseColor("#1E293B"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(context, 34f)
+                ).apply {
                     marginEnd = dp(context, 4f)
                 }
             }
@@ -895,6 +1002,7 @@ object FloatingMiniApps {
                     bottomMargin = dp(context, 4f)
                 }
                 addView(etUrl)
+                addView(btnPasteQuick)
                 addView(btnGo)
             }
 
@@ -1344,11 +1452,32 @@ object FloatingMiniApps {
                             },
                             FloatingWindowManager.WindowMenuItem("paste_go", "📋 Paste & Go", "fw_browser_paste_go") {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                if (clipText.isNotEmpty()) {
-                                    loadUrlInActiveTab(clipText)
+                                val imgB64 = readClipboardImageBase64(context)
+                                if (!imgB64.isNullOrEmpty()) {
+                                    tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
+                                        getBase64ClipboardPasteScript(imgB64),
+                                        null
+                                    )
+                                    Toast.makeText(context, "Pasted clipboard image", Toast.LENGTH_SHORT).show()
                                 } else {
-                                    Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                                    val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                                    if (clipText.isNotEmpty()) {
+                                        loadUrlInActiveTab(clipText)
+                                    } else {
+                                        Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            FloatingWindowManager.WindowMenuItem("paste_image", "🖼 Paste Clipboard Image", "fw_browser_paste_image") {
+                                val imgB64 = readClipboardImageBase64(context)
+                                if (!imgB64.isNullOrEmpty()) {
+                                    tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
+                                        getBase64ClipboardPasteScript(imgB64),
+                                        null
+                                    )
+                                    Toast.makeText(context, "Image pasted into page", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "No image in clipboard", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             FloatingWindowManager.WindowMenuItem(
@@ -1394,6 +1523,23 @@ object FloatingMiniApps {
                 }
             }
 
+            btnPasteQuick.setOnClickListener {
+                val activeWv = tabs.getOrNull(activeTabIdx)?.webView
+                val imgB64 = readClipboardImageBase64(context)
+                if (!imgB64.isNullOrEmpty() && activeWv != null) {
+                    activeWv.evaluateJavascript(getBase64ClipboardPasteScript(imgB64), null)
+                    Toast.makeText(context, "Image pasted into page", Toast.LENGTH_SHORT).show()
+                } else {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                    if (clipText.isNotEmpty()) {
+                        etUrl.setText(clipText)
+                        etUrl.setSelection(clipText.length)
+                    } else {
+                        Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             btnGo.setOnClickListener { loadUrlInActiveTab(etUrl.text?.toString().orEmpty()) }
             etUrl.setOnEditorActionListener { _, actionId, event ->
                 if (actionId == EditorInfo.IME_ACTION_GO ||
@@ -1998,7 +2144,125 @@ object FloatingMiniApps {
         })();
     """.trimIndent()
 
-    @SuppressLint("SetJavaScriptEnabled")
+    internal fun readClipboardImageBase64(context: Context): String? {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return null
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            val isImageClip = mime.startsWith("image/", ignoreCase = true) ||
+                clip.description.hasMimeType("image/*") ||
+                uri.toString().lowercase(Locale.ROOT).let {
+                    it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".webp") || it.contains("cutout")
+                }
+            if (!isImageClip) continue
+            val bmp = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }.getOrNull() ?: continue
+            return try {
+                encodeBitmapToPngBase64(bmp)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+        return null
+    }
+
+    internal fun getBase64ClipboardPasteScript(base64Png: String): String {
+        val safeBase64 = JSONObject.quote(base64Png)
+        return """
+            (function() {
+                var b64 = $safeBase64;
+                if (!b64) return 'empty';
+                var binary = atob(b64);
+                var len = binary.length;
+                var bytes = new Uint8Array(len);
+                for (var idx = 0; idx < len; idx++) {
+                    bytes[idx] = binary.charCodeAt(idx);
+                }
+                var file = new File([bytes], 'pasted_image.png', { type: 'image/png' });
+                var dt = new DataTransfer();
+                dt.items.add(file);
+
+                var target = document.activeElement;
+                if (!target || target === document.body) {
+                    target = document.querySelector('textarea#prompt-textarea, textarea[name="q"], div[contenteditable="true"], textarea, input');
+                }
+                var dispatchedPaste = false;
+                try {
+                    var pasteEvt = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                    try {
+                        Object.defineProperty(pasteEvt, 'clipboardData', { value: dt, configurable: true });
+                    } catch (e1) {}
+                    dispatchedPaste = (target || document).dispatchEvent(pasteEvt);
+                } catch (e2) {}
+
+                var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+                var imgInput = inputs.find(function(i) {
+                    var acc = (i.getAttribute('accept') || '').toLowerCase();
+                    return acc.indexOf('image') !== -1 || acc === '' || acc.indexOf('*') !== -1;
+                }) || inputs[0];
+                if (imgInput) {
+                    imgInput.files = dt.files;
+                    imgInput.dispatchEvent(new Event('input', { bubbles: true }));
+                    imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    return 'pasted_and_uploaded';
+                }
+                return dispatchedPaste ? 'pasted_event' : 'dispatched';
+            })();
+        """.trimIndent()
+    }
+
+    internal val CLIPBOARD_PASTE_LISTENER_JS = """
+        (function() {
+            if (window.__smartDotPasteBridgeInstalled) return;
+            window.__smartDotPasteBridgeInstalled = true;
+            document.addEventListener('paste', function(e) {
+                try {
+                    var items = (e.clipboardData && e.clipboardData.files) ? e.clipboardData.files : [];
+                    if (items && items.length > 0) return;
+                    if (window.SmartDotClipboardBridge && window.SmartDotClipboardBridge.hasClipboardImage()) {
+                        var b64 = window.SmartDotClipboardBridge.getClipboardImageBase64();
+                        if (b64 && b64.length > 0) {
+                            e.preventDefault();
+                            var binary = atob(b64);
+                            var bytes = new Uint8Array(binary.length);
+                            for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                            var file = new File([bytes], 'pasted_image.png', { type: 'image/png' });
+                            var dt = new DataTransfer();
+                            dt.items.add(file);
+                            var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+                            var imgInput = inputs.find(function(inp) {
+                                var acc = (inp.getAttribute('accept') || '').toLowerCase();
+                                return acc.indexOf('image') !== -1 || acc === '' || acc.indexOf('*') !== -1;
+                            }) || inputs[0];
+                            if (imgInput) {
+                                imgInput.files = dt.files;
+                                imgInput.dispatchEvent(new Event('input', { bubbles: true }));
+                                imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                            } else {
+                                var synth = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                                try { Object.defineProperty(synth, 'clipboardData', { value: dt, configurable: true }); } catch (_) {}
+                                (e.target || document).dispatchEvent(synth);
+                            }
+                        }
+                    }
+                } catch (_) {}
+            }, true);
+        })();
+    """.trimIndent()
+
+    private class ClipboardImageBridge(private val context: Context) {
+        @JavascriptInterface
+        fun hasClipboardImage(): Boolean = !readClipboardImageBase64(context).isNullOrEmpty()
+
+        @JavascriptInterface
+        fun getClipboardImageBase64(): String = readClipboardImageBase64(context).orEmpty()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private fun createBrowserWebView(
         context: Context,
         managedWindow: FloatingWindowManager.ManagedWindow? = null,
@@ -2010,6 +2274,7 @@ object FloatingMiniApps {
     ): WebView {
         return WebView(context).apply {
             configureWebViewCommon(context, this, desktopMode = desktopMode)
+            addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
             webViewClient = object : WebViewClient() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldInterceptRequest(view: WebView?, url: String?): WebResourceResponse? {
@@ -2039,6 +2304,7 @@ object FloatingMiniApps {
                     }
                     onTitleChanged(view?.title.orEmpty())
                     runCatching { CookieManager.getInstance().flush() }
+                    view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
                     if (isAdBlockEnabled() && view != null && url?.contains("youtube.com", ignoreCase = true) == true) {
                         view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
                     }
@@ -2370,54 +2636,33 @@ object FloatingMiniApps {
             editBanner.addView(tvEditStatus)
             editBanner.addView(btnCancelEdit)
 
-            val etTitle = EditText(context).apply {
-                tag = "fw_notes_title_input"
-                hint = context.getString(R.string.note_title_hint)
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.parseColor("#64748B"))
-                textSize = 12.5f
-                isSingleLine = true
-                isFocusable = true
-                isFocusableInTouchMode = true
-                isLongClickable = true
-                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                setPadding(dp(context, 10f), dp(context, 6f), dp(context, 10f), dp(context, 6f))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(context, 10f).toFloat()
-                    setColor(Color.parseColor("#1E293B"))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(context, 4f)
-                }
-            }
-
             val composeBox = LinearLayout(context).apply {
+                tag = "fw_notes_compose_box"
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(context, 8f), dp(context, 6f), dp(context, 8f), dp(context, 6f))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context, 10f).toFloat()
                     setColor(Color.parseColor("#1E293B"))
+                    setStroke(1, Color.argb(90, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = dp(context, 8f)
+                    bottomMargin = dp(context, 6f)
                 }
             }
 
             val etNote = EditText(context).apply {
                 tag = "fw_notes_input"
-                hint = "Write a sticky note..."
+                hint = "Write a note (line 1 becomes title)..."
                 setTextColor(Color.WHITE)
                 setHintTextColor(Color.parseColor("#64748B"))
                 textSize = 12.5f
                 isFocusable = true
                 isFocusableInTouchMode = true
                 isLongClickable = true
+                setTextIsSelectable(true)
                 background = null
                 setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), dp(context, 4f))
                 layoutParams = LinearLayout.LayoutParams(
@@ -2427,6 +2672,24 @@ object FloatingMiniApps {
                     bottomMargin = dp(context, 4f)
                 }
             }
+
+            fun wireSelectionFocus(et: EditText) {
+                et.setTextIsSelectable(true)
+                et.isLongClickable = true
+                et.isFocusable = true
+                et.isFocusableInTouchMode = true
+                et.setOnFocusChangeListener { _, hasFocus ->
+                    if (hasFocus) manager.ensureInputFocusFlags(managed)
+                }
+                et.setOnTouchListener { _, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        manager.ensureInputFocusFlags(managed)
+                        et.requestFocus()
+                    }
+                    false
+                }
+            }
+            wireSelectionFocus(etNote)
 
             val saveRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2461,13 +2724,38 @@ object FloatingMiniApps {
             saveRow.addView(btnSave)
             composeBox.addView(etNote)
             composeBox.addView(saveRow)
+            composeBox.visibility = View.GONE
+
+            val fabAddNote = TextView(context).apply {
+                tag = "fw_notes_fab_add"
+                text = "+"
+                contentDescription = "Add New Note"
+                textSize = 22f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.BLACK)
+                gravity = Gravity.CENTER
+                elevation = dp(context, 6f).toFloat()
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(accentColor)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    dp(context, 48f),
+                    dp(context, 48f),
+                    Gravity.BOTTOM or Gravity.END
+                ).apply {
+                    marginEnd = dp(context, 8f)
+                    bottomMargin = dp(context, 8f)
+                }
+            }
 
             fun clearEditMode() {
                 editingNote = null
                 editBanner.visibility = View.GONE
                 btnSave.text = "Save"
-                etTitle.setText("")
                 etNote.setText("")
+                composeBox.visibility = View.GONE
+                fabAddNote.visibility = View.VISIBLE
             }
 
             btnCancelEdit.setOnClickListener { clearEditMode() }
@@ -2475,6 +2763,7 @@ object FloatingMiniApps {
             val listContainer = LinearLayout(context).apply {
                 tag = "fw_notes_list"
                 orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, 0, dp(context, 60f))
             }
             val scroller = ScrollView(context).apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -2486,9 +2775,20 @@ object FloatingMiniApps {
             }
 
             mainView.addView(editBanner)
-            mainView.addView(etTitle)
             mainView.addView(composeBox)
             mainView.addView(scroller)
+
+            fabAddNote.setOnClickListener {
+                readerNote = null
+                editingNote = null
+                editBanner.visibility = View.GONE
+                btnSave.text = "Save"
+                etNote.setText("")
+                composeBox.visibility = View.VISIBLE
+                fabAddNote.visibility = View.GONE
+                manager.ensureInputFocusFlags(managed)
+                etNote.requestFocus()
+            }
 
             // --- Dedicated Reader / Editor View (expands when tapping any 1-line note row) ---
             val readerView = LinearLayout(context).apply {
@@ -2558,40 +2858,14 @@ object FloatingMiniApps {
             readerTopBar.addView(btnReaderCopy)
             readerTopBar.addView(btnReaderDelete)
 
-            val etReaderTitle = EditText(context).apply {
-                tag = "fw_notes_reader_title"
-                hint = context.getString(R.string.note_title_hint)
-                setTextColor(Color.WHITE)
-                setHintTextColor(Color.parseColor("#64748B"))
-                textSize = 13.5f
-                isSingleLine = true
-                isFocusable = true
-                isFocusableInTouchMode = true
-                isLongClickable = true
-                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(context, 10f).toFloat()
-                    setColor(Color.parseColor("#1E293B"))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(context, 6f)
-                }
-            }
             val etReaderContent = EditText(context).apply {
                 tag = "fw_notes_reader_content"
-                hint = "Full note text..."
+                hint = "Note text (first line acts as title)..."
                 setTextColor(Color.WHITE)
                 setHintTextColor(Color.parseColor("#64748B"))
                 textSize = 13f
                 gravity = Gravity.TOP or Gravity.START
                 isSingleLine = false
-                isFocusable = true
-                isFocusableInTouchMode = true
-                isLongClickable = true
                 setPadding(dp(context, 10f), dp(context, 10f), dp(context, 10f), dp(context, 10f))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context, 10f).toFloat()
@@ -2602,6 +2876,8 @@ object FloatingMiniApps {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
+            wireSelectionFocus(etReaderContent)
+
             val readerScroll = ScrollView(context).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2643,7 +2919,6 @@ object FloatingMiniApps {
             }
             readerSaveRow.addView(btnReaderSave)
             readerView.addView(readerTopBar)
-            readerView.addView(etReaderTitle)
             readerView.addView(readerScroll)
             readerView.addView(readerSaveRow)
 
@@ -2651,14 +2926,21 @@ object FloatingMiniApps {
                 readerNote = null
                 readerView.visibility = View.GONE
                 mainView.visibility = View.VISIBLE
+                fabAddNote.visibility = if (composeBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
 
             fun openReaderForNote(note: NoteEntry) {
                 readerNote = note
-                etReaderTitle.setText(note.title)
-                etReaderContent.setText(note.content)
+                val fullText = if (note.title.isNotBlank() && !note.content.startsWith(note.title)) {
+                    "${note.title}\n${note.content}"
+                } else {
+                    note.content
+                }
+                etReaderContent.setText(fullText)
                 mainView.visibility = View.GONE
+                fabAddNote.visibility = View.GONE
                 readerView.visibility = View.VISIBLE
+                manager.ensureInputFocusFlags(managed)
             }
 
             btnReaderBack.setOnClickListener { closeReaderView() }
@@ -2679,8 +2961,7 @@ object FloatingMiniApps {
                 listOf(
                     FloatingWindowManager.WindowMenuItem("new_note", "+ New Note", "fw_notes_menu_new") {
                         closeReaderView()
-                        clearEditMode()
-                        etNote.requestFocus()
+                        fabAddNote.performClick()
                     },
                     FloatingWindowManager.WindowMenuItem("paste_note", "📋 Paste to Note", "fw_notes_menu_paste") {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -2690,6 +2971,7 @@ object FloatingMiniApps {
                                 val current = etReaderContent.text?.toString().orEmpty()
                                 etReaderContent.setText(if (current.isBlank()) clip else "$current\n$clip")
                             } else {
+                                if (composeBox.visibility != View.VISIBLE) fabAddNote.performClick()
                                 val current = etNote.text?.toString().orEmpty()
                                 etNote.setText(if (current.isBlank()) clip else "$current\n$clip")
                             }
@@ -2797,10 +3079,8 @@ object FloatingMiniApps {
 
             btnReaderCopy.setOnClickListener {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val t = etReaderTitle.text?.toString()?.trim().orEmpty()
                 val c = etReaderContent.text?.toString().orEmpty()
-                val combined = if (t.isNotBlank()) "$t\n$c" else c
-                cm.setPrimaryClip(ClipData.newPlainText("Note", combined))
+                cm.setPrimaryClip(ClipData.newPlainText("Note", c))
                 Toast.makeText(context, "Copied note", Toast.LENGTH_SHORT).show()
             }
 
@@ -2816,7 +3096,6 @@ object FloatingMiniApps {
 
             btnReaderSave.setOnClickListener {
                 val target = readerNote ?: return@setOnClickListener
-                val titleTxt = etReaderTitle.text?.toString()?.trim().orEmpty()
                 val bodyTxt = etReaderContent.text?.toString()?.trim().orEmpty()
                 if (bodyTxt.isEmpty()) {
                     Toast.makeText(context, "Note cannot be empty.", Toast.LENGTH_SHORT).show()
@@ -2824,7 +3103,7 @@ object FloatingMiniApps {
                 }
                 closeReaderView()
                 val updated = target.copy(
-                    title = titleTxt,
+                    title = "",
                     content = bodyTxt,
                     timestamp = System.currentTimeMillis()
                 )
@@ -2837,7 +3116,6 @@ object FloatingMiniApps {
             }
 
             btnSave.setOnClickListener {
-                val titleTxt = etTitle.text?.toString()?.trim().orEmpty()
                 val txt = etNote.text?.toString()?.trim().orEmpty()
                 if (txt.isEmpty()) {
                     Toast.makeText(context, "Write a note first.", Toast.LENGTH_SHORT).show()
@@ -2850,14 +3128,14 @@ object FloatingMiniApps {
                         val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
                         if (activeEdit != null) {
                             val updated = activeEdit.copy(
-                                title = titleTxt,
+                                title = "",
                                 content = txt,
                                 timestamp = System.currentTimeMillis()
                             )
                             dao.updateNote(updated)
                         } else {
                             val now = System.currentTimeMillis()
-                            val newEntry = NoteEntry(title = titleTxt, content = txt, timestamp = now)
+                            val newEntry = NoteEntry(title = "", content = txt, timestamp = now)
                             dao.insertNoteReturningId(newEntry)
                         }
                     }
@@ -2968,6 +3246,7 @@ object FloatingMiniApps {
 
             container.addView(mainView)
             container.addView(readerView)
+            container.addView(fabAddNote)
 
             val cleanup: () -> Unit = { notesJob.cancel() }
             container to cleanup
@@ -3525,7 +3804,14 @@ object FloatingMiniApps {
             val webView = WebView(context).apply {
                 tag = "fw_ai_webview_$aiModeId"
                 configureWebViewCommon(context, this, desktopMode = false)
-                webViewClient = WebViewClient()
+                addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        runCatching { CookieManager.getInstance().flush() }
+                        view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
+                    }
+                }
                 webChromeClient = object : WebChromeClient() {
                     override fun onShowFileChooser(
                         webView: WebView?,
@@ -3566,6 +3852,15 @@ object FloatingMiniApps {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("URL", webView.url ?: targetUrl))
                                 Toast.makeText(context, "URL copied", Toast.LENGTH_SHORT).show()
+                            },
+                            FloatingWindowManager.WindowMenuItem("paste_image", "🖼 Paste Clipboard Image", "fw_ai_paste_image_$aiModeId") {
+                                val imgB64 = readClipboardImageBase64(context)
+                                if (!imgB64.isNullOrEmpty()) {
+                                    webView.evaluateJavascript(getBase64ClipboardPasteScript(imgB64), null)
+                                    Toast.makeText(context, "Image pasted into AI", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "No image in clipboard", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             FloatingWindowManager.WindowMenuItem(
                                 id = "mode_toggle",
