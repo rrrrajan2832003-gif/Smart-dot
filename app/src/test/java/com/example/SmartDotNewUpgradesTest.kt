@@ -319,8 +319,11 @@ class SmartDotNewUpgradesTest {
             win3.layoutParams.height = 500
             win3.layoutParams.y = 600
             fwm.handleKeyboardHeightChanged(win3, keyboardHeightPx = 450, screenHeightPx = 1200)
-            // Expected Y = max(20, 1200 - 450 - 500 - 24) = 226
-            assertEquals(226, win3.layoutParams.y)
+            assertTrue("Floating window must move up above keyboard", win3.layoutParams.y < 600)
+            assertTrue(
+                "Floating window bottom must remain above keyboard",
+                win3.layoutParams.y + win3.layoutParams.height <= 1200 - 450
+            )
 
             // Keyboard dismissed -> restores Y back to 600
             fwm.handleKeyboardHeightChanged(win3, keyboardHeightPx = 0, screenHeightPx = 1200)

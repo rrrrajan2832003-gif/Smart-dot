@@ -77,8 +77,10 @@ import android.content.ActivityNotFoundException
 import android.media.AudioManager
 import android.provider.AlarmClock
 import android.speech.RecognizerIntent
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.VelocityTracker
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -166,6 +168,31 @@ class FloatingService : Service() {
     private var lastNotificationTrackTitle: String? = null
     private var lastNotificationPlaying: Boolean = false
 
+    // High-speed RAM cache for instant (<10ms) edge gestures, swipe gestures, and shortcuts menu binding
+    private val cachedEdgeGestures = ConcurrentHashMap<EdgeGestureDetector.EdgeGesture, String>()
+    private val cachedSwipeGestures = ConcurrentHashMap<SwipeGestureHelper.SwipeDirection, String>()
+    @Volatile private var cachedShortcutPages: List<List<String>> = emptyList()
+    @Volatile private var cachedTopShortcuts: List<String> = emptyList()
+    @Volatile private var cachedPopupWidthDp: Int = 280
+    @Volatile private var cachedPopupHeightDp: Int = 460
+    @Volatile private var cachedMenuAnimSpeedMs: Long = 0L
+    @Volatile private var cachedAccentColorInt: Int = Color.parseColor("#00E5FF")
+    @Volatile private var cachedIconPackStyle: String = "Neo Glow"
+    @Volatile private var cachedSidebarEdge: String = "Right"
+    @Volatile private var cachedDotPositionLocked: Boolean = false
+    @Volatile private var cachedDotSwipeThresholdDp: Int = 25
+    @Volatile private var cachedHasVerticalEdgeGesture: Boolean = false
+    @Volatile private var cachedGridRows: Int = 3
+    @Volatile private var cachedGridCols: Int = 3
+    @Volatile private var cachedHideShortcutLabels: Boolean = false
+    @Volatile private var cachedShortcutIconSizePreset: String = "Medium"
+    @Volatile private var isPrefListenerRegistered: Boolean = false
+    @Volatile private var isCachesInitialized: Boolean = false
+
+    private val prefsChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        refreshInMemoryCaches()
+    }
+
     private fun isDeviceLocked(): Boolean {
         val kg = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -220,6 +247,11 @@ class FloatingService : Service() {
         prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
         density = resources.displayMetrics.density
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        refreshInMemoryCaches()
+        if (!isPrefListenerRegistered) {
+            prefs.registerOnSharedPreferenceChangeListener(prefsChangeListener)
+            isPrefListenerRegistered = true
+        }
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboardManager.addPrimaryClipChangedListener(clipListener)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -241,6 +273,9 @@ class FloatingService : Service() {
         }
         syncShakeTorchListener()
         FloatingGalleryMusicHelper.preloadAllMediaAsync(this, serviceScope)
+        Handler(Looper.getMainLooper()).post {
+            FloatingMiniApps.prewarmMetaAiWebView(this@FloatingService)
+        }
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = { isPlaying, trackTitle, windowOpen ->
             Handler(Looper.getMainLooper()).post {
                 updateMusicMiniPillAndNotification(isPlaying, trackTitle, windowOpen)
@@ -258,6 +293,57 @@ class FloatingService : Service() {
                 ensureEdgeSidebarVisibleForSystemUi()
             }
         }
+    }
+
+    private fun ensureCachesInitialized() {
+        if (!isCachesInitialized) {
+            refreshInMemoryCaches()
+        }
+    }
+
+    internal fun refreshInMemoryCaches() {
+        if (!::prefs.isInitialized) {
+            prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        }
+        EdgeGestureDetector.EdgeGesture.entries.forEach { gesture ->
+            cachedEdgeGestures[gesture] = EdgeGestureDetector.getAssignedAction(prefs, gesture)
+        }
+        SwipeGestureHelper.SwipeDirection.entries.forEach { dir ->
+            cachedSwipeGestures[dir] = SwipeGestureHelper.getAssignedAction(prefs, dir)
+        }
+        val verticalGestures = listOf(
+            EdgeGestureDetector.EdgeGesture.SWIPE_UP,
+            EdgeGestureDetector.EdgeGesture.SWIPE_DOWN,
+            EdgeGestureDetector.EdgeGesture.SWIPE_UP_HOLD,
+            EdgeGestureDetector.EdgeGesture.SWIPE_DOWN_HOLD,
+            EdgeGestureDetector.EdgeGesture.UP_THEN_LEFT,
+            EdgeGestureDetector.EdgeGesture.DOWN_THEN_LEFT,
+            EdgeGestureDetector.EdgeGesture.UP_THEN_DOWN,
+            EdgeGestureDetector.EdgeGesture.DOWN_THEN_UP
+        )
+        cachedHasVerticalEdgeGesture = verticalGestures.any { (cachedEdgeGestures[it] ?: "none") != "none" }
+        cachedPopupWidthDp = prefs.getInt("menu_width_dp", 280)
+        cachedPopupHeightDp = prefs.getInt("menu_height_dp", 460)
+        cachedMenuAnimSpeedMs = prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60).toLong()
+        val accentHex = prefs.getString("dot_color", "#00E5FF") ?: "#00E5FF"
+        cachedAccentColorInt = try {
+            Color.parseColor(accentHex)
+        } catch (_: Exception) {
+            Color.parseColor("#00E5FF")
+        }
+        cachedIconPackStyle = prefs.getString("icon_pack", "Neo Glow") ?: "Neo Glow"
+        cachedSidebarEdge = prefs.getString("sidebar_edge", "Right") ?: "Right"
+        cachedDotPositionLocked = prefs.getBoolean("dot_position_locked", false)
+        cachedDotSwipeThresholdDp = prefs.getInt("sidebar_sensitivity", 25).coerceAtLeast(22)
+        cachedGridRows = prefs.getInt("menu_grid_rows", 3).coerceAtLeast(1)
+        cachedGridCols = prefs.getInt("menu_grid_cols", 3).coerceIn(1, 5)
+        cachedHideShortcutLabels = prefs.getBoolean(PREF_HIDE_SHORTCUT_LABELS, false)
+        cachedShortcutIconSizePreset = prefs.getString("shortcut_icon_size_preset", "Medium") ?: "Medium"
+        val defaultTopShortcuts = "calculator,translate,clipboard,notes,open_app_drawer,settings"
+        val topSavedStr = prefs.getString("top_shortcuts_list", defaultTopShortcuts) ?: defaultTopShortcuts
+        cachedTopShortcuts = topSavedStr.split(",").filter { it.isNotEmpty() }
+        cachedShortcutPages = computeShortcutsPages(prefs)
+        isCachesInitialized = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -572,7 +658,7 @@ class FloatingService : Service() {
                         velocityTracker = null
 
                         if (isPositionLocked) {
-                            val dotSwipeThreshold = prefs.getInt("sidebar_sensitivity", 25).coerceAtLeast(22) * density
+                            val dotSwipeThreshold = cachedDotSwipeThresholdDp * density
                             val direction = SwipeGestureHelper.detectSwipeDirection(
                                 dx = finalDiffX,
                                 dy = finalDiffY,
@@ -643,9 +729,16 @@ class FloatingService : Service() {
     }
 
     private fun getShortcutsPages(prefs: SharedPreferences): List<List<String>> {
+        if (isCachesInitialized && cachedShortcutPages.isNotEmpty()) {
+            return cachedShortcutPages
+        }
+        return computeShortcutsPages(prefs)
+    }
+
+    private fun computeShortcutsPages(prefs: SharedPreferences): List<List<String>> {
         val defaultString = "home,back,recent_apps,screenshot,flashlight,wifi,bluetooth,open_app_drawer,settings,calculator,chrome"
         val legacy = prefs.getString("shortcuts_list", defaultString) ?: defaultString
-        
+
         val cols = prefs.getInt("menu_grid_cols", 3).coerceIn(1, 5)
         val rows = prefs.getInt("menu_grid_rows", 3).coerceAtLeast(1)
         val pageSize = cols * rows
@@ -656,25 +749,23 @@ class FloatingService : Service() {
         } else {
             legacy.split(",")
         }
-        
+
         val flatList = ArrayList<String>()
         for (part in rawParts) {
             flatList.add(part.trim())
         }
-        
+
         // Guarantee at least 3 pages
         val minPages = 3
         val requiredPagesCount = maxOf(minPages, (flatList.size + pageSize - 1) / pageSize)
         val totalRequiredSlots = requiredPagesCount * pageSize
-        
+
         // Pad pages to have exactly physical pageSize dimensions
         while (flatList.size < totalRequiredSlots) {
             flatList.add("")
         }
-        
-        val chunked = flatList.take(totalRequiredSlots).chunked(pageSize)
-        Log.i("FloatingService", "Shortcuts partitioning debug: totalCount=${flatList.size}, pageSize=$pageSize (cols=$cols, rows=$rows), pagesCount=${chunked.size}")
-        return chunked
+
+        return flatList.take(totalRequiredSlots).chunked(pageSize)
     }
 
     private fun saveShortcutsPages(prefs: SharedPreferences, pages: List<List<String>>) {
@@ -684,6 +775,7 @@ class FloatingService : Service() {
             putString("shortcuts_list", pages.flatten().joinToString(","))
             apply()
         }
+        refreshInMemoryCaches()
     }
 
     private fun showShortcutSelectorDialog(onShortcutSelected: (String) -> Unit) {
@@ -761,6 +853,7 @@ class FloatingService : Service() {
         }
 
         try {
+            ensureCachesInitialized()
             val inflater = getSystemService(Context.LAYOUT_INFLATER_SERVICE) as LayoutInflater
             val popupView = inflater.inflate(R.layout.floating_popup_layout, null)
 
@@ -768,8 +861,8 @@ class FloatingService : Service() {
             val screenHeight = resources.displayMetrics.heightPixels
             val currentDensity = resources.displayMetrics.density
 
-            val popupWidthDp = prefs.getInt("menu_width_dp", 280)
-            val popupHeightDp = prefs.getInt("menu_height_dp", 460)
+            val popupWidthDp = cachedPopupWidthDp
+            val popupHeightDp = cachedPopupHeightDp
 
             val marginPx = (16 * currentDensity).toInt()
             val popupWidth = (popupWidthDp * currentDensity).toInt().coerceAtMost((screenWidth - marginPx).coerceAtLeast(100))
@@ -794,10 +887,12 @@ class FloatingService : Service() {
             popupWindow.inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
             popupWindow.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             popupWindow.setTouchInterceptor { _, event ->
+                val curContainer = popupView.findViewById<View>(R.id.ll_popup_container)
+                val curW = (curContainer?.layoutParams?.width ?: popupWidth).toFloat()
+                val curH = (curContainer?.layoutParams?.height ?: popupHeight).toFloat()
                 val isOutsideBounds = event.action == MotionEvent.ACTION_OUTSIDE ||
                     (event.action == MotionEvent.ACTION_DOWN &&
-                        (event.x < 0f || event.x > popupWidth.toFloat() ||
-                            event.y < 0f || event.y > popupHeight.toFloat()))
+                        (event.x < 0f || event.x > curW || event.y < 0f || event.y > curH))
                 if (isOutsideBounds) {
                     popupWindow.dismiss()
                     true
@@ -815,19 +910,13 @@ class FloatingService : Service() {
                 }
             }
 
-            // Active Theme/Accent setup
-            val accentColorHex = prefs.getString("dot_color", "#00E5FF") ?: "#00E5FF"
-            val activeAccentColor = try {
-                Color.parseColor(accentColorHex)
-            } catch (_: Exception) {
-                Color.parseColor("#00E5FF")
-            }
+            // Active Theme/Accent setup from RAM cache
+            val activeAccentColor = cachedAccentColorInt
+            val iconPackStyle = cachedIconPackStyle
 
-            // Custom Visual styling configurations from SharedPrefs
-            val iconPackStyle = prefs.getString("icon_pack", "Neo Glow") ?: "Neo Glow"
-
-            // Configure Layout background dynamically for themes
+            // Configure Layout background dynamically for themes + enable hardware layer acceleration
             val container = popupView.findViewById<LinearLayout>(R.id.ll_popup_container)
+            container.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             container.layoutParams = container.layoutParams?.apply {
                 width = popupWidth
                 height = popupHeight
@@ -837,7 +926,6 @@ class FloatingService : Service() {
                 shape = GradientDrawable.RECTANGLE
                 setColor(Color.parseColor("#F20F172A")) // Rich trans-glass panel
                 cornerRadius = 16 * currentDensity
-                // Stroke customization dependent on Icon packs chosen
                 val strokeThick = if (iconPackStyle == "Cyber Outline") 3.5f else 1.5f
                 val strokeColor = if (iconPackStyle == "Minimal White") Color.WHITE else activeAccentColor
                 setStroke((strokeThick * currentDensity).toInt(), strokeColor)
@@ -866,6 +954,10 @@ class FloatingService : Service() {
                     safeBottomInset = insets.bottom
                 }
             }
+            if (safeBottomInset <= 0) {
+                val navId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+                if (navId > 0) safeBottomInset = runCatching { resources.getDimensionPixelSize(navId) }.getOrDefault(0)
+            }
             val spacingPx = (8 * currentDensity).toInt()
             val minPosY = marginPx + safeTopInset
             val maxPosY = (screenHeight - safeBottomInset - popupHeight - marginPx).coerceAtLeast(minPosY)
@@ -875,7 +967,7 @@ class FloatingService : Service() {
             var posY = 0
 
             if (alignToEdge) {
-                val sidebarEdge = prefs.getString("sidebar_edge", "Right") ?: "Right"
+                val sidebarEdge = cachedSidebarEdge
                 posX = if (sidebarEdge == "Left") {
                     (4 * currentDensity).toInt()
                 } else {
@@ -906,18 +998,45 @@ class FloatingService : Service() {
                 posY = pY.coerceIn(minPosY, maxPosY)
             }
 
+            // Invisible 16dp bottom-edge swipe gestures on Floating Shortcuts panel
+            var isPopupMaximized = false
+            val swipeContainer = container as? BottomEdgeSwipeLinearLayout
+            swipeContainer?.apply {
+                bottomSwipeThresholdPx = 75f
+                bottomEdgeZoneHeightPx = 16f * currentDensity
+                excludedRightCornerPx = 36f * currentDensity
+                onBottomSwipeUpClose = {
+                    popupWindow.dismiss()
+                }
+                onBottomSwipeDownMaximize = {
+                    isPopupMaximized = !isPopupMaximized
+                    val targetW = if (isPopupMaximized) (screenWidth - marginPx).coerceAtLeast(popupWidth) else popupWidth
+                    val targetH = if (isPopupMaximized) {
+                        (screenHeight - safeTopInset - safeBottomInset - marginPx).coerceAtLeast(popupHeight)
+                    } else {
+                        popupHeight
+                    }
+                    val targetX = if (isPopupMaximized) marginPx / 2 else posX
+                    val targetY = if (isPopupMaximized) safeTopInset + (marginPx / 2) else posY
+                    container.layoutParams = container.layoutParams?.apply {
+                        width = targetW
+                        height = targetH
+                    } ?: LinearLayout.LayoutParams(targetW, targetH)
+                    runCatching { popupWindow.update(targetX, targetY, targetW, targetH) }
+                }
+            }
+
             // Zero-lag popup display (0ms instant reveal or fast <= 60ms fade)
-            val panel = popupView.findViewById<LinearLayout>(R.id.ll_popup_container)
-            val animDurationMs = prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60).toLong()
-            panel.scaleX = 1f
-            panel.scaleY = 1f
-            panel.alpha = if (animDurationMs <= 0L) 1f else 0f
+            val animDurationMs = cachedMenuAnimSpeedMs
+            container.scaleX = 1f
+            container.scaleY = 1f
+            container.alpha = if (animDurationMs <= 0L) 1f else 0f
 
             activePopupWindow = popupWindow
             popupWindow.showAtLocation(anchorToken, Gravity.TOP or Gravity.START, posX, posY)
 
             if (animDurationMs > 0L) {
-                panel.animate()
+                container.animate()
                     .alpha(1f)
                     .setDuration(animDurationMs)
                     .start()
@@ -964,6 +1083,7 @@ class FloatingService : Service() {
                                     .putInt("menu_width_dp", newWidthDp)
                                     .putInt("menu_height_dp", newHeightDp)
                                     .apply()
+                                refreshInMemoryCaches()
                                 return true
                             }
                         }
@@ -986,9 +1106,9 @@ class FloatingService : Service() {
         tabBar.clipChildren = false
         tabBar.clipToPadding = false
 
-        val prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
-        val popupWidthDp = prefs.getInt("menu_width_dp", 280)
-        val popupHeightDp = prefs.getInt("menu_height_dp", 460)
+        ensureCachesInitialized()
+        val popupWidthDp = cachedPopupWidthDp
+        val popupHeightDp = cachedPopupHeightDp
         val tabBarHeightDp = if (popupHeightDp <= 270) 36 else 42
         tabBar.layoutParams = tabBar.layoutParams?.apply {
             height = (tabBarHeightDp * density).toInt()
@@ -1014,9 +1134,7 @@ class FloatingService : Service() {
         layouts.forEach { it?.visibility = View.GONE }
         layoutActions?.visibility = View.VISIBLE
 
-        val defaultTopShortcuts = "calculator,translate,clipboard,notes,open_app_drawer,settings"
-        val topSavedStr = prefs.getString("top_shortcuts_list", defaultTopShortcuts) ?: defaultTopShortcuts
-        val topShortcuts = topSavedStr.split(",").filter { it.isNotEmpty() }.toMutableList()
+        val topShortcuts = cachedTopShortcuts.toMutableList()
 
         var activeTabIndex = -1
         val tabButtons = ArrayList<ImageView>()
@@ -1410,7 +1528,8 @@ class FloatingService : Service() {
         direction: SwipeGestureHelper.SwipeDirection,
         isSidebarOrigin: Boolean
     ) {
-        val actionId = SwipeGestureHelper.getAssignedAction(prefs, direction)
+        ensureCachesInitialized()
+        val actionId = cachedSwipeGestures[direction] ?: "none"
         if (actionId != "none") {
             executeAction(actionId)
         } else if (isSidebarOrigin && direction == SwipeGestureHelper.SwipeDirection.SWIPE_LEFT) {
@@ -1419,7 +1538,8 @@ class FloatingService : Service() {
     }
 
     private fun executeEdgeGesture(gesture: EdgeGestureDetector.EdgeGesture) {
-        val actionId = EdgeGestureDetector.getAssignedAction(prefs, gesture)
+        ensureCachesInitialized()
+        val actionId = cachedEdgeGestures[gesture] ?: gesture.defaultActionId
         when {
             gesture == EdgeGestureDetector.EdgeGesture.TAP -> {
                 if (actionId == "open_menu" || actionId == "none") {
@@ -2266,14 +2386,13 @@ class FloatingService : Service() {
         density: Float,
         rowHeightDp: Float,
         gridCols: Int,
-        hideShortcutLabels: Boolean = prefs.getBoolean(PREF_HIDE_SHORTCUT_LABELS, false)
+        hideShortcutLabels: Boolean = cachedHideShortcutLabels
     ): View {
         val isEmpty = actionId.isEmpty() || actionId == "add_shortcut" || actionId == "empty"
         val actionLabel = if (isEmpty) "Add" else getActionName(actionId)
         val actionIconRes = if (isEmpty) android.R.drawable.ic_menu_add else getActionIcon(actionId)
 
-        val prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
-        val iconSizePreset = prefs.getString("shortcut_icon_size_preset", "Medium") ?: "Medium"
+        val iconSizePreset = cachedShortcutIconSizePreset
         val (baseIconSizeDp, baseLabelTextSp) = when (iconSizePreset) {
             "Small" -> Pair(20f, 9.5f)
             "Medium" -> Pair(26f, 10.5f)
@@ -2358,15 +2477,15 @@ class FloatingService : Service() {
         val viewPager = popupView.findViewById<androidx.viewpager.widget.ViewPager>(R.id.vp_shortcuts_pager) ?: return
         val indicatorsContainer = popupView.findViewById<LinearLayout>(R.id.page_indicators_container)
 
-        val prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
-        val gridRows = prefs.getInt("menu_grid_rows", 3).coerceAtLeast(1)
-        val gridCols = prefs.getInt("menu_grid_cols", 3).coerceIn(1, 5)
-        val hideShortcutLabels = prefs.getBoolean(PREF_HIDE_SHORTCUT_LABELS, false)
+        ensureCachesInitialized()
+        val gridRows = cachedGridRows
+        val gridCols = cachedGridCols
+        val hideShortcutLabels = cachedHideShortcutLabels
 
-        val pages = getShortcutsPages(prefs)
+        val pages = cachedShortcutPages
         val pagesList = ArrayList<View>()
 
-        val popupHeightDp = prefs.getInt("menu_height_dp", 460)
+        val popupHeightDp = cachedPopupHeightDp
         val overheadDp = if (hideShortcutLabels) 66f else 78f
         val rowHeightDp = ((popupHeightDp - overheadDp - gridRows * 2f) / gridRows.toFloat()).coerceAtLeast(36f)
         val pagePadPx = (2 * density).toInt()
@@ -2799,12 +2918,31 @@ class FloatingService : Service() {
         val editBanner = popupView.findViewById<LinearLayout>(R.id.ll_note_edit_banner)
         val editStatus = popupView.findViewById<TextView>(R.id.tv_note_edit_status)
         val btnCancelEdit = popupView.findViewById<TextView>(R.id.btn_cancel_note_edit)
+        val selectionPill = popupView.findViewById<LinearLayout>(R.id.tab_notes_selection_pill)
+        val btnPillCopy = popupView.findViewById<View>(R.id.btn_tab_notes_copy)
+        val btnPillCut = popupView.findViewById<View>(R.id.btn_tab_notes_cut)
+        val btnPillPaste = popupView.findViewById<View>(R.id.btn_tab_notes_paste)
+        val btnPillSelectAll = popupView.findViewById<View>(R.id.btn_tab_notes_select_all)
+
+        if (selectionPill != null && btnPillCopy != null && btnPillCut != null && btnPillPaste != null && btnPillSelectAll != null) {
+            (selectionPill.background as? GradientDrawable)?.setStroke(1, accentColor)
+            FloatingMiniApps.attachNotesSelectionSupport(
+                context = this,
+                editTexts = listOf(etNote),
+                pillBar = selectionPill,
+                btnCopy = btnPillCopy,
+                btnCut = btnPillCut,
+                btnPaste = btnPillPaste,
+                btnSelectAll = btnPillSelectAll
+            )
+        }
 
         var editingNote: NoteEntry? = null
 
         fun exitEditMode() {
             editingNote = null
             editBanner?.visibility = View.GONE
+            selectionPill?.visibility = View.GONE
             btnSaveNote.text = "Save"
             etNote.setText("")
         }
@@ -2824,6 +2962,7 @@ class FloatingService : Service() {
             }
             etNote.setText(combinedBody)
             etNote.setSelection(etNote.text.length)
+            etNote.requestFocus()
         }
 
         btnSaveNote.backgroundTintList = null
@@ -3103,6 +3242,7 @@ class FloatingService : Service() {
         }
 
         updateDisplay()
+        renderTabCalcHistory()
 
         fun appendCalc(char: String) {
             if (currentExpr == "0" || currentExpr == "Error" || currentExpr == "Div By Zero") {
@@ -3149,12 +3289,12 @@ class FloatingService : Service() {
             setOnClickListener {
                 if (currentExpr.isNotEmpty()) {
                     val rawFormula = currentExpr
-                    val result = CalculatorEvaluator.evaluateFinal(rawFormula)
+                    val normalized = rawFormula.replace('×', '*').replace('÷', '/')
+                    val result = CalculatorEvaluator.evaluateFinal(normalized)
                     if (!result.equals("Error", ignoreCase = true) && !result.equals("Div By Zero", ignoreCase = true)) {
-                        FloatingMiniApps.addCalcHistoryEntry(this@FloatingService, "$rawFormula = $result")
-                        if (historyPanel?.visibility == View.VISIBLE) {
-                            renderTabCalcHistory()
-                        }
+                        val prettyFormula = FloatingMiniApps.formatCalcHistoryFormula(rawFormula)
+                        FloatingMiniApps.addCalcHistoryEntry(this@FloatingService, "$prettyFormula = $result")
+                        renderTabCalcHistory()
                     }
                     currentExpr = result
                     updateDisplay(hidePreview = true)
@@ -3178,8 +3318,12 @@ class FloatingService : Service() {
         val tvOutput = popupView.findViewById<TextView>(R.id.tv_translate_output)
         val btnCopy = popupView.findViewById<Button>(R.id.btn_copy_translation)
 
+        etInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        tvOutput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+
         btnTranslateScreen?.apply {
             backgroundTintList = null
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 setColor(accentColor)
@@ -3188,13 +3332,28 @@ class FloatingService : Service() {
         }
 
         btnRun.backgroundTintList = null
+        btnRun.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         btnRun.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(accentColor)
             cornerRadius = 8f * resources.displayMetrics.density
         }
 
-        val spinnerAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, translateLanguages)
+        val spinnerAdapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, translateLanguages) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = super.getView(position, convertView, parent) as TextView
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                tv.setTextColor(Color.WHITE)
+                tv.setPadding((8 * density).toInt(), (4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt())
+                return tv
+            }
+
+            override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = super.getDropDownView(position, convertView, parent) as TextView
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                return tv
+            }
+        }
         spTarget.adapter = spinnerAdapter
         val savedTarget = prefs.getString("translate_target_language", "Hindi") ?: "Hindi"
         val defaultIdx = translateLanguages.indexOf(savedTarget).takeIf { it >= 0 } ?: 0
@@ -3974,6 +4133,7 @@ class FloatingService : Service() {
     }
 
     private fun applyCustomizables() {
+        refreshInMemoryCaches()
         val dotEnabled = prefs.getBoolean("floating_dot_enabled", true)
         val sidebarEnabled = prefs.getBoolean("sidebar_enabled", true)
         if (!dotEnabled && !sidebarEnabled) {
@@ -4176,7 +4336,8 @@ class FloatingService : Service() {
                 executeEdgeGesture(gesture)
             },
             onTapWindowCheck = { gesture ->
-                EdgeGestureDetector.getAssignedAction(prefs, gesture) != "none"
+                ensureCachesInitialized()
+                (cachedEdgeGestures[gesture] ?: gesture.defaultActionId) != "none"
             }
         ).apply {
             minStep1DistancePx = EdgeGestureDetector.sensitivityToStep1Px(sidebarTouchSensitivity)
@@ -4185,17 +4346,8 @@ class FloatingService : Service() {
         edgeGestureDetector = detector
 
         fun hasVerticalEdgeGestureAssigned(): Boolean {
-            val verticalGestures = listOf(
-                EdgeGestureDetector.EdgeGesture.SWIPE_UP,
-                EdgeGestureDetector.EdgeGesture.SWIPE_DOWN,
-                EdgeGestureDetector.EdgeGesture.SWIPE_UP_HOLD,
-                EdgeGestureDetector.EdgeGesture.SWIPE_DOWN_HOLD,
-                EdgeGestureDetector.EdgeGesture.UP_THEN_LEFT,
-                EdgeGestureDetector.EdgeGesture.DOWN_THEN_LEFT,
-                EdgeGestureDetector.EdgeGesture.UP_THEN_DOWN,
-                EdgeGestureDetector.EdgeGesture.DOWN_THEN_UP
-            )
-            return verticalGestures.any { EdgeGestureDetector.getAssignedAction(prefs, it) != "none" }
+            ensureCachesInitialized()
+            return cachedHasVerticalEdgeGesture
         }
 
         handle.setOnTouchListener(object : View.OnTouchListener {
@@ -4208,7 +4360,7 @@ class FloatingService : Service() {
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 val fullAlpha = activeSidebarOpacityPercent / 100f
                 val autoHide = activeSidebarAutoHide
-                val isPositionLocked = prefs.getBoolean("dot_position_locked", false)
+                val isPositionLocked = cachedDotPositionLocked
 
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -4331,6 +4483,10 @@ class FloatingService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        if (isPrefListenerRegistered && ::prefs.isInitialized) {
+            runCatching { prefs.unregisterOnSharedPreferenceChangeListener(prefsChangeListener) }
+            isPrefListenerRegistered = false
+        }
         SmartDotAccessibilityService.onShieldStateChangedListener = null
         SmartDotAccessibilityService.onSystemUiOverlayEventListener = null
         serviceScope.cancel()

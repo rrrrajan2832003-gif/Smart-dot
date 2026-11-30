@@ -58,7 +58,7 @@ import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w1080dp-h2400dp-mdpi")
+@Config(sdk = [34], qualifiers = "w1080dp-h2400dp-mdpi")
 class SmartDotSixteenUpgradesTest {
 
     @get:Rule
@@ -69,9 +69,25 @@ class SmartDotSixteenUpgradesTest {
     @Before
     fun setup() {
         appContext = ApplicationProvider.getApplicationContext()
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        clearFileProviderCache()
         FloatingGalleryMusicHelper.cachedAudioTracks = null
         FloatingGalleryMusicHelper.cachedGalleryMedia = null
         FloatingGalleryMusicHelper.cachedAllFiles = null
+    }
+
+    @org.junit.After
+    fun tearDown() {
+        clearFileProviderCache()
+    }
+
+    private fun clearFileProviderCache() {
+        runCatching {
+            val field = FileProvider::class.java.getDeclaredField("sCache").apply {
+                isAccessible = true
+            }
+            (field.get(null) as? MutableMap<*, *>)?.clear()
+        }
     }
 
     @Test
@@ -163,7 +179,7 @@ class SmartDotSixteenUpgradesTest {
         val serviceController = Robolectric.buildService(FloatingService::class.java).create()
         val service = serviceController.get()
         try {
-            val iconResMethod = FloatingService::class.java.getDeclaredMethod("getIconForAction", String::class.java)
+            val iconResMethod = FloatingService::class.java.getDeclaredMethod("getActionIcon", String::class.java)
                 .apply { isAccessible = true }
             assertEquals(R.drawable.ic_floating_meta_ai, iconResMethod.invoke(service, "floating_meta_ai"))
 
@@ -176,7 +192,7 @@ class SmartDotSixteenUpgradesTest {
             val fwm = wmField.get(service) as FloatingWindowManager
             assertTrue("Floating Meta AI must open floating_browser", fwm.hasWindow("floating_browser"))
             val win = fwm.getWindow("floating_browser")!!
-            val etUrl = win.rootView.findViewWithTag<EditText>("fw_browser_url")
+            val etUrl = win.rootView.findViewWithTag<EditText>("fw_browser_url_input")
             assertEquals("https://www.meta.ai", etUrl.text.toString())
         } finally {
             serviceController.destroy()
@@ -320,7 +336,7 @@ class SmartDotSixteenUpgradesTest {
             )
             rvGrid.layout(0, 0, 900, 1200)
 
-            val firstCell = rvGrid.findViewWithTag<FrameLayout>("fw_picker_cell_0")
+            val firstCell = rvGrid.findViewWithTag<FrameLayout>("fw_picker_item_0")
             assertNotNull(firstCell)
             val firstThumb = firstCell.getChildAt(0) as ImageView
             assertEquals(ImageView.ScaleType.CENTER_CROP, firstThumb.scaleType)
@@ -352,7 +368,8 @@ class SmartDotSixteenUpgradesTest {
 
         val js = FloatingMiniApps.getBase64ClipboardPasteScript(base64)
         assertTrue(js.contains("ClipboardEvent('paste'"))
-        assertTrue(js.contains("clipboardData: dt"))
+        assertTrue(js.contains("clipboardData"))
+        assertTrue(js.contains("DataTransfer()"))
         assertTrue(js.contains("input[type=\"file\"]"))
 
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager

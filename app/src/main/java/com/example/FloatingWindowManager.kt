@@ -88,7 +88,11 @@ class FloatingWindowManager(
         internal var keyboardLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null,
         internal var preKeyboardY: Int? = null,
         internal var preKeyboardHeight: Int? = null,
-        internal var titleAccessoryContainer: LinearLayout? = null
+        internal var titleAccessoryContainer: LinearLayout? = null,
+        internal var lastAppliedX: Int = layoutParams.x,
+        internal var lastAppliedY: Int = layoutParams.y,
+        internal var lastAppliedWidth: Int = layoutParams.width,
+        internal var lastAppliedHeight: Int = layoutParams.height
     ) {
         private val density = rootView.resources.displayMetrics.density.coerceAtLeast(1f)
 
@@ -257,56 +261,44 @@ class FloatingWindowManager(
 
         var outsideMenuDismissHandler: ((MotionEvent) -> Unit)? = null
         var managedRef: ManagedWindow? = null
-        val root = object : LinearLayout(context) {
-            override fun onTouchEvent(event: MotionEvent): Boolean {
-                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    outsideMenuDismissHandler?.invoke(event)
-                }
-                return super.onTouchEvent(event)
-            }
-
-            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-                if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE || ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                    outsideMenuDismissHandler?.invoke(ev)
-                }
-                if (ev.actionMasked == MotionEvent.ACTION_DOWN && requiresTextInput) {
-                    managedRef?.let { ensureInputFocusFlags(it) }
-                }
-                return super.dispatchTouchEvent(ev)
-            }
-
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                    if (event.action == KeyEvent.ACTION_DOWN) {
-                        if (event.repeatCount == 0) {
-                            event.startTracking()
-                        }
-                        return true
-                    }
-                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-                        val m = managedRef
-                        if (m != null) {
-                            if (m.menuDrawer.visibility == View.VISIBLE) {
-                                m.closeMenu()
-                                return true
-                            }
-                            if (m.onBackPressed?.invoke() == true) {
-                                return true
-                            }
-                            closeWindow(m.windowId)
-                            return true
-                        }
-                    }
-                }
-                return super.dispatchKeyEvent(event)
-            }
-        }.apply {
+        val root = BottomEdgeSwipeLinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             tag = "fw_window_$windowId"
             isFocusable = true
             isFocusableInTouchMode = true
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             clipToOutline = true
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            bottomSwipeThresholdPx = 75f
+            bottomEdgeZoneHeightPx = 16f * density
+            excludedRightCornerPx = 36f * density
+            onBeforeTouchDispatch = { ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE || ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    outsideMenuDismissHandler?.invoke(ev)
+                }
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN && requiresTextInput) {
+                    managedRef?.let { ensureInputFocusFlags(it) }
+                }
+            }
+            onBottomSwipeUpClose = {
+                closeWindow(windowId)
+            }
+            onBottomSwipeDownMaximize = {
+                managedRef?.let { toggleMaximize(it) }
+            }
+            onWindowBackKey = {
+                val m = managedRef
+                if (m != null) {
+                    if (m.menuDrawer.visibility == View.VISIBLE) {
+                        m.closeMenu()
+                    } else if (m.onBackPressed?.invoke() != true) {
+                        closeWindow(m.windowId)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 16f * density
@@ -573,6 +565,7 @@ class FloatingWindowManager(
         )
         managedRef = managed
 
+        var lastObservedKbHeight = -1
         val kbListener = ViewTreeObserver.OnGlobalLayoutListener {
             val metrics = context.resources.displayMetrics
             val scrH = metrics.heightPixels.coerceAtLeast(1)
@@ -586,7 +579,10 @@ class FloatingWindowManager(
                 0
             }
             val kbHeight = maxOf(imeInsetsBottom, frameKbHeight)
-            handleKeyboardHeightChanged(managed, kbHeight, scrH)
+            if (kbHeight != lastObservedKbHeight) {
+                lastObservedKbHeight = kbHeight
+                handleKeyboardHeightChanged(managed, kbHeight, scrH)
+            }
         }
         managed.keyboardLayoutListener = kbListener
         root.viewTreeObserver.addOnGlobalLayoutListener(kbListener)
@@ -686,7 +682,7 @@ class FloatingWindowManager(
                         lp.y = (startY + dy.toInt()).coerceIn(minY, maxY)
                         managed.savedBounds.x = lp.x
                         managed.savedBounds.y = lp.y
-                        runCatching { windowManager.updateViewLayout(root, lp) }
+                        updateWindowLayoutIfChanged(managed, minDeltaPx = 0)
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
@@ -733,7 +729,7 @@ class FloatingWindowManager(
                         lp.height = (startH + (event.rawY - downRawY).toInt()).coerceIn(minH, maxH)
                         managed.savedBounds.width = lp.width
                         managed.savedBounds.height = lp.height
-                        runCatching { windowManager.updateViewLayout(root, lp) }
+                        updateWindowLayoutIfChanged(managed, minDeltaPx = 0)
                         return true
                     }
                 }
@@ -757,6 +753,23 @@ class FloatingWindowManager(
         }
     }
 
+    private fun updateWindowLayoutIfChanged(managed: ManagedWindow, minDeltaPx: Int = 0): Boolean {
+        val lp = managed.layoutParams
+        val dx = abs(lp.x - managed.lastAppliedX)
+        val dy = abs(lp.y - managed.lastAppliedY)
+        val dw = abs(lp.width - managed.lastAppliedWidth)
+        val dh = abs(lp.height - managed.lastAppliedHeight)
+        if (dx <= minDeltaPx && dy <= minDeltaPx && dw <= minDeltaPx && dh <= minDeltaPx) {
+            return false
+        }
+        managed.lastAppliedX = lp.x
+        managed.lastAppliedY = lp.y
+        managed.lastAppliedWidth = lp.width
+        managed.lastAppliedHeight = lp.height
+        runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
+        return true
+    }
+
     fun ensureInputFocusFlags(managed: ManagedWindow) {
         val lp = managed.layoutParams
         val updatedFlags = (lp.flags and
@@ -765,8 +778,8 @@ class FloatingWindowManager(
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         if (lp.flags != updatedFlags) {
             lp.flags = updatedFlags
+            runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
         }
-        runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
     }
 
     fun getSystemBarInsets(anchor: View? = null): Rect {
@@ -839,10 +852,10 @@ class FloatingWindowManager(
             } else {
                 savedH
             }
-            if (lp.y != topSnapY || lp.height != clampedH) {
+            if (abs(lp.y - topSnapY) > 4 || abs(lp.height - clampedH) > 4) {
                 lp.y = topSnapY
                 lp.height = clampedH
-                runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
+                updateWindowLayoutIfChanged(managed, minDeltaPx = 4)
             }
         } else {
             val restoreY = managed.preKeyboardY
@@ -851,16 +864,16 @@ class FloatingWindowManager(
                 managed.preKeyboardY = null
                 managed.preKeyboardHeight = null
                 var changed = false
-                if (restoreY != null && lp.y != restoreY) {
+                if (restoreY != null && abs(lp.y - restoreY) > 4) {
                     lp.y = restoreY
                     changed = true
                 }
-                if (restoreH != null && lp.height != restoreH) {
+                if (restoreH != null && abs(lp.height - restoreH) > 4) {
                     lp.height = restoreH
                     changed = true
                 }
                 if (changed) {
-                    runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
+                    updateWindowLayoutIfChanged(managed, minDeltaPx = 4)
                 }
             }
         }
@@ -890,7 +903,7 @@ class FloatingWindowManager(
             lp.height = managed.savedBounds.height
             managed.isMaximized = false
         }
-        runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
+        updateWindowLayoutIfChanged(managed, minDeltaPx = 0)
     }
 
     fun toggleFullscreen(managed: ManagedWindow) {
@@ -924,7 +937,7 @@ class FloatingWindowManager(
             lp.height = managed.savedBounds.height
             managed.isMaximized = false
         }
-        runCatching { windowManager.updateViewLayout(managed.rootView, lp) }
+        updateWindowLayoutIfChanged(managed, minDeltaPx = 0)
     }
 
     @SuppressLint("ClickableViewAccessibility")

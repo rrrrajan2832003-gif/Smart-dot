@@ -13,11 +13,16 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.speech.tts.TextToSpeech
 import android.text.TextUtils
+import android.util.TypedValue
+import android.view.ActionMode
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -92,10 +97,12 @@ object FloatingMiniApps {
     const val PREF_BROWSER_BOOKMARKS = "floating_browser_bookmarks"
     const val PREF_BROWSER_HISTORY = "floating_browser_history"
     const val PREF_BROWSER_DOWNLOADS = "floating_browser_downloads"
+    const val PREF_CALC_HISTORY = "floating_calc_history"
+    const val PREF_SMART_DOT_CALC_HISTORY_LIST = "calc_history_list"
     const val PREF_BROWSER_ADBLOCK = "floating_browser_adblock_enabled"
     const val PREF_BROWSER_PROXY = "floating_browser_proxy_enabled"
     const val PREF_YOUTUBE_ADBLOCK = "floating_youtube_adblock_enabled"
-    const val PREF_CALC_HISTORY = "floating_calc_history"
+    private const val META_AI_URL = "https://www.meta.ai"
 
     private const val MOBILE_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -334,10 +341,16 @@ object FloatingMiniApps {
     }
 
     // --- Calculator History Persistence ---
-    fun getCalcHistory(context: Context): List<String> {
-        val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(PREF_CALC_HISTORY, null).orEmpty()
-        if (raw.isBlank()) return emptyList()
+    internal fun formatCalcHistoryFormula(rawFormula: String): String {
+        return rawFormula
+            .replace("*", " × ")
+            .replace("/", " ÷ ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun parseCalcHistoryJson(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             val list = ArrayList<String>(arr.length())
@@ -349,19 +362,32 @@ object FloatingMiniApps {
         }.getOrElse { emptyList() }
     }
 
+    fun getCalcHistory(context: Context): List<String> {
+        val toolbarPrefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+        val smartDotPrefs = context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        val fromToolbar = parseCalcHistoryJson(toolbarPrefs.getString(PREF_CALC_HISTORY, null))
+        if (fromToolbar.isNotEmpty()) return fromToolbar
+        return parseCalcHistoryJson(smartDotPrefs.getString(PREF_SMART_DOT_CALC_HISTORY_LIST, null))
+    }
+
     fun addCalcHistoryEntry(context: Context, entry: String) {
         val clean = entry.trim()
         if (clean.isEmpty()) return
         val updated = (listOf(clean) + getCalcHistory(context).filterNot { it == clean }).take(30)
         val arr = JSONArray()
         updated.forEach { arr.put(it) }
+        val encoded = arr.toString()
         context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(PREF_CALC_HISTORY, arr.toString()).apply()
+            .edit().putString(PREF_CALC_HISTORY, encoded).apply()
+        context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+            .edit().putString(PREF_SMART_DOT_CALC_HISTORY_LIST, encoded).apply()
     }
 
     fun clearCalcHistory(context: Context) {
         context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(PREF_CALC_HISTORY).apply()
+        context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+            .edit().remove(PREF_SMART_DOT_CALC_HISTORY_LIST).apply()
     }
 
     private class KeepAliveWebView(context: Context) : WebView(context) {
@@ -370,6 +396,25 @@ object FloatingMiniApps {
             super.onWindowVisibilityChanged(View.VISIBLE)
         }
     }
+
+    @Volatile
+    private var prewarmedMetaAiWebView: KeepAliveWebView? = null
+
+    fun prewarmMetaAiWebView(context: Context) {
+        if (prewarmedMetaAiWebView != null) return
+        runCatching {
+            val appCtx = context.applicationContext ?: context
+            val wv = KeepAliveWebView(appCtx).apply {
+                configureWebViewCommon(appCtx, this, desktopMode = false)
+                settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                settings.domStorageEnabled = true
+                loadUrl(META_AI_URL)
+            }
+            prewarmedMetaAiWebView = wv
+        }
+    }
+
+    internal fun isMetaAiPrewarmed(): Boolean = prewarmedMetaAiWebView != null
 
     private fun dp(context: Context, value: Float): Int =
         (value * context.resources.displayMetrics.density.coerceAtLeast(1f)).toInt()
@@ -1553,29 +1598,58 @@ object FloatingMiniApps {
                 }
             }
 
-            // Initial Tab
+            // Initial Tab (reuse pre-warmed Meta AI WebView when opening Meta AI for < 1s launch)
             val startUrl = normalizeBrowserInput(initialUrl)
-            val firstWebView = createBrowserWebView(
-                context = context,
-                managedWindow = managed,
-                etUrl = etUrl,
-                desktopMode = isDesktopMode,
-                isAdBlockEnabled = { isAdBlockEnabled },
-                onTitleChanged = { title ->
-                    if (tabs.isNotEmpty()) {
-                        tabs[0].title = title.ifBlank { "Google" }
-                        renderTabsStrip()
+            val isMetaAiStart = startUrl.contains("meta.ai", ignoreCase = true)
+            val prewarmed = if (isMetaAiStart) prewarmedMetaAiWebView?.also { prewarmedMetaAiWebView = null } else null
+            val firstWebView = if (prewarmed != null) {
+                (prewarmed.parent as? ViewGroup)?.removeView(prewarmed)
+                configureBrowserWebViewInstance(
+                    context = context,
+                    webView = prewarmed,
+                    managedWindow = managed,
+                    etUrl = etUrl,
+                    desktopMode = isDesktopMode,
+                    cacheElseNetwork = true,
+                    isAdBlockEnabled = { isAdBlockEnabled },
+                    onTitleChanged = { title ->
+                        if (tabs.isNotEmpty()) {
+                            tabs[0].title = title.ifBlank { "Meta AI" }
+                            renderTabsStrip()
+                        }
+                    },
+                    onUrlFinished = { finishedUrl ->
+                        if (tabs.isNotEmpty()) {
+                            tabs[0].lastUrl = finishedUrl
+                            addBrowserHistory(context, tabs[0].title, finishedUrl)
+                        }
+                        if (activeTabIdx == 0) refreshMenuItems()
                     }
-                },
-                onUrlFinished = { finishedUrl ->
-                    if (tabs.isNotEmpty()) {
-                        tabs[0].lastUrl = finishedUrl
-                        addBrowserHistory(context, tabs[0].title, finishedUrl)
+                )
+            } else {
+                createBrowserWebView(
+                    context = context,
+                    managedWindow = managed,
+                    etUrl = etUrl,
+                    desktopMode = isDesktopMode,
+                    cacheElseNetwork = isMetaAiStart,
+                    isAdBlockEnabled = { isAdBlockEnabled },
+                    onTitleChanged = { title ->
+                        if (tabs.isNotEmpty()) {
+                            tabs[0].title = title.ifBlank { if (isMetaAiStart) "Meta AI" else "Google" }
+                            renderTabsStrip()
+                        }
+                    },
+                    onUrlFinished = { finishedUrl ->
+                        if (tabs.isNotEmpty()) {
+                            tabs[0].lastUrl = finishedUrl
+                            addBrowserHistory(context, tabs[0].title, finishedUrl)
+                        }
+                        if (activeTabIdx == 0) refreshMenuItems()
                     }
-                    if (activeTabIdx == 0) refreshMenuItems()
-                }
-            )
-            tabs.add(BrowserTab("Tab 1", firstWebView, startUrl))
+                )
+            }
+            tabs.add(BrowserTab(if (isMetaAiStart) "Meta AI" else "Tab 1", firstWebView, startUrl))
             webHost.addView(
                 firstWebView,
                 FrameLayout.LayoutParams(
@@ -1583,9 +1657,15 @@ object FloatingMiniApps {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             )
-            firstWebView.loadUrl(if (isProxyModeEnabled) wrapUrlWithWebProxy(startUrl) else startUrl)
+            val targetStartUrl = if (isProxyModeEnabled) wrapUrlWithWebProxy(startUrl) else startUrl
+            val alreadyLoadedMetaAi = prewarmed != null &&
+                !isProxyModeEnabled &&
+                firstWebView.url?.contains("meta.ai", ignoreCase = true) == true
+            if (!alreadyLoadedMetaAi) {
+                firstWebView.loadUrl(targetStartUrl)
+            }
             etUrl.setText(startUrl)
-            addBrowserHistory(context, "Tab 1", startUrl)
+            addBrowserHistory(context, if (isMetaAiStart) "Meta AI" else "Tab 1", startUrl)
             renderTabsStrip()
             refreshMenuItems()
 
@@ -1722,7 +1802,7 @@ object FloatingMiniApps {
                 title = context.getString(R.string.floating_window_title_whatsapp),
                 url = "https://web.whatsapp.com",
                 iconRes = R.drawable.ic_radial_whatsapp,
-                defaultDesktop = true // Desktop Chrome UA required for WhatsApp Web login & session
+                defaultDesktop = false // Mobile View by default; Desktop QR mode toggle stays available in ☰ menu
             )
             "instagram" -> SocialSpec(
                 windowId = "floating_instagram",
@@ -1769,17 +1849,24 @@ object FloatingMiniApps {
             var lastKnownUrl = spec.url
             var pendingMetaAiTrigger = openMetaAi && appId == "whatsapp"
 
+            fun applySocialViewportMode(wv: WebView, desktop: Boolean) {
+                wv.settings.apply {
+                    userAgentString = if (desktop) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                    useWideViewPort = desktop
+                    loadWithOverviewMode = desktop
+                    setSupportZoom(true)
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                }
+                wv.setInitialScale(if (desktop) 65 else 100)
+            }
+
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_social_webview_$appId"
                 configureWebViewCommon(context, this, desktopMode = isDesktopMode)
+                applySocialViewportMode(this, isDesktopMode)
                 if (appId == "whatsapp") {
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    setInitialScale(65)
                 }
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -1875,12 +1962,7 @@ object FloatingMiniApps {
                             textColor = accentColor
                         ) {
                             isDesktopMode = !isDesktopMode
-                            webView.settings.apply {
-                                userAgentString = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
-                                useWideViewPort = true
-                                loadWithOverviewMode = isDesktopMode
-                            }
-                            webView.setInitialScale(if (isDesktopMode) 65 else 0)
+                            applySocialViewportMode(webView, isDesktopMode)
                             webView.reload()
                             refreshSocialMenu()
                         }
@@ -2268,12 +2350,42 @@ object FloatingMiniApps {
         managedWindow: FloatingWindowManager.ManagedWindow? = null,
         etUrl: EditText,
         desktopMode: Boolean = false,
+        cacheElseNetwork: Boolean = false,
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
         onUrlFinished: (String) -> Unit = {}
     ): WebView {
-        return WebView(context).apply {
+        return configureBrowserWebViewInstance(
+            context = context,
+            webView = WebView(context),
+            managedWindow = managedWindow,
+            etUrl = etUrl,
+            desktopMode = desktopMode,
+            cacheElseNetwork = cacheElseNetwork,
+            isAdBlockEnabled = isAdBlockEnabled,
+            onTitleChanged = onTitleChanged,
+            onUrlFinished = onUrlFinished
+        )
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+    private fun configureBrowserWebViewInstance(
+        context: Context,
+        webView: WebView,
+        managedWindow: FloatingWindowManager.ManagedWindow? = null,
+        etUrl: EditText,
+        desktopMode: Boolean = false,
+        cacheElseNetwork: Boolean = false,
+        isAdBlockEnabled: () -> Boolean = { true },
+        onTitleChanged: (String) -> Unit,
+        onUrlFinished: (String) -> Unit = {}
+    ): WebView {
+        return webView.apply {
             configureWebViewCommon(context, this, desktopMode = desktopMode)
+            if (cacheElseNetwork) {
+                settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                settings.domStorageEnabled = true
+            }
             addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
             webViewClient = object : WebViewClient() {
                 @Deprecated("Deprecated in Java")
@@ -2653,6 +2765,45 @@ object FloatingMiniApps {
                 }
             }
 
+            val selectionPillBar = LinearLayout(context).apply {
+                tag = "fw_notes_selection_pill"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = View.GONE
+                elevation = dp(context, 8f).toFloat()
+                setPadding(dp(context, 6f), dp(context, 4f), dp(context, 6f), dp(context, 4f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 16f).toFloat()
+                    setColor(Color.parseColor("#0B1220"))
+                    setStroke(1, accentColor)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                ).apply {
+                    topMargin = dp(context, 4f)
+                }
+            }
+            fun buildNotePillActionBtn(btnTag: String, label: String): TextView = TextView(context).apply {
+                tag = btnTag
+                text = label
+                textSize = 11f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                setPadding(dp(context, 8f), dp(context, 4f), dp(context, 8f), dp(context, 4f))
+                isClickable = true
+                isFocusable = true
+            }
+            val btnPillCopy = buildNotePillActionBtn("fw_notes_pill_copy", "Copy")
+            val btnPillCut = buildNotePillActionBtn("fw_notes_pill_cut", "Cut")
+            val btnPillPaste = buildNotePillActionBtn("fw_notes_pill_paste", "Paste")
+            val btnPillSelectAll = buildNotePillActionBtn("fw_notes_pill_select_all", "Select All")
+            selectionPillBar.addView(btnPillCopy)
+            selectionPillBar.addView(btnPillCut)
+            selectionPillBar.addView(btnPillPaste)
+            selectionPillBar.addView(btnPillSelectAll)
+
             val etNote = EditText(context).apply {
                 tag = "fw_notes_input"
                 hint = "Write a note (line 1 becomes title)..."
@@ -2878,6 +3029,17 @@ object FloatingMiniApps {
             }
             wireSelectionFocus(etReaderContent)
 
+            attachNotesSelectionSupport(
+                context = context,
+                editTexts = listOf(etNote, etReaderContent),
+                pillBar = selectionPillBar,
+                btnCopy = btnPillCopy,
+                btnCut = btnPillCut,
+                btnPaste = btnPillPaste,
+                btnSelectAll = btnPillSelectAll,
+                onBeforeEditFocus = { manager.ensureInputFocusFlags(managed) }
+            )
+
             val readerScroll = ScrollView(context).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2924,6 +3086,7 @@ object FloatingMiniApps {
 
             fun closeReaderView() {
                 readerNote = null
+                selectionPillBar.visibility = View.GONE
                 readerView.visibility = View.GONE
                 mainView.visibility = View.VISIBLE
                 fabAddNote.visibility = if (composeBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -2931,6 +3094,7 @@ object FloatingMiniApps {
 
             fun openReaderForNote(note: NoteEntry) {
                 readerNote = note
+                selectionPillBar.visibility = View.GONE
                 val fullText = if (note.title.isNotBlank() && !note.content.startsWith(note.title)) {
                     "${note.title}\n${note.content}"
                 } else {
@@ -2941,6 +3105,7 @@ object FloatingMiniApps {
                 fabAddNote.visibility = View.GONE
                 readerView.visibility = View.VISIBLE
                 manager.ensureInputFocusFlags(managed)
+                etReaderContent.requestFocus()
             }
 
             btnReaderBack.setOnClickListener { closeReaderView() }
@@ -3246,10 +3411,201 @@ object FloatingMiniApps {
 
             container.addView(mainView)
             container.addView(readerView)
+            container.addView(selectionPillBar)
             container.addView(fabAddNote)
 
             val cleanup: () -> Unit = { notesJob.cancel() }
             container to cleanup
+        }
+    }
+
+    internal fun attachNotesSelectionSupport(
+        context: Context,
+        editTexts: List<EditText>,
+        pillBar: LinearLayout,
+        btnCopy: View,
+        btnCut: View,
+        btnPaste: View,
+        btnSelectAll: View,
+        onBeforeEditFocus: (() -> Unit)? = null
+    ) {
+        var activeEt: EditText = editTexts.first()
+
+        fun performClipboardCopy(et: EditText, cut: Boolean) {
+            val editable = et.text ?: return
+            val s = et.selectionStart.coerceIn(0, editable.length)
+            val e = et.selectionEnd.coerceIn(0, editable.length)
+            val min = minOf(s, e)
+            val max = maxOf(s, e)
+            val hasRange = max > min
+            val textToCopy = if (hasRange) {
+                editable.subSequence(min, max).toString()
+            } else {
+                editable.toString()
+            }
+            if (textToCopy.isEmpty()) return
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("SmartDot Note", textToCopy))
+            if (cut) {
+                if (hasRange) {
+                    editable.delete(min, max)
+                } else {
+                    editable.clear()
+                }
+                pillBar.visibility = View.GONE
+                Toast.makeText(context, "Cut to clipboard", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        fun performClipboardPaste(et: EditText) {
+            onBeforeEditFocus?.invoke()
+            et.requestFocus()
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.coerceToText(context)
+                ?.toString()
+                .orEmpty()
+            if (clipText.isEmpty()) {
+                Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val editable = et.text
+            if (editable != null) {
+                val s = et.selectionStart.coerceIn(0, editable.length)
+                val e = et.selectionEnd.coerceIn(0, editable.length)
+                val min = minOf(s, e)
+                val max = maxOf(s, e)
+                editable.replace(min, max, clipText)
+                et.setSelection((min + clipText.length).coerceIn(0, editable.length))
+            } else {
+                et.setText(clipText)
+            }
+        }
+
+        btnCopy.setOnClickListener { performClipboardCopy(activeEt, cut = false) }
+        btnCut.setOnClickListener { performClipboardCopy(activeEt, cut = true) }
+        btnPaste.setOnClickListener { performClipboardPaste(activeEt) }
+        btnSelectAll.setOnClickListener {
+            onBeforeEditFocus?.invoke()
+            activeEt.requestFocus()
+            activeEt.selectAll()
+            pillBar.visibility = View.VISIBLE
+            pillBar.bringToFront()
+        }
+
+        fun buildActionCallback(et: EditText): ActionMode.Callback {
+            val ensureMenu = { menu: Menu ->
+                if (menu.findItem(android.R.id.copy) == null && et.text?.isNotEmpty() == true) {
+                    menu.add(0, android.R.id.copy, 0, "Copy")
+                }
+                if (menu.findItem(android.R.id.cut) == null && et.text?.isNotEmpty() == true) {
+                    menu.add(0, android.R.id.cut, 1, "Cut")
+                }
+                if (menu.findItem(android.R.id.paste) == null) {
+                    menu.add(0, android.R.id.paste, 2, "Paste")
+                }
+                if (menu.findItem(android.R.id.selectAll) == null && et.text?.isNotEmpty() == true) {
+                    menu.add(0, android.R.id.selectAll, 3, "Select all")
+                }
+            }
+            val handleAction: (ActionMode, MenuItem) -> Boolean = { mode, item ->
+                when (item.itemId) {
+                    android.R.id.copy -> {
+                        performClipboardCopy(et, cut = false)
+                        mode.finish()
+                        true
+                    }
+                    android.R.id.cut -> {
+                        performClipboardCopy(et, cut = true)
+                        mode.finish()
+                        true
+                    }
+                    android.R.id.paste -> {
+                        performClipboardPaste(et)
+                        mode.finish()
+                        true
+                    }
+                    android.R.id.selectAll -> {
+                        et.selectAll()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                object : ActionMode.Callback2() {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        activeEt = et
+                        ensureMenu(menu)
+                        pillBar.visibility = View.VISIBLE
+                        pillBar.bringToFront()
+                        return true
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        ensureMenu(menu)
+                        return true
+                    }
+
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean =
+                        handleAction(mode, item)
+
+                    override fun onDestroyActionMode(mode: ActionMode) {
+                        val s = et.selectionStart
+                        val e = et.selectionEnd
+                        if (s == e) {
+                            pillBar.visibility = View.GONE
+                        }
+                    }
+                }
+            } else {
+                object : ActionMode.Callback {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        activeEt = et
+                        ensureMenu(menu)
+                        pillBar.visibility = View.VISIBLE
+                        pillBar.bringToFront()
+                        return true
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        ensureMenu(menu)
+                        return true
+                    }
+
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean =
+                        handleAction(mode, item)
+
+                    override fun onDestroyActionMode(mode: ActionMode) {
+                        if (et.selectionStart == et.selectionEnd) {
+                            pillBar.visibility = View.GONE
+                        }
+                    }
+                }
+            }
+        }
+
+        editTexts.forEach { et ->
+            et.setTextIsSelectable(true)
+            et.isLongClickable = true
+            et.isFocusable = true
+            et.isFocusableInTouchMode = true
+            val cb = buildActionCallback(et)
+            et.customSelectionActionModeCallback = cb
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                et.customInsertionActionModeCallback = cb
+            }
+            et.setOnLongClickListener {
+                activeEt = et
+                onBeforeEditFocus?.invoke()
+                et.requestFocus()
+                pillBar.visibility = View.VISIBLE
+                pillBar.bringToFront()
+                false
+            }
         }
     }
 
@@ -3513,7 +3869,7 @@ object FloatingMiniApps {
                                         val normalized = expr.replace('×', '*').replace('÷', '/')
                                         val finalResult = CalculatorEvaluator.evaluateFinal(normalized)
                                         if (!finalResult.equals("Error", ignoreCase = true) && rawFormula != finalResult) {
-                                            addCalcHistoryEntry(context, "$rawFormula = $finalResult")
+                                            addCalcHistoryEntry(context, "${formatCalcHistoryFormula(rawFormula)} = $finalResult")
                                             if (historyPanel.visibility == View.VISIBLE) {
                                                 renderCalcHistoryPanel()
                                             }
@@ -3560,7 +3916,21 @@ object FloatingMiniApps {
 
             val spinner = Spinner(context).apply {
                 tag = "fw_translate_lang_spinner"
-                adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, langs)
+                adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_dropdown_item, langs) {
+                    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                        val tv = super.getView(position, convertView, parent) as TextView
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        tv.setTextColor(Color.parseColor("#0F172A"))
+                        tv.setPadding(dp(context, 10f), dp(context, 4f), dp(context, 10f), dp(context, 4f))
+                        return tv
+                    }
+
+                    override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                        val tv = super.getDropDownView(position, convertView, parent) as TextView
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        return tv
+                    }
+                }
                 val idx = langs.indexOf(savedLang).coerceAtLeast(0)
                 setSelection(idx)
                 background = GradientDrawable().apply {
@@ -3569,7 +3939,7 @@ object FloatingMiniApps {
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(context, 38f)
+                    dp(context, 34f)
                 ).apply {
                     bottomMargin = dp(context, 6f)
                 }
@@ -3580,7 +3950,7 @@ object FloatingMiniApps {
                 hint = "Enter text to auto-detect & translate..."
                 setTextColor(Color.WHITE)
                 setHintTextColor(Color.parseColor("#64748B"))
-                textSize = 13f
+                textSize = 12f
                 minLines = 3
                 gravity = Gravity.TOP or Gravity.START
                 setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
@@ -3590,7 +3960,7 @@ object FloatingMiniApps {
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(context, 90f)
+                    dp(context, 84f)
                 ).apply {
                     bottomMargin = dp(context, 6f)
                 }
@@ -3599,7 +3969,7 @@ object FloatingMiniApps {
             val btnTranslate = Button(context).apply {
                 tag = "fw_translate_btn"
                 text = "Translate"
-                textSize = 12.5f
+                textSize = 12f
                 setTextColor(Color.BLACK)
                 backgroundTintList = null
                 background = GradientDrawable().apply {
@@ -3608,7 +3978,7 @@ object FloatingMiniApps {
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(context, 40f)
+                    dp(context, 36f)
                 ).apply {
                     bottomMargin = dp(context, 8f)
                 }
@@ -3618,7 +3988,7 @@ object FloatingMiniApps {
                 tag = "fw_translate_result"
                 text = "Translation output appears here..."
                 setTextColor(Color.parseColor("#E2E8F0"))
-                textSize = 13.5f
+                textSize = 12f
                 setPadding(dp(context, 10f), dp(context, 10f), dp(context, 10f), dp(context, 10f))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context, 10f).toFloat()

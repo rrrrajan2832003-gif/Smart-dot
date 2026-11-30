@@ -54,7 +54,7 @@ import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w1080dp-h2400dp-mdpi")
+@Config(sdk = [34], qualifiers = "w1080dp-h2400dp-mdpi")
 class SmartDotFifteenUpgradesTest {
 
     @get:Rule
@@ -65,9 +65,25 @@ class SmartDotFifteenUpgradesTest {
     @Before
     fun setUp() {
         appContext = ApplicationProvider.getApplicationContext()
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        clearFileProviderCache()
         appContext.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         appContext.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         SmartDotAccessibilityService.isShieldActive = false
+    }
+
+    @org.junit.After
+    fun tearDown() {
+        clearFileProviderCache()
+    }
+
+    private fun clearFileProviderCache() {
+        runCatching {
+            val field = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply {
+                isAccessible = true
+            }
+            (field.get(null) as? MutableMap<*, *>)?.clear()
+        }
     }
 
     @Test
@@ -274,7 +290,7 @@ class SmartDotFifteenUpgradesTest {
         try {
             val win = FloatingMiniApps.openWhatsAppMetaAi(appContext, fwm, Color.GREEN)
             assertNotNull(win)
-            assertTrue(fwm.hasWindow("floating_social_whatsapp"))
+            assertTrue(fwm.hasWindow("floating_whatsapp"))
             assertNotNull(win!!.rootView.findViewWithTag<View>("fw_whatsapp_meta_ai"))
             val js = FloatingMiniApps.getWhatsAppMetaAiOpenScript()
             assertTrue(js.contains("Meta AI"))

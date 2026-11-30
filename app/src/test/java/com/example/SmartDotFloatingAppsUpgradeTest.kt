@@ -177,7 +177,7 @@ class SmartDotFloatingAppsUpgradeTest {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val fwm = FloatingWindowManager(appContext, wm)
 
-        // 1. Floating WhatsApp uses Desktop Chrome User-Agent & loads web.whatsapp.com
+        // 1. Floating WhatsApp defaults to Mobile View & switches to Desktop Chrome UA on ☰ toggle
         val waWin = FloatingMiniApps.openFloatingSocialApp(appContext, fwm, Color.GREEN, "whatsapp")!!
         val waWeb = waWin.rootView.findViewWithTag<WebView>("fw_social_webview_whatsapp")
         assertNotNull(waWeb)
@@ -185,11 +185,16 @@ class SmartDotFloatingAppsUpgradeTest {
         assertTrue(waWeb.settings.domStorageEnabled)
         assertTrue(CookieManager.getInstance().acceptCookie())
         assertTrue(
-            "WhatsApp Web must default to Desktop Chrome User-Agent",
-            waWeb.settings.userAgentString.contains("X11; Linux x86_64")
+            "WhatsApp Web must default to Mobile User-Agent",
+            waWeb.settings.userAgentString.contains("Mobile")
         )
         assertEquals("https://web.whatsapp.com", Shadows.shadowOf(waWeb).lastLoadedUrl)
         assertNotNull(waWin.rootView.findViewWithTag<TextView>("fw_btn_menu_floating_whatsapp"))
+        waWin.rootView.findViewWithTag<View>("fw_social_mode_toggle_whatsapp").performClick()
+        assertTrue(
+            "WhatsApp Desktop toggle must apply Desktop User-Agent",
+            waWeb.settings.userAgentString.contains("Windows NT") || waWeb.settings.userAgentString.contains("X11; Linux x86_64")
+        )
 
         // 2. Instagram, Facebook, Telegram open cleanly inside SmartDot FloatingWindowManager
         val igWin = FloatingMiniApps.openFloatingSocialApp(appContext, fwm, Color.MAGENTA, "instagram")!!

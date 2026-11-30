@@ -666,7 +666,7 @@ class SmartDotElevenFeaturesTest {
         helper.close()
 
         val roomDb = Room.databaseBuilder(appContext, SmartDotDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(SmartDotDatabase.MIGRATION_1_2)
+            .addMigrations(SmartDotDatabase.MIGRATION_1_2, SmartDotDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 
