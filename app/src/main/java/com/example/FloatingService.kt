@@ -826,18 +826,22 @@ class FloatingService : Service() {
         showAssistantSidebarCustom(true)
     }
 
+    private fun hideFloatingMenu() {
+        val popup = activePopupWindow
+        activePopupWindow = null
+        popupSessionJob?.cancel()
+        popupSessionJob = null
+        if (popup != null && popup.isShowing) {
+            runCatching { popup.dismiss() }
+        }
+    }
+
     private fun showAssistantSidebarCustom(alignToEdge: Boolean) {
         if (isShieldHidden) return
         isPopupAlignedToEdge = alignToEdge
         Log.i("FloatingService", "Popup opened.")
 
-        if (activePopupWindow?.isShowing == true) {
-            try {
-                activePopupWindow?.dismiss()
-            } catch (_: Exception) {}
-            activePopupWindow = null
-        }
-        popupSessionJob?.cancel()
+        hideFloatingMenu()
         popupSessionJob = Job(serviceScope.coroutineContext[Job])
 
         val anchorToken: View? = if (alignToEdge) {
@@ -868,59 +872,18 @@ class FloatingService : Service() {
             val popupWidth = (popupWidthDp * currentDensity).toInt().coerceAtMost((screenWidth - marginPx).coerceAtLeast(100))
             val popupHeight = (popupHeightDp * currentDensity).toInt().coerceAtMost((screenHeight - marginPx).coerceAtLeast(100))
 
-            val popupWindow = PopupWindow(
-                popupView,
-                popupWidth,
-                popupHeight,
-                true
-            )
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                popupWindow.windowLayoutType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                popupWindow.windowLayoutType = WindowManager.LayoutParams.TYPE_PHONE
-            }
-
-            popupWindow.isOutsideTouchable = true
-            popupWindow.isFocusable = true
-            popupWindow.inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
-            popupWindow.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            popupWindow.setTouchInterceptor { _, event ->
-                val curContainer = popupView.findViewById<View>(R.id.ll_popup_container)
-                val curW = (curContainer?.layoutParams?.width ?: popupWidth).toFloat()
-                val curH = (curContainer?.layoutParams?.height ?: popupHeight).toFloat()
-                val isOutsideBounds = event.action == MotionEvent.ACTION_OUTSIDE ||
-                    (event.action == MotionEvent.ACTION_DOWN &&
-                        (event.x < 0f || event.x > curW || event.y < 0f || event.y > curH))
-                if (isOutsideBounds) {
-                    popupWindow.dismiss()
-                    true
-                } else {
-                    false
-                }
-            }
-
-            popupWindow.setOnDismissListener {
-                lastDismissTime = System.currentTimeMillis()
-                if (activePopupWindow === popupWindow) {
-                    activePopupWindow = null
-                    popupSessionJob?.cancel()
-                    popupSessionJob = null
-                }
-            }
-
             // Active Theme/Accent setup from RAM cache
             val activeAccentColor = cachedAccentColorInt
             val iconPackStyle = cachedIconPackStyle
 
-            // Configure Layout background dynamically for themes + enable hardware layer acceleration
+            // Configure Menu Card container: hardware-accelerated + strictly consumes clicks inside bounds
             val container = popupView.findViewById<LinearLayout>(R.id.ll_popup_container)
             container.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            container.layoutParams = container.layoutParams?.apply {
-                width = popupWidth
-                height = popupHeight
-            } ?: LinearLayout.LayoutParams(popupWidth, popupHeight)
+            container.isClickable = true
+            container.isFocusable = true
+            container.setOnClickListener {
+                // Consume background card taps so they never leak to the outside rootBackdrop
+            }
 
             val drawableBackground = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -998,15 +961,66 @@ class FloatingService : Service() {
                 posY = pY.coerceIn(minPosY, maxPosY)
             }
 
+            // Full-screen transparent backdrop root: ONLY outside taps dismiss the menu
+            val rootBackdrop = FrameLayout(this).apply {
+                tag = "popup_root_backdrop"
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = true
+                isFocusable = true
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val cardLp = FrameLayout.LayoutParams(popupWidth, popupHeight, Gravity.TOP or Gravity.START).apply {
+                leftMargin = posX
+                topMargin = posY
+            }
+            rootBackdrop.addView(popupView, cardLp)
+
+            val popupWindow = PopupWindow(
+                rootBackdrop,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                true
+            )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                popupWindow.windowLayoutType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                popupWindow.windowLayoutType = WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            popupWindow.isClippingEnabled = false
+            popupWindow.isOutsideTouchable = false
+            popupWindow.isFocusable = true
+            popupWindow.inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
+            popupWindow.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+            rootBackdrop.setOnClickListener {
+                hideFloatingMenu()
+            }
+
+            popupWindow.setOnDismissListener {
+                lastDismissTime = System.currentTimeMillis()
+                if (activePopupWindow === popupWindow) {
+                    activePopupWindow = null
+                    popupSessionJob?.cancel()
+                    popupSessionJob = null
+                }
+            }
+
             // Invisible 16dp bottom-edge swipe gestures on Floating Shortcuts panel
             var isPopupMaximized = false
             val swipeContainer = container as? BottomEdgeSwipeLinearLayout
             swipeContainer?.apply {
                 bottomSwipeThresholdPx = 75f
+                minClickSlopPx = 25f
                 bottomEdgeZoneHeightPx = 16f * currentDensity
                 excludedRightCornerPx = 36f * currentDensity
                 onBottomSwipeUpClose = {
-                    popupWindow.dismiss()
+                    hideFloatingMenu()
                 }
                 onBottomSwipeDownMaximize = {
                     isPopupMaximized = !isPopupMaximized
@@ -1018,11 +1032,18 @@ class FloatingService : Service() {
                     }
                     val targetX = if (isPopupMaximized) marginPx / 2 else posX
                     val targetY = if (isPopupMaximized) safeTopInset + (marginPx / 2) else posY
-                    container.layoutParams = container.layoutParams?.apply {
-                        width = targetW
-                        height = targetH
-                    } ?: LinearLayout.LayoutParams(targetW, targetH)
-                    runCatching { popupWindow.update(targetX, targetY, targetW, targetH) }
+                    val lp = container.layoutParams as? FrameLayout.LayoutParams
+                        ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.TOP or Gravity.START)
+                    lp.width = targetW
+                    lp.height = targetH
+                    lp.leftMargin = targetX
+                    lp.topMargin = targetY
+                    container.layoutParams = lp
+                    container.requestLayout()
+                }
+                onWindowBackKey = {
+                    hideFloatingMenu()
+                    true
                 }
             }
 
@@ -1033,7 +1054,7 @@ class FloatingService : Service() {
             container.alpha = if (animDurationMs <= 0L) 1f else 0f
 
             activePopupWindow = popupWindow
-            popupWindow.showAtLocation(anchorToken, Gravity.TOP or Gravity.START, posX, posY)
+            popupWindow.showAtLocation(anchorToken, Gravity.TOP or Gravity.START, 0, 0)
 
             if (animDurationMs > 0L) {
                 container.animate()
@@ -1065,15 +1086,16 @@ class FloatingService : Service() {
                             MotionEvent.ACTION_MOVE -> {
                                 val minW = (200 * currentDensity).toInt()
                                 val minH = (220 * currentDensity).toInt()
-                                val maxW = (screenWidth - marginPx).coerceAtLeast(minW)
-                                val maxH = (screenHeight - marginPx).coerceAtLeast(minH)
+                                val maxW = (screenWidth - posX - (8 * currentDensity).toInt()).coerceAtLeast(minW)
+                                val maxH = (screenHeight - safeBottomInset - posY - (8 * currentDensity).toInt()).coerceAtLeast(minH)
                                 curW = (startW + (event.rawX - downRawX).toInt()).coerceIn(minW, maxW)
                                 curH = (startH + (event.rawY - downRawY).toInt()).coerceIn(minH, maxH)
-                                container.layoutParams = container.layoutParams?.apply {
-                                    width = curW
-                                    height = curH
-                                } ?: LinearLayout.LayoutParams(curW, curH)
-                                runCatching { popupWindow.update(posX, posY, curW, curH) }
+                                val lp = container.layoutParams as? FrameLayout.LayoutParams
+                                    ?: FrameLayout.LayoutParams(curW, curH, Gravity.TOP or Gravity.START)
+                                lp.width = curW
+                                lp.height = curH
+                                container.layoutParams = lp
+                                container.requestLayout()
                                 return true
                             }
                             MotionEvent.ACTION_UP -> {
@@ -1346,7 +1368,10 @@ class FloatingService : Service() {
                 }.sortedBy { it.label.lowercase(Locale.getDefault()) }
             }
 
-            if (activePopupWindow?.contentView !== popupView) return@launch
+            val activeContent = activePopupWindow?.contentView
+            if (activeContent == null || (activeContent !== popupView && popupView.parent !== activeContent)) {
+                return@launch
+            }
             dynamicContainer.removeAllViews()
 
             if (apps.isEmpty()) {

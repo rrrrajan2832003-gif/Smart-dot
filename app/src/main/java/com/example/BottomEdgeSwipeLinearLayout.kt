@@ -20,6 +20,7 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
 ) : LinearLayout(context, attrs, defStyleAttr) {
 
     var bottomSwipeThresholdPx: Float = 75f
+    var minClickSlopPx: Float = 25f
     var bottomEdgeZoneHeightPx: Float = 16f * resources.displayMetrics.density.coerceAtLeast(1f)
     var excludedRightCornerPx: Float = 36f * resources.displayMetrics.density.coerceAtLeast(1f)
     var onBottomSwipeUpClose: (() -> Unit)? = null
@@ -58,7 +59,10 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
                     if (armed && !handled) {
                         val dy = ev.rawY - downRawY
                         val dx = ev.rawX - downRawX
-                        if (abs(dy) >= bottomSwipeThresholdPx && abs(dy) > abs(dx) * 1.15f) {
+                        if (abs(dy) >= minClickSlopPx &&
+                            abs(dy) > bottomSwipeThresholdPx &&
+                            abs(dy) > abs(dx) * 1.15f
+                        ) {
                             handled = true
                             armed = false
                             if (dy < 0f) {
@@ -78,22 +82,12 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (armed && !handled) {
-                        val dy = ev.rawY - downRawY
-                        val dx = ev.rawX - downRawX
-                        armed = false
-                        if (abs(dy) >= bottomSwipeThresholdPx && abs(dy) > abs(dx) * 1.15f) {
-                            handled = true
-                            if (dy < 0f) {
-                                onBottomSwipeUpClose?.invoke()
-                            } else {
-                                onBottomSwipeDownMaximize?.invoke()
-                            }
-                            return true
-                        }
-                    }
+                    val wasHandled = handled
                     armed = false
                     handled = false
+                    if (wasHandled) {
+                        return true
+                    }
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     armed = false

@@ -402,6 +402,70 @@ class SmartDotSeventeenUpgradesTest {
         }
     }
 
+    @Test
+    fun `Urgent Fix - Floating Shortcut Menu wraps card in full-screen backdrop, consumes inside clicks, and guards bottom swipe slop`() {
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        val controller = Robolectric.buildService(FloatingService::class.java).create().startCommand(0, 1)
+        val service = controller.get()
+        try {
+            val showPopup = FloatingService::class.java.getDeclaredMethod("showAssistantSidebar")
+                .apply { isAccessible = true }
+            showPopup.invoke(service)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val popupField = FloatingService::class.java.getDeclaredField("activePopupWindow")
+                .apply { isAccessible = true }
+            val popup = popupField.get(service) as? android.widget.PopupWindow
+            assertNotNull(popup)
+            assertTrue(popup!!.isShowing)
+
+            val interceptorField = android.widget.PopupWindow::class.java.getDeclaredField("mTouchInterceptor")
+                .apply { isAccessible = true }
+            assertEquals(null, interceptorField.get(popup))
+
+            val backdrop = popup.contentView as? android.widget.FrameLayout
+            assertNotNull("Root contentView must be full-screen transparent FrameLayout backdrop", backdrop)
+            assertEquals("popup_root_backdrop", backdrop!!.tag)
+            assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, popup.width)
+            assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, popup.height)
+
+            val menuCard = backdrop.findViewById<BottomEdgeSwipeLinearLayout>(R.id.ll_popup_container)
+            assertNotNull(menuCard)
+            assertTrue(menuCard.isClickable)
+            assertTrue(menuCard.isFocusable)
+
+            // 1) Tapping inside menu card background keeps menu open
+            menuCard.performClick()
+            assertTrue("Tapping inside menu card background must NOT close menu", popup.isShowing)
+
+            // 2) Tapping a tab button inside menu card executes tab switch and keeps menu open
+            val tabBar = menuCard.findViewById<LinearLayout>(R.id.tab_bar)
+            assertTrue(tabBar.childCount > 0)
+            tabBar.getChildAt(0).performClick()
+            assertTrue("Tapping tab button inside menu must NOT close menu before click completes", popup.isShowing)
+
+            // 3) Small click/jitter near bottom 16dp edge (abs(dy) = 15px < 25px) must NOT close or maximize menu
+            val cardLp = menuCard.layoutParams as android.widget.FrameLayout.LayoutParams
+            val cw = cardLp.width.coerceAtLeast(280)
+            val ch = cardLp.height.coerceAtLeast(460)
+            menuCard.measure(
+                View.MeasureSpec.makeMeasureSpec(cw, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(ch, View.MeasureSpec.EXACTLY)
+            )
+            menuCard.layout(0, 0, cw, ch)
+            menuCard.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, 100f, ch - 6f, 0))
+            menuCard.dispatchTouchEvent(MotionEvent.obtain(10L, 20L, MotionEvent.ACTION_MOVE, 100f, ch - 21f, 0))
+            menuCard.dispatchTouchEvent(MotionEvent.obtain(10L, 30L, MotionEvent.ACTION_UP, 100f, ch - 21f, 0))
+            assertTrue("Normal click/jitter < 25px near bottom edge must keep menu open", popup.isShowing)
+
+            // 4) Tapping outer transparent backdrop dismisses menu
+            backdrop.performClick()
+            assertFalse("Tapping outer rootBackdrop must hideFloatingMenu()", popup.isShowing)
+        } finally {
+            controller.destroy()
+        }
+    }
+
     private fun findFirstWebView(root: View): WebView? {
         if (root is WebView) return root
         if (root is ViewGroup) {

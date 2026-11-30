@@ -201,14 +201,19 @@ class SmartDotTwelveUpgradesTest {
 
             val interceptorField = PopupWindow::class.java.getDeclaredField("mTouchInterceptor")
                 .apply { isAccessible = true }
-            val interceptor = interceptorField.get(popup) as? View.OnTouchListener
-            assertNotNull("PopupWindow must install outside touch interceptor", interceptor)
-            val consumed = interceptor!!.onTouch(
-                popup.contentView,
-                MotionEvent.obtain(20L, 20L, MotionEvent.ACTION_OUTSIDE, -10f, -10f, 0)
-            )
-            assertTrue(consumed)
-            assertFalse("PopupWindow must dismiss on ACTION_OUTSIDE", popup.isShowing)
+            assertNull("PopupWindow must NOT install a touch interceptor that breaks inside clicks", interceptorField.get(popup))
+
+            val menuCard = popup.contentView.findViewById<View>(R.id.ll_popup_container)
+            assertNotNull(menuCard)
+            assertTrue(menuCard.isClickable)
+            assertTrue(menuCard.isFocusable)
+            menuCard.performClick()
+            assertTrue("Tapping inside menu card must keep PopupWindow open", popup.isShowing)
+
+            val backdrop = popup.contentView.findViewWithTag<View>("popup_root_backdrop")
+            assertNotNull("Full-screen rootBackdrop must wrap menu card", backdrop)
+            backdrop.performClick()
+            assertFalse("Tapping outer rootBackdrop must dismiss PopupWindow", popup.isShowing)
         } finally {
             service.stopSelf()
         }
