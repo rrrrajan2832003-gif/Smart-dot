@@ -182,8 +182,8 @@ class FloatingService : Service() {
     private val cachedSwipeGestures = ConcurrentHashMap<SwipeGestureHelper.SwipeDirection, String>()
     @Volatile private var cachedShortcutPages: List<List<String>> = emptyList()
     @Volatile private var cachedTopShortcuts: List<String> = emptyList()
-    @Volatile private var cachedPopupWidthDp: Int = 280
-    @Volatile private var cachedPopupHeightDp: Int = 460
+    @Volatile private var cachedPopupWidthDp: Int = 250
+    @Volatile private var cachedPopupHeightDp: Int = 250
     @Volatile private var cachedMenuAnimSpeedMs: Long = 0L
     @Volatile private var cachedAccentColorInt: Int = Color.parseColor("#00E5FF")
     @Volatile private var cachedIconPackStyle: String = "Neo Glow"
@@ -194,7 +194,7 @@ class FloatingService : Service() {
     @Volatile private var cachedGridRows: Int = 3
     @Volatile private var cachedGridCols: Int = 3
     @Volatile private var cachedHideShortcutLabels: Boolean = false
-    @Volatile private var cachedShortcutIconSizePreset: String = "Medium"
+    @Volatile private var cachedShortcutIconSizePreset: String = "Extra Large"
     @Volatile private var isPrefListenerRegistered: Boolean = false
     @Volatile private var isCachesInitialized: Boolean = false
 
@@ -332,8 +332,8 @@ class FloatingService : Service() {
             EdgeGestureDetector.EdgeGesture.DOWN_THEN_UP
         )
         cachedHasVerticalEdgeGesture = verticalGestures.any { (cachedEdgeGestures[it] ?: "none") != "none" }
-        cachedPopupWidthDp = prefs.getInt("menu_width_dp", 280)
-        cachedPopupHeightDp = prefs.getInt("menu_height_dp", 460)
+        cachedPopupWidthDp = prefs.getInt("menu_width_dp", 250)
+        cachedPopupHeightDp = prefs.getInt("menu_height_dp", 250)
         cachedMenuAnimSpeedMs = prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60).toLong()
         val accentHex = prefs.getString("dot_color", "#00E5FF") ?: "#00E5FF"
         cachedAccentColorInt = try {
@@ -348,7 +348,7 @@ class FloatingService : Service() {
         cachedGridRows = prefs.getInt("menu_grid_rows", 3).coerceAtLeast(1)
         cachedGridCols = prefs.getInt("menu_grid_cols", 3).coerceIn(1, 5)
         cachedHideShortcutLabels = prefs.getBoolean(PREF_HIDE_SHORTCUT_LABELS, false)
-        cachedShortcutIconSizePreset = prefs.getString("shortcut_icon_size_preset", "Medium") ?: "Medium"
+        cachedShortcutIconSizePreset = prefs.getString("shortcut_icon_size_preset", "Extra Large") ?: "Extra Large"
         val defaultTopShortcuts = "calculator,translate,clipboard,notes,open_app_drawer,settings"
         val topSavedStr = prefs.getString("top_shortcuts_list", defaultTopShortcuts) ?: defaultTopShortcuts
         cachedTopShortcuts = topSavedStr.split(",").filter { it.isNotEmpty() }
@@ -3356,6 +3356,8 @@ class FloatingService : Service() {
         val historyPanel = popupView.findViewById<LinearLayout>(R.id.calc_history_panel)
         val historyList = popupView.findViewById<LinearLayout>(R.id.calc_history_list)
         val btnClearHistory = popupView.findViewById<TextView>(R.id.btn_calc_clear_history)
+        val calcKeypadGrid = popupView.findViewById<View>(R.id.calc_keypad_grid)
+        var isHistoryVisible = false
 
         fun updateDisplay(hidePreview: Boolean = false) {
             screen.text = if (currentExpr.isEmpty()) "0" else currentExpr
@@ -3375,69 +3377,86 @@ class FloatingService : Service() {
             }
         }
 
-        fun renderTabCalcHistory() {
-            val container = historyList ?: return
-            container.removeAllViews()
-            val items = FloatingMiniApps.getCalcHistory(this)
-            if (items.isEmpty()) {
-                container.addView(TextView(this).apply {
-                    tag = "tab_calc_history_empty"
-                    text = "No calculations saved yet."
-                    textSize = 11f
-                    setTextColor(Color.parseColor("#94A3B8"))
-                    setPadding(8, 8, 8, 8)
-                })
-                return
+        lateinit var renderTabCalcHistory: () -> Unit
+
+        fun applyHistoryVisibility() {
+            val panel = historyPanel ?: return
+            if (isHistoryVisible) {
+                renderTabCalcHistory()
+                panel.visibility = View.VISIBLE
+                calcKeypadGrid?.visibility = View.GONE
+            } else {
+                panel.visibility = View.GONE
+                calcKeypadGrid?.visibility = View.VISIBLE
             }
-            items.forEachIndexed { idx, entry ->
-                val row = TextView(this).apply {
-                    tag = "tab_calc_history_row_$idx"
-                    text = entry
-                    textSize = 11.5f
-                    setTextColor(Color.WHITE)
-                    setPadding(10, 8, 10, 8)
-                    background = GradientDrawable().apply {
-                        cornerRadius = 6f * density
-                        setColor(Color.parseColor("#1E293B"))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        bottomMargin = (4 * density).toInt()
-                    }
-                    setOnClickListener {
-                        val reusedResult = entry.substringAfterLast('=').trim()
-                        if (reusedResult.isNotEmpty() && !reusedResult.equals("Error", ignoreCase = true)) {
-                            currentExpr = reusedResult
-                            updateDisplay()
+        }
+
+        renderTabCalcHistory = {
+            val container = historyList
+            if (container != null) {
+                container.removeAllViews()
+                val items = FloatingMiniApps.getCalcHistory(this)
+                if (items.isEmpty()) {
+                    container.addView(TextView(this).apply {
+                        tag = "tab_calc_history_empty"
+                        text = "No calculations saved yet."
+                        textSize = 11f
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        setPadding(8, 8, 8, 8)
+                    })
+                } else {
+                    items.forEachIndexed { idx, entry ->
+                        val row = TextView(this).apply {
+                            tag = "tab_calc_history_row_$idx"
+                            text = entry
+                            textSize = 11.5f
+                            setTextColor(Color.WHITE)
+                            setPadding(10, 8, 10, 8)
+                            background = GradientDrawable().apply {
+                                cornerRadius = 6f * density
+                                setColor(Color.parseColor("#1E293B"))
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                bottomMargin = (4 * density).toInt()
+                            }
+                            setOnClickListener {
+                                val reusedResult = entry.substringAfterLast('=').trim()
+                                if (reusedResult.isNotEmpty() && !reusedResult.equals("Error", ignoreCase = true)) {
+                                    currentExpr = reusedResult
+                                    updateDisplay()
+                                }
+                                isHistoryVisible = false
+                                applyHistoryVisibility()
+                            }
                         }
-                        historyPanel?.visibility = View.GONE
+                        container.addView(row)
                     }
                 }
-                container.addView(row)
             }
         }
 
         btnHistoryToggle?.setTextColor(accentColor)
         btnHistoryToggle?.setOnClickListener {
-            val panel = historyPanel ?: return@setOnClickListener
-            if (panel.visibility == View.VISIBLE) {
-                panel.visibility = View.GONE
-            } else {
-                renderTabCalcHistory()
-                panel.visibility = View.VISIBLE
-            }
+            isHistoryVisible = !isHistoryVisible
+            applyHistoryVisibility()
         }
         btnClearHistory?.setOnClickListener {
             FloatingMiniApps.clearCalcHistory(this)
             renderTabCalcHistory()
         }
 
+        applyHistoryVisibility()
         updateDisplay()
         renderTabCalcHistory()
 
         fun appendCalc(char: String) {
+            if (isHistoryVisible) {
+                isHistoryVisible = false
+                applyHistoryVisibility()
+            }
             if (currentExpr == "0" || currentExpr == "Error" || currentExpr == "Div By Zero") {
                 currentExpr = ""
             }
@@ -3465,11 +3484,19 @@ class FloatingService : Service() {
         popupView.findViewById<Button>(R.id.btn_calc_percent).setOnClickListener { appendCalc("%") }
 
         popupView.findViewById<Button>(R.id.btn_calc_clear).setOnClickListener {
+            if (isHistoryVisible) {
+                isHistoryVisible = false
+                applyHistoryVisibility()
+            }
             currentExpr = ""
             updateDisplay(hidePreview = true)
         }
 
         popupView.findViewById<Button>(R.id.btn_calc_back).setOnClickListener {
+            if (isHistoryVisible) {
+                isHistoryVisible = false
+                applyHistoryVisibility()
+            }
             if (currentExpr.isNotEmpty()) {
                 currentExpr = currentExpr.substring(0, currentExpr.length - 1)
             }
@@ -3480,6 +3507,10 @@ class FloatingService : Service() {
         popupView.findViewById<Button>(R.id.btn_calc_eq).apply {
             setBackgroundColor(accentColor)
             setOnClickListener {
+                if (isHistoryVisible) {
+                    isHistoryVisible = false
+                    applyHistoryVisibility()
+                }
                 if (currentExpr.isNotEmpty()) {
                     val rawFormula = currentExpr
                     val normalized = rawFormula.replace('×', '*').replace('÷', '/')

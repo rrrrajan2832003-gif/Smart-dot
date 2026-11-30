@@ -657,7 +657,8 @@
             <LinearLayout
                 android:id="@+id/calc_history_panel"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="0dp"
+                android:layout_weight="1"
                 android:tag="tab_calc_history_panel"
                 android:orientation="vertical"
                 android:background="#0F172A"
@@ -698,7 +699,8 @@
 
                 <ScrollView
                     android:layout_width="match_parent"
-                    android:layout_height="96dp"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
                     android:scrollbars="vertical">
 
                     <LinearLayout

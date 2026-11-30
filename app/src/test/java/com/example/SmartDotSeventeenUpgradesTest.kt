@@ -193,7 +193,7 @@ class SmartDotSeventeenUpgradesTest {
             assertFalse("Edge gesture cache must be populated on onCreate", edgeCache.isEmpty())
             assertFalse("Swipe gesture cache must be populated on onCreate", swipeCache.isEmpty())
             assertFalse("Shortcut pages cache must be populated on onCreate", pagesCache.isEmpty())
-            assertEquals(280, widthField.getInt(service))
+            assertEquals(250, widthField.getInt(service))
             assertEquals("Default menu animation speed must be 0ms for instant reveal", 0L, animField.getLong(service))
 
             // Mutate SharedPreferences and confirm OnSharedPreferenceChangeListener updates RAM cache synchronously

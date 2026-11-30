@@ -45,8 +45,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
@@ -66,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -74,6 +73,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -420,10 +420,10 @@ fun SmartDotScreen(
     var shortcutTextSize by remember { mutableStateOf(prefs.getInt("shortcut_text_size", 11)) }
     var shortcutSpacing by remember { mutableStateOf(prefs.getInt("shortcut_spacing", 4)) }
 
-    var menuSizePreset by remember { mutableStateOf(prefs.getString("menu_size_preset", "Medium") ?: "Medium") }
-    var menuWidth by remember { mutableStateOf(prefs.getInt("menu_width_dp", 280)) }
-    var menuHeight by remember { mutableStateOf(prefs.getInt("menu_height_dp", 460)) }
-    var menuGridRows by remember { mutableStateOf(prefs.getInt("menu_grid_rows", 4)) }
+    var menuSizePreset by remember { mutableStateOf(prefs.getString("menu_size_preset", "Small") ?: "Small") }
+    var menuWidth by remember { mutableStateOf(prefs.getInt("menu_width_dp", 250)) }
+    var menuHeight by remember { mutableStateOf(prefs.getInt("menu_height_dp", 250)) }
+    var menuGridRows by remember { mutableStateOf(prefs.getInt("menu_grid_rows", 3)) }
     var menuGridCols by remember { mutableStateOf(prefs.getInt("menu_grid_cols", 3)) }
 
     LaunchedEffect(isServiceRunning) {
@@ -1279,7 +1279,7 @@ fun SmartDotScreen(
 
         // 3. Simplified Popup Sizing Card
         val sizePresets = listOf("Small", "Medium", "Large", "Extra Large")
-        var shortcutIconPreset by remember { mutableStateOf(prefs.getString("shortcut_icon_size_preset", "Medium") ?: "Medium") }
+        var shortcutIconPreset by remember { mutableStateOf(prefs.getString("shortcut_icon_size_preset", "Extra Large") ?: "Extra Large") }
         var hideShortcutLabels by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_HIDE_SHORTCUT_LABELS, false)) }
 
         Card(
@@ -2108,13 +2108,11 @@ fun SmartDotScreen(
             }
             SelectionToolbarHelper.saveHiddenToolbarActions(prefs, hiddenToolbarActions.toSet())
         }
-        val moveToolbarAction: (Int, Int) -> Unit = { fromIdx, toIdx ->
-            if (fromIdx in toolbarOrderList.indices && toIdx in toolbarOrderList.indices) {
-                val moved = toolbarOrderList.removeAt(fromIdx)
-                toolbarOrderList.add(toIdx, moved)
-                SelectionToolbarHelper.saveToolbarOrder(prefs, toolbarOrderList)
-            }
-        }
+        var draggedAction by remember { mutableStateOf<SelectionToolbarHelper.ToolbarAction?>(null) }
+        var dragOffsetY by remember { mutableStateOf(0f) }
+        val rowHeightsPx = remember { mutableStateMapOf<SelectionToolbarHelper.ToolbarAction, Int>() }
+        val itemSpacingPx = with(LocalDensity.current) { 8.dp.toPx() }
+        val fallbackRowHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
         val parsedAccentColor = remember(dotColor) {
             runCatching { Color(android.graphics.Color.parseColor(dotColor)) }
                 .getOrDefault(Color(0xFF00E5FF))
@@ -2142,7 +2140,7 @@ fun SmartDotScreen(
                             color = Color(0xFFF8FAFC)
                         )
                         Text(
-                            text = "Reorder or hide the 12 icon buttons for Text Selection & Circle Cutout bars.",
+                            text = "Drag ≡ handles to reorder or tap eye icons to hide the 12 buttons for Text Selection & Circle Cutout bars.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF94A3B8)
                         )
@@ -2150,6 +2148,8 @@ fun SmartDotScreen(
 
                     IconButton(
                         onClick = {
+                            draggedAction = null
+                            dragOffsetY = 0f
                             toolbarOrderList.clear()
                             toolbarOrderList.addAll(SelectionToolbarHelper.DEFAULT_ORDER)
                             hiddenToolbarActions.clear()
@@ -2176,86 +2176,145 @@ fun SmartDotScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     toolbarOrderList.forEachIndexed { idx, action ->
-                        val isHidden = action in hiddenToolbarActions
-                        Surface(
-                            color = Color(0xFF0F172A),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFF334155)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("toolbar_order_row_${action.id}")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                        key(action.id) {
+                            val isHidden = action in hiddenToolbarActions
+                            val isDragging = draggedAction == action
+                            Surface(
+                                color = if (isDragging) Color(0xFF1E293B) else Color(0xFF0F172A),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    width = if (isDragging) 1.5.dp else 1.dp,
+                                    color = if (isDragging) parsedAccentColor else Color(0xFF334155)
+                                ),
+                                shadowElevation = if (isDragging) 8.dp else 0.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .zIndex(if (isDragging) 1f else 0f)
+                                    .graphicsLayer {
+                                        translationY = if (isDragging) dragOffsetY else 0f
+                                        scaleX = if (isDragging) 1.02f else 1f
+                                        scaleY = if (isDragging) 1.02f else 1f
+                                    }
+                                    .onSizeChanged { size ->
+                                        rowHeightsPx[action] = size.height
+                                    }
+                                    .testTag("toolbar_order_row_${action.id}")
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .alpha(if (isHidden) 0.48f else 1f)
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                                 ) {
-                                    Text(
-                                        text = "${idx + 1}.",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = parsedAccentColor,
-                                        modifier = Modifier.width(26.dp)
-                                    )
-                                    Icon(
-                                        painter = painterResource(id = action.iconRes),
-                                        contentDescription = null,
-                                        tint = Color(0xFFF8FAFC),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = action.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFFF8FAFC),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { toggleToolbarVisibility(action) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("btn_toolbar_visibility_${action.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = if (isHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = if (isHidden) "Show ${action.label}" else "Hide ${action.label}",
-                                        tint = if (isHidden) Color(0xFF64748B) else parsedAccentColor
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { moveToolbarAction(idx, idx - 1) },
-                                    enabled = idx > 0,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("btn_toolbar_up_${action.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowUp,
-                                        contentDescription = "Move ${action.label} Up",
-                                        tint = if (idx > 0) Color(0xFFF8FAFC) else Color(0xFF475569)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { moveToolbarAction(idx, idx + 1) },
-                                    enabled = idx < toolbarOrderList.lastIndex,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("btn_toolbar_down_${action.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "Move ${action.label} Down",
-                                        tint = if (idx < toolbarOrderList.lastIndex) Color(0xFFF8FAFC) else Color(0xFF475569)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .alpha(if (isHidden) 0.48f else 1f)
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}.",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = parsedAccentColor,
+                                            modifier = Modifier.width(26.dp)
+                                        )
+                                        Icon(
+                                            painter = painterResource(id = action.iconRes),
+                                            contentDescription = null,
+                                            tint = Color(0xFFF8FAFC),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = action.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFF8FAFC),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { toggleToolbarVisibility(action) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("btn_toolbar_visibility_${action.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (isHidden) "Show ${action.label}" else "Hide ${action.label}",
+                                            tint = if (isHidden) Color(0xFF64748B) else parsedAccentColor
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .pointerInput(action.id) {
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        draggedAction = action
+                                                        dragOffsetY = 0f
+                                                    },
+                                                    onDragEnd = {
+                                                        draggedAction = null
+                                                        dragOffsetY = 0f
+                                                        SelectionToolbarHelper.saveToolbarOrder(prefs, toolbarOrderList)
+                                                    },
+                                                    onDragCancel = {
+                                                        draggedAction = null
+                                                        dragOffsetY = 0f
+                                                        SelectionToolbarHelper.saveToolbarOrder(prefs, toolbarOrderList)
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        if (draggedAction != action) {
+                                                            draggedAction = action
+                                                        }
+                                                        dragOffsetY += dragAmount.y
+                                                        var currentIndex = toolbarOrderList.indexOf(action)
+                                                        if (currentIndex == -1) return@detectDragGestures
+
+                                                        while (currentIndex < toolbarOrderList.lastIndex) {
+                                                            val nextAction = toolbarOrderList[currentIndex + 1]
+                                                            val stepPx = (rowHeightsPx[nextAction]?.toFloat() ?: fallbackRowHeightPx) + itemSpacingPx
+                                                            if (dragOffsetY > stepPx * 0.5f) {
+                                                                toolbarOrderList[currentIndex] = nextAction
+                                                                toolbarOrderList[currentIndex + 1] = action
+                                                                currentIndex += 1
+                                                                dragOffsetY -= stepPx
+                                                                SelectionToolbarHelper.saveToolbarOrder(prefs, toolbarOrderList)
+                                                            } else {
+                                                                break
+                                                            }
+                                                        }
+
+                                                        while (currentIndex > 0) {
+                                                            val prevAction = toolbarOrderList[currentIndex - 1]
+                                                            val stepPx = (rowHeightsPx[prevAction]?.toFloat() ?: fallbackRowHeightPx) + itemSpacingPx
+                                                            if (dragOffsetY < -stepPx * 0.5f) {
+                                                                toolbarOrderList[currentIndex] = prevAction
+                                                                toolbarOrderList[currentIndex - 1] = action
+                                                                currentIndex -= 1
+                                                                dragOffsetY += stepPx
+                                                                SelectionToolbarHelper.saveToolbarOrder(prefs, toolbarOrderList)
+                                                            } else {
+                                                                break
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .testTag("drag_handle_toolbar_${action.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Menu,
+                                            contentDescription = "Drag to reorder ${action.label}",
+                                            tint = if (isDragging) parsedAccentColor else Color(0xFFCBD5E1),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2625,7 +2684,7 @@ private fun saveShortcutsList(prefs: android.content.SharedPreferences, list: Li
 
     // Auto-partition into pages based on current rows and columns
     val cols = prefs.getInt("menu_grid_cols", 3)
-    val rows = prefs.getInt("menu_grid_rows", 4)
+    val rows = prefs.getInt("menu_grid_rows", 3)
     val pageSize = (cols * rows).coerceAtLeast(1)
 
     if (list.isEmpty()) {

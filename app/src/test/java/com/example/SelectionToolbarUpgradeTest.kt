@@ -19,11 +19,16 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
 import com.example.SelectionToolbarHelper.ToolbarAction
 import kotlinx.coroutines.CoroutineScope
@@ -424,35 +429,28 @@ class SelectionToolbarUpgradeTest {
     }
 
     @Test
-    fun `MainActivity Selection Toolbar Order UI moves items Up and Down and persists sequence to SharedPreferences`() {
+    fun `MainActivity Selection Toolbar Order UI uses Drag Handles instead of Up Down buttons and persists dragged sequence`() {
         composeRule.onNodeWithTag("selection_toolbar_order_card")
             .performScrollTo()
             .assertIsDisplayed()
 
-        // Move 2nd item ("speak") Up so order begins with ["speak", "copy", ...]
-        composeRule.onNodeWithTag("btn_toolbar_up_speak")
+        // Up/Down buttons must be completely removed
+        assertTrue(composeRule.onAllNodesWithTag("btn_toolbar_up_speak").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("btn_toolbar_down_speak").fetchSemanticsNodes().isEmpty())
+
+        // Drag 1st item ("copy") handle downward across row 2 ("speak")
+        composeRule.onNodeWithTag("drag_handle_toolbar_copy")
             .performScrollTo()
-            .performClick()
+            .performTouchInput {
+                down(center)
+                moveBy(Offset(0f, 140f))
+                up()
+            }
+        composeRule.waitForIdle()
 
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-        val afterUp = SelectionToolbarHelper.getToolbarOrder(prefs)
-        assertEquals(ToolbarAction.SPEAK, afterUp[0])
-        assertEquals(ToolbarAction.COPY, afterUp[1])
-
-        // Move "speak" back Down, then Reset
-        composeRule.onNodeWithTag("btn_toolbar_down_speak")
-            .performScrollTo()
-            .performClick()
-        val afterDown = SelectionToolbarHelper.getToolbarOrder(prefs)
-        assertEquals(ToolbarAction.COPY, afterDown[0])
-        assertEquals(ToolbarAction.SPEAK, afterDown[1])
-
-        // Move "chatgpt" Up once and verify saved order persists
-        composeRule.onNodeWithTag("btn_toolbar_up_chatgpt")
-            .performScrollTo()
-            .performClick()
-        val afterGptUp = SelectionToolbarHelper.getToolbarOrder(prefs)
-        assertTrue(afterGptUp.indexOf(ToolbarAction.CHATGPT) < afterGptUp.indexOf(ToolbarAction.GEMINI))
+        val afterDragDown = SelectionToolbarHelper.getToolbarOrder(prefs)
+        assertTrue(afterDragDown.indexOf(ToolbarAction.COPY) > afterDragDown.indexOf(ToolbarAction.SPEAK))
 
         // Reset restores exact DEFAULT_ORDER
         composeRule.onNodeWithTag("btn_reset_toolbar_order")

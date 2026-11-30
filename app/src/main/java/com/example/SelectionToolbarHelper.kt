@@ -39,8 +39,8 @@ object SelectionToolbarHelper {
     const val PREF_SHOW_QUESTION_BOX_1 = "show_selection_question_box_1"
     const val PREF_SHOW_QUESTION_BOX_2 = "show_selection_question_box_2"
 
-    const val DEFAULT_QUICK_PROMPT_1 = "ट्रांसलेट टू हिंदी = "
-    const val DEFAULT_QUICK_PROMPT_2 = "मतलब "
+    const val DEFAULT_QUICK_PROMPT_1 = "Translate टू हिंदी ----> "
+    const val DEFAULT_QUICK_PROMPT_2 = "मतलब ----> "
 
     const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
     const val SEARCH_LITE_PACKAGE = "com.google.android.apps.searchlite"

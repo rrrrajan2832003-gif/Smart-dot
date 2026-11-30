@@ -582,6 +582,7 @@ class InlineTextOverlayController(
             listOf(SelectionToolbarHelper.ToolbarAction.COPY)
         }
 
+        val wordTopRowCount = kotlin.math.ceil(wordActionsToRender.size / 2.0).toInt()
         wordActionsToRender.forEachIndexed { index, action ->
             val btn = createToolbarIconButton(
                 action = action,
@@ -619,8 +620,12 @@ class InlineTextOverlayController(
                     onCopyFullImageToClipboardClicked = onCopyFullImageToClipboardClicked
                 )
             }
-            if (index < 6) wordRow1.addView(btn) else wordRow2.addView(btn)
+            if (index < wordTopRowCount) wordRow1.addView(btn) else wordRow2.addView(btn)
         }
+        wordRow1.gravity = Gravity.CENTER
+        wordRow2.gravity = Gravity.CENTER
+        (wordRow1.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.CENTER_HORIZONTAL
+        (wordRow2.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.CENTER_HORIZONTAL
         wordRow1.visibility = if (wordRow1.childCount > 0) View.VISIBLE else View.GONE
         wordRow2.visibility = if (mode == OverlayMode.COPY && wordRow2.childCount > 0) View.VISIBLE else View.GONE
 
@@ -715,9 +720,10 @@ class InlineTextOverlayController(
             }
         }
 
-        // Populate Circle-to-Search Cutout Icon-Only Grid (only visible icons, up to 5 per row)
+        // Populate Circle-to-Search Cutout Icon-Only Grid (balanced equally across 2 centered rows)
         cutoutRow1.removeAllViews()
         cutoutRow2.removeAllViews()
+        val cutoutTopRowCount = kotlin.math.ceil(normalizedOrder.size / 2.0).toInt()
         normalizedOrder.forEachIndexed { index, action ->
             val btn = createToolbarIconButton(
                 action = action,
@@ -757,8 +763,12 @@ class InlineTextOverlayController(
                     onDismiss = onDismiss
                 )
             }
-            if (index < 6) cutoutRow1.addView(btn) else cutoutRow2.addView(btn)
+            if (index < cutoutTopRowCount) cutoutRow1.addView(btn) else cutoutRow2.addView(btn)
         }
+        cutoutRow1.gravity = Gravity.CENTER
+        cutoutRow2.gravity = Gravity.CENTER
+        (cutoutRow1.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.CENTER_HORIZONTAL
+        (cutoutRow2.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.CENTER_HORIZONTAL
         cutoutRow1.visibility = if (cutoutRow1.childCount > 0) View.VISIBLE else View.GONE
         cutoutRow2.visibility = if (cutoutRow2.childCount > 0) View.VISIBLE else View.GONE
 
