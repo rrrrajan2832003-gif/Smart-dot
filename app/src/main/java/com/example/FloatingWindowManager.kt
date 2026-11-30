@@ -88,6 +88,7 @@ class FloatingWindowManager(
         internal var keyboardLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null,
         internal var preKeyboardY: Int? = null,
         internal var preKeyboardHeight: Int? = null,
+        internal var lastAppliedKeyboardHeight: Int = 0,
         internal var titleAccessoryContainer: LinearLayout? = null,
         internal var lastAppliedX: Int = layoutParams.x,
         internal var lastAppliedY: Int = layoutParams.y,
@@ -269,7 +270,7 @@ class FloatingWindowManager(
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             clipToOutline = true
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            bottomSwipeThresholdPx = 75f
+            bottomSwipeThresholdPx = 60f
             bottomEdgeZoneHeightPx = 16f * density
             excludedRightCornerPx = 36f * density
             onBeforeTouchDispatch = { ev ->
@@ -412,12 +413,15 @@ class FloatingWindowManager(
             )
         }
 
+        val bottomHandleHeightPx = (14 * density).toInt().coerceAtLeast(1)
         val contentHost = FrameLayout(context).apply {
             tag = "fw_content_$windowId"
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            ).apply {
+                bottomMargin = bottomHandleHeightPx
+            }
         }
 
         val menuItemsContainer = LinearLayout(context).apply {
@@ -536,7 +540,34 @@ class FloatingWindowManager(
             )
         }
 
+        val bottomHandlePill = View(context).apply {
+            tag = "fw_bottom_handle_pill_$windowId"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 1.5f * density
+                setColor(Color.argb(150, 148, 163, 184))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                (40 * density).toInt(),
+                (3 * density).toInt().coerceAtLeast(2),
+                Gravity.CENTER
+            )
+        }
+
+        val bottomHandleBar = FrameLayout(context).apply {
+            tag = "fw_bottom_handle_$windowId"
+            contentDescription = "Swipe up to close or down to maximize $title"
+            setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                bottomHandleHeightPx,
+                Gravity.BOTTOM
+            )
+            addView(bottomHandlePill)
+        }
+
         bodyOverlay.addView(contentHost)
+        bodyOverlay.addView(bottomHandleBar)
         bodyOverlay.addView(menuBackdrop)
         bodyOverlay.addView(menuDrawer)
         bodyOverlay.addView(resizeGrip)
@@ -579,9 +610,10 @@ class FloatingWindowManager(
                 0
             }
             val kbHeight = maxOf(imeInsetsBottom, frameKbHeight)
-            if (kbHeight != lastObservedKbHeight) {
-                lastObservedKbHeight = kbHeight
-                handleKeyboardHeightChanged(managed, kbHeight, scrH)
+            val normalizedKb = if (kbHeight > 50) kbHeight else 0
+            if (abs(normalizedKb - lastObservedKbHeight) > 50 || (normalizedKb == 0 && lastObservedKbHeight > 0)) {
+                lastObservedKbHeight = normalizedKb
+                handleKeyboardHeightChanged(managed, normalizedKb, scrH)
             }
         }
         managed.keyboardLayoutListener = kbListener
@@ -835,6 +867,30 @@ class FloatingWindowManager(
         if (managed.isMinimized) return
         val lp = managed.layoutParams
         val insets = getSystemBarInsets(managed.rootView)
+        if (managed.isMaximized) {
+            val normalizedKb = if (keyboardHeightPx > 50) keyboardHeightPx else 0
+            val kbDelta = abs(normalizedKb - managed.lastAppliedKeyboardHeight)
+            if (kbDelta <= 50 && !(normalizedKb == 0 && managed.lastAppliedKeyboardHeight > 0)) {
+                return
+            }
+            managed.lastAppliedKeyboardHeight = normalizedKb
+            val statusBarH = insets.top
+            val targetH = if (normalizedKb > 0) {
+                val kbMargin = (16 * density).toInt()
+                (screenHeightPx - statusBarH - normalizedKb - kbMargin).coerceAtLeast((200 * density).toInt())
+            } else {
+                val navBarH = insets.bottom
+                val marginH = (8 * density).toInt()
+                (screenHeightPx - statusBarH - navBarH - marginH).coerceAtLeast((320 * density).toInt())
+            }
+            // In maximized mode, NEVER shift lp.y; adjust lp.height once per keyboard state change
+            if (abs(lp.height - targetH) > 4) {
+                lp.height = targetH
+                updateWindowLayoutIfChanged(managed, minDeltaPx = 4)
+            }
+            return
+        }
+
         if (keyboardHeightPx > 0) {
             if (managed.preKeyboardY == null) {
                 managed.preKeyboardY = lp.y
@@ -842,6 +898,7 @@ class FloatingWindowManager(
             if (managed.preKeyboardHeight == null) {
                 managed.preKeyboardHeight = lp.height
             }
+            managed.lastAppliedKeyboardHeight = keyboardHeightPx
             val topSnapY = insets.top + (8 * density).toInt()
             val minAllowedH = (200 * density).toInt()
             val bottomLimit = (screenHeightPx - keyboardHeightPx - (8 * density).toInt())
@@ -860,6 +917,7 @@ class FloatingWindowManager(
         } else {
             val restoreY = managed.preKeyboardY
             val restoreH = managed.preKeyboardHeight
+            managed.lastAppliedKeyboardHeight = 0
             if (restoreY != null || restoreH != null) {
                 managed.preKeyboardY = null
                 managed.preKeyboardHeight = null
@@ -883,6 +941,9 @@ class FloatingWindowManager(
         val metrics = context.resources.displayMetrics
         val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
+        managed.preKeyboardY = null
+        managed.preKeyboardHeight = null
+        managed.lastAppliedKeyboardHeight = 0
         if (!managed.isMaximized) {
             managed.savedBounds.x = lp.x
             managed.savedBounds.y = lp.y
@@ -910,6 +971,9 @@ class FloatingWindowManager(
         val metrics = context.resources.displayMetrics
         val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
+        managed.preKeyboardY = null
+        managed.preKeyboardHeight = null
+        managed.lastAppliedKeyboardHeight = 0
         val marginBottom = (8 * density).toInt()
         val scrW = (metrics.widthPixels - insets.left - insets.right).coerceAtLeast(240)
         val scrH = (metrics.heightPixels - insets.top - insets.bottom - marginBottom).coerceAtLeast(320)

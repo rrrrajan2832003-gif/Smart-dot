@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.PorterDuff
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -105,9 +106,9 @@ object FloatingMiniApps {
     private const val META_AI_URL = "https://www.meta.ai"
 
     private const val MOBILE_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     private const val DESKTOP_USER_AGENT =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
     private val AD_HOST_PATTERNS = listOf(
         "doubleclick.net",
@@ -373,7 +374,7 @@ object FloatingMiniApps {
     fun addCalcHistoryEntry(context: Context, entry: String) {
         val clean = entry.trim()
         if (clean.isEmpty()) return
-        val updated = (listOf(clean) + getCalcHistory(context).filterNot { it == clean }).take(30)
+        val updated = (listOf(clean) + getCalcHistory(context).filterNot { it == clean }).take(50)
         val arr = JSONArray()
         updated.forEach { arr.put(it) }
         val encoded = arr.toString()
@@ -446,6 +447,9 @@ object FloatingMiniApps {
             @Suppress("DEPRECATION")
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
+            loadsImagesAutomatically = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
             allowFileAccess = false
             allowContentAccess = true
             useWideViewPort = true
@@ -952,6 +956,34 @@ object FloatingMiniApps {
             var isAdBlockEnabled = prefs.getBoolean(PREF_BROWSER_ADBLOCK, true)
             var isProxyModeEnabled = prefs.getBoolean(PREF_BROWSER_PROXY, false)
 
+            val progressBar = android.widget.ProgressBar(
+                context,
+                null,
+                android.R.attr.progressBarStyleHorizontal
+            ).apply {
+                tag = "fw_browser_progress"
+                max = 100
+                progress = 0
+                visibility = View.GONE
+                progressDrawable?.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
+                indeterminateDrawable?.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(context, 3f).coerceAtLeast(3)
+                ).apply {
+                    bottomMargin = dp(context, 2f)
+                }
+            }
+
+            val updateLoadingProgress: (Int) -> Unit = { pct ->
+                if (pct in 1..99) {
+                    progressBar.visibility = View.VISIBLE
+                    progressBar.progress = pct
+                } else {
+                    progressBar.visibility = View.GONE
+                }
+            }
+
             val webHost = FrameLayout(context).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1334,6 +1366,9 @@ object FloatingMiniApps {
                             addBrowserHistory(context, tabs[newIdx].title, finishedUrl)
                         }
                         if (newIdx == activeTabIdx) refreshMenuItems()
+                    },
+                    onProgressChanged = { pct ->
+                        if (newIdx == activeTabIdx) updateLoadingProgress(pct)
                     }
                 )
                 tabs.add(BrowserTab("Tab ${newIdx + 1}", wv, url))
@@ -1624,6 +1659,9 @@ object FloatingMiniApps {
                             addBrowserHistory(context, tabs[0].title, finishedUrl)
                         }
                         if (activeTabIdx == 0) refreshMenuItems()
+                    },
+                    onProgressChanged = { pct ->
+                        if (activeTabIdx == 0) updateLoadingProgress(pct)
                     }
                 )
             } else {
@@ -1646,6 +1684,9 @@ object FloatingMiniApps {
                             addBrowserHistory(context, tabs[0].title, finishedUrl)
                         }
                         if (activeTabIdx == 0) refreshMenuItems()
+                    },
+                    onProgressChanged = { pct ->
+                        if (activeTabIdx == 0) updateLoadingProgress(pct)
                     }
                 )
             }
@@ -1662,6 +1703,7 @@ object FloatingMiniApps {
                 !isProxyModeEnabled &&
                 firstWebView.url?.contains("meta.ai", ignoreCase = true) == true
             if (!alreadyLoadedMetaAi) {
+                updateLoadingProgress(15)
                 firstWebView.loadUrl(targetStartUrl)
             }
             etUrl.setText(startUrl)
@@ -1682,6 +1724,7 @@ object FloatingMiniApps {
             }
 
             container.addView(urlBar)
+            container.addView(progressBar)
             container.addView(tabsScroll)
             container.addView(bookmarksSheet)
             container.addView(historySheet)
@@ -2353,7 +2396,8 @@ object FloatingMiniApps {
         cacheElseNetwork: Boolean = false,
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
-        onUrlFinished: (String) -> Unit = {}
+        onUrlFinished: (String) -> Unit = {},
+        onProgressChanged: (Int) -> Unit = {}
     ): WebView {
         return configureBrowserWebViewInstance(
             context = context,
@@ -2364,7 +2408,8 @@ object FloatingMiniApps {
             cacheElseNetwork = cacheElseNetwork,
             isAdBlockEnabled = isAdBlockEnabled,
             onTitleChanged = onTitleChanged,
-            onUrlFinished = onUrlFinished
+            onUrlFinished = onUrlFinished,
+            onProgressChanged = onProgressChanged
         )
     }
 
@@ -2378,7 +2423,8 @@ object FloatingMiniApps {
         cacheElseNetwork: Boolean = false,
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
-        onUrlFinished: (String) -> Unit = {}
+        onUrlFinished: (String) -> Unit = {},
+        onProgressChanged: (Int) -> Unit = {}
     ): WebView {
         return webView.apply {
             configureWebViewCommon(context, this, desktopMode = desktopMode)
@@ -2388,6 +2434,26 @@ object FloatingMiniApps {
             }
             addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    if (reqUrl.isEmpty() ||
+                        reqUrl.startsWith("http://", ignoreCase = true) ||
+                        reqUrl.startsWith("https://", ignoreCase = true) ||
+                        reqUrl.startsWith("about:", ignoreCase = true)
+                    ) {
+                        return false
+                    }
+                    return true
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    onProgressChanged(15)
+                }
+
                 @Deprecated("Deprecated in Java")
                 override fun shouldInterceptRequest(view: WebView?, url: String?): WebResourceResponse? {
                     if (isAdBlockEnabled() && !url.isNullOrBlank() && isAdDomainUrl(url)) {
@@ -2410,6 +2476,7 @@ object FloatingMiniApps {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    onProgressChanged(100)
                     if (!url.isNullOrBlank()) {
                         etUrl.setText(url)
                         onUrlFinished(url)
@@ -2457,6 +2524,10 @@ object FloatingMiniApps {
                 }
             }
             webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    onProgressChanged(newProgress)
+                }
+
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     if (!title.isNullOrBlank()) onTitleChanged(title)
                 }
@@ -3430,9 +3501,28 @@ object FloatingMiniApps {
         onBeforeEditFocus: (() -> Unit)? = null
     ) {
         var activeEt: EditText = editTexts.first()
+        var activeActionMode: ActionMode? = null
+
+        fun dismissToolbarAndClearSelection(et: EditText, clearSelection: Boolean) {
+            pillBar.visibility = View.GONE
+            val mode = activeActionMode
+            activeActionMode = null
+            runCatching { mode?.finish() }
+            if (clearSelection) {
+                val len = et.text?.length ?: 0
+                val end = et.selectionEnd.coerceIn(0, len)
+                if (et.selectionStart != end) {
+                    et.setSelection(end)
+                }
+            }
+        }
 
         fun performClipboardCopy(et: EditText, cut: Boolean) {
-            val editable = et.text ?: return
+            val editable = et.text
+            if (editable == null) {
+                dismissToolbarAndClearSelection(et, clearSelection = true)
+                return
+            }
             val s = et.selectionStart.coerceIn(0, editable.length)
             val e = et.selectionEnd.coerceIn(0, editable.length)
             val min = minOf(s, e)
@@ -3443,7 +3533,10 @@ object FloatingMiniApps {
             } else {
                 editable.toString()
             }
-            if (textToCopy.isEmpty()) return
+            if (textToCopy.isEmpty()) {
+                dismissToolbarAndClearSelection(et, clearSelection = true)
+                return
+            }
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("SmartDot Note", textToCopy))
             if (cut) {
@@ -3452,11 +3545,11 @@ object FloatingMiniApps {
                 } else {
                     editable.clear()
                 }
-                pillBar.visibility = View.GONE
                 Toast.makeText(context, "Cut to clipboard", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
             }
+            dismissToolbarAndClearSelection(et, clearSelection = true)
         }
 
         fun performClipboardPaste(et: EditText) {
@@ -3470,6 +3563,7 @@ object FloatingMiniApps {
                 .orEmpty()
             if (clipText.isEmpty()) {
                 Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                dismissToolbarAndClearSelection(et, clearSelection = false)
                 return
             }
             val editable = et.text
@@ -3483,6 +3577,7 @@ object FloatingMiniApps {
             } else {
                 et.setText(clipText)
             }
+            dismissToolbarAndClearSelection(et, clearSelection = true)
         }
 
         btnCopy.setOnClickListener { performClipboardCopy(activeEt, cut = false) }
@@ -3492,8 +3587,7 @@ object FloatingMiniApps {
             onBeforeEditFocus?.invoke()
             activeEt.requestFocus()
             activeEt.selectAll()
-            pillBar.visibility = View.VISIBLE
-            pillBar.bringToFront()
+            dismissToolbarAndClearSelection(activeEt, clearSelection = false)
         }
 
         fun buildActionCallback(et: EditText): ActionMode.Callback {
@@ -3530,6 +3624,7 @@ object FloatingMiniApps {
                     }
                     android.R.id.selectAll -> {
                         et.selectAll()
+                        dismissToolbarAndClearSelection(et, clearSelection = false)
                         true
                     }
                     else -> false
@@ -3539,6 +3634,7 @@ object FloatingMiniApps {
                 object : ActionMode.Callback2() {
                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                         activeEt = et
+                        activeActionMode = mode
                         ensureMenu(menu)
                         pillBar.visibility = View.VISIBLE
                         pillBar.bringToFront()
@@ -3554,9 +3650,10 @@ object FloatingMiniApps {
                         handleAction(mode, item)
 
                     override fun onDestroyActionMode(mode: ActionMode) {
-                        val s = et.selectionStart
-                        val e = et.selectionEnd
-                        if (s == e) {
+                        if (activeActionMode === mode) {
+                            activeActionMode = null
+                        }
+                        if (et.selectionStart == et.selectionEnd) {
                             pillBar.visibility = View.GONE
                         }
                     }
@@ -3565,6 +3662,7 @@ object FloatingMiniApps {
                 object : ActionMode.Callback {
                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                         activeEt = et
+                        activeActionMode = mode
                         ensureMenu(menu)
                         pillBar.visibility = View.VISIBLE
                         pillBar.bringToFront()
@@ -3580,6 +3678,9 @@ object FloatingMiniApps {
                         handleAction(mode, item)
 
                     override fun onDestroyActionMode(mode: ActionMode) {
+                        if (activeActionMode === mode) {
+                            activeActionMode = null
+                        }
                         if (et.selectionStart == et.selectionEnd) {
                             pillBar.visibility = View.GONE
                         }
@@ -3597,6 +3698,13 @@ object FloatingMiniApps {
             et.customSelectionActionModeCallback = cb
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 et.customInsertionActionModeCallback = cb
+            }
+            val prevFocusListener = et.onFocusChangeListener
+            et.setOnFocusChangeListener { v, hasFocus ->
+                prevFocusListener?.onFocusChange(v, hasFocus)
+                if (!hasFocus && editTexts.none { it.hasFocus() }) {
+                    pillBar.visibility = View.GONE
+                }
             }
             et.setOnLongClickListener {
                 activeEt = et
@@ -3868,7 +3976,10 @@ object FloatingMiniApps {
                                         val rawFormula = expr
                                         val normalized = expr.replace('×', '*').replace('÷', '/')
                                         val finalResult = CalculatorEvaluator.evaluateFinal(normalized)
-                                        if (!finalResult.equals("Error", ignoreCase = true) && rawFormula != finalResult) {
+                                        if (!finalResult.equals("Error", ignoreCase = true) &&
+                                            !finalResult.equals("Div By Zero", ignoreCase = true) &&
+                                            rawFormula != finalResult
+                                        ) {
                                             addCalcHistoryEntry(context, "${formatCalcHistoryFormula(rawFormula)} = $finalResult")
                                             if (historyPanel.visibility == View.VISIBLE) {
                                                 renderCalcHistoryPanel()

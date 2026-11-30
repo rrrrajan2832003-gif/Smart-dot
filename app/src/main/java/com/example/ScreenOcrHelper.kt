@@ -22,12 +22,8 @@ import kotlin.math.roundToInt
  * screen-pixel Rect coordinates so text inside photos, images, videos, and apps is aligned 1:1.
  */
 class ScreenOcrHelper(
-    private val latinRecognizerFactory: () -> TextRecognizer = {
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-    },
-    private val devanagariRecognizerFactory: () -> TextRecognizer = {
-        TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
-    },
+    private val latinRecognizerFactory: () -> TextRecognizer = { getOrInitWarmLatinRecognizer() },
+    private val devanagariRecognizerFactory: () -> TextRecognizer = { getOrInitWarmDevanagariRecognizer() },
     private val customOcrRunner: (suspend (Bitmap) -> Pair<List<OcrRawItem>, List<OcrRawItem>>)? = null
 ) {
 
@@ -95,13 +91,57 @@ class ScreenOcrHelper(
     }
 
     fun close() {
-        runCatching { latinRecognizer.close() }
-        runCatching { devanagariRecognizer.close() }
+        val warmLatin = warmLatinRecognizer
+        val warmDevanagari = warmDevanagariRecognizer
+        runCatching {
+            if (latinRecognizer !== warmLatin) latinRecognizer.close()
+        }
+        runCatching {
+            if (devanagariRecognizer !== warmDevanagari) devanagariRecognizer.close()
+        }
     }
 
     companion object {
         private const val TAG = "ScreenOcrHelper"
         private const val ROW_SORT_TOLERANCE_PX = 20
+
+        @Volatile
+        private var warmLatinRecognizer: TextRecognizer? = null
+
+        @Volatile
+        private var warmDevanagariRecognizer: TextRecognizer? = null
+
+        @Volatile
+        private var prewarmAttempted: Boolean = false
+
+        @Synchronized
+        fun getOrInitWarmLatinRecognizer(): TextRecognizer {
+            return warmLatinRecognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
+                warmLatinRecognizer = it
+            }
+        }
+
+        @Synchronized
+        fun getOrInitWarmDevanagariRecognizer(): TextRecognizer {
+            return warmDevanagariRecognizer ?: TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build()).also {
+                warmDevanagariRecognizer = it
+            }
+        }
+
+        fun prewarm(context: android.content.Context? = null): TextRecognizer? {
+            prewarmAttempted = true
+            if (context != null) {
+                runCatching {
+                    com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(context.applicationContext)
+                }
+            }
+            return runCatching {
+                getOrInitWarmDevanagariRecognizer()
+                getOrInitWarmLatinRecognizer()
+            }.getOrNull()
+        }
+
+        fun isPrewarmed(): Boolean = warmLatinRecognizer != null || prewarmAttempted
 
         fun extractRawItems(visionText: Text): List<OcrRawItem> {
             val items = ArrayList<OcrRawItem>()

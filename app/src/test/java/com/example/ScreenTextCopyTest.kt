@@ -424,11 +424,18 @@ class ScreenTextCopyTest {
         controller.start()
         assertTrue(popupDismissed)
         assertFalse(overlaysVisible)
-        assertFalse("Capture must wait for 50ms hide delay before scanning", controller.isOverlayShowing())
+        assertTrue("Transparent overlay must appear immediately in <5ms", controller.isOverlayShowing())
+
+        val overlayField = ScreenTextCopyController::class.java
+            .getDeclaredField("overlayController")
+            .apply { isAccessible = true }
+        val overlayCtrl = overlayField.get(controller) as InlineTextOverlayController
+        val root = getOverlayRoot(overlayCtrl)
+        val selView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
 
         ShadowLooper.idleMainLooper(ScreenTextCopyController.CAPTURE_HIDE_DELAY_MS + 10L, TimeUnit.MILLISECONDS)
         val deadline = System.currentTimeMillis() + 3000L
-        while (!controller.isOverlayShowing() && System.currentTimeMillis() < deadline) {
+        while (selView.getMappedCopyNodesSnapshot().isEmpty() && System.currentTimeMillis() < deadline) {
             ShadowLooper.idleMainLooper(25, TimeUnit.MILLISECONDS)
             Thread.sleep(15)
         }
@@ -436,18 +443,12 @@ class ScreenTextCopyTest {
         assertTrue(controller.isOverlayShowing())
         assertTrue("In-memory Bitmap must be recycled immediately after OCR", inMemoryBitmap.isRecycled)
 
-        val overlayField = ScreenTextCopyController::class.java
-            .getDeclaredField("overlayController")
-            .apply { isAccessible = true }
-        val overlayCtrl = overlayField.get(controller) as InlineTextOverlayController
-        val root = getOverlayRoot(overlayCtrl)
         root.measure(
             View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY)
         )
         root.layout(0, 0, 1080, 2400)
 
-        val selView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
         assertEquals(listOf("Sale", "50%", "छूट"), selView.getMappedCopyNodesSnapshot().map { it.node.text })
 
         val targetRect = selView.getMappedRectForCopyNode(1)!!

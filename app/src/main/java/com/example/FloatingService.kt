@@ -273,6 +273,7 @@ class FloatingService : Service() {
         }
         syncShakeTorchListener()
         FloatingGalleryMusicHelper.preloadAllMediaAsync(this, serviceScope)
+        runCatching { ScreenOcrHelper.prewarm(this) }
         Handler(Looper.getMainLooper()).post {
             FloatingMiniApps.prewarmMetaAiWebView(this@FloatingService)
         }
@@ -1011,11 +1012,16 @@ class FloatingService : Service() {
                 }
             }
 
-            // Invisible 16dp bottom-edge swipe gestures on Floating Shortcuts panel
+            // Thin 14dp bottom pill handle swipe gestures on Floating Shortcuts panel
             var isPopupMaximized = false
+            popupView.findViewById<View>(R.id.popup_bottom_handle_pill)?.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 1.5f * currentDensity
+                setColor(Color.argb(165, 148, 163, 184))
+            }
             val swipeContainer = container as? BottomEdgeSwipeLinearLayout
             swipeContainer?.apply {
-                bottomSwipeThresholdPx = 75f
+                bottomSwipeThresholdPx = 60f
                 minClickSlopPx = 25f
                 bottomEdgeZoneHeightPx = 16f * currentDensity
                 excludedRightCornerPx = 36f * currentDensity
@@ -3405,7 +3411,7 @@ class FloatingService : Service() {
             }
 
             val selection = spTarget.selectedItem?.toString() ?: "Hindi"
-            val preferOnline = prefs.getBoolean("translate_online_mode", false)
+            val preferOnline = prefs.getBoolean("translate_online_mode", true)
             tvOutput.text = "Translating..."
             serviceScope.launch {
                 try {

@@ -161,11 +161,16 @@
     <!-- Tab Contents Frames Area -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="0dp"
         android:layout_weight="1"
         android:paddingStart="2dp"
-        android:paddingEnd="2dp"
-        android:paddingBottom="2dp">
+        android:paddingEnd="2dp">
+
+        <FrameLayout
+            android:id="@+id/popup_tabs_container"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_marginBottom="14dp">
 
         <!-- Tab 1: System Navigation Actions (Horizontal Pager) -->
         <LinearLayout
@@ -1088,7 +1093,8 @@
                 android:padding="6dp"
                 android:gravity="top|start"
                 android:inputType="textMultiLine"
-                android:maxLines="3"
+                android:scrollbars="vertical"
+                android:overScrollMode="ifContentScrolls"
                 android:layout_marginBottom="6dp" />
 
             <Button
@@ -1114,7 +1120,7 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
+                android:layout_height="0dp"
                 android:layout_weight="1"
                 android:background="#0F172A"
                 android:orientation="vertical"
@@ -1123,7 +1129,8 @@
                 <ScrollView
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
-                    android:layout_weight="1">
+                    android:layout_weight="1"
+                    android:scrollbars="vertical">
 
                     <TextView
                         android:id="@+id/tv_translate_output"
@@ -1291,6 +1298,27 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
+
+        </FrameLayout>
+
+        <!-- Thin 14dp Bottom Swipe Handle Bar with centered 40dp x 3dp rounded pill -->
+        <FrameLayout
+            android:id="@+id/popup_bottom_handle"
+            android:layout_width="match_parent"
+            android:layout_height="14dp"
+            android:layout_gravity="bottom"
+            android:tag="popup_bottom_handle"
+            android:background="@android:color/transparent"
+            android:contentDescription="Swipe up to close or down to maximize">
+
+            <View
+                android:id="@+id/popup_bottom_handle_pill"
+                android:layout_width="40dp"
+                android:layout_height="3dp"
+                android:layout_gravity="center"
+                android:tag="popup_bottom_handle_pill"
+                android:background="#9994A3B8" />
+        </FrameLayout>
 
         <ImageView
             android:id="@+id/btn_popup_resize_grip"

@@ -62,13 +62,12 @@ class SmartDotExtendedFeaturesTest {
     }
 
     @Test
-    fun `MainActivity replaces Customize Shortcuts with Custom Shortcuts and exposes new feature controls`() {
-        // Unified "Custom Shortcuts" card replaces redundant "Customize Shortcuts"
-        composeRule.onNodeWithTag("shortcuts_config_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Custom Shortcuts").assertIsDisplayed()
+    fun `MainActivity removes Custom Shortcuts section and exposes remaining feature controls`() {
+        composeRule.onNodeWithTag("shortcuts_config_card").assertDoesNotExist()
+        composeRule.onNodeWithText("Custom Shortcuts").assertDoesNotExist()
         composeRule.onNodeWithText("Customize Shortcuts").assertDoesNotExist()
-        composeRule.onNodeWithTag("add_shortcut_button").assertExists()
-        composeRule.onNodeWithTag("reset_to_default_button").assertExists()
+        composeRule.onNodeWithTag("add_shortcut_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("reset_to_default_button").assertDoesNotExist()
 
         // Adjustable Grid Columns (3, 4, 5)
         composeRule.onNodeWithTag("grid_cols_4").performScrollTo().performClick()

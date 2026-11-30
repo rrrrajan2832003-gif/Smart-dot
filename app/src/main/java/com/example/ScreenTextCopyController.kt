@@ -63,6 +63,8 @@ class ScreenTextCopyController(
 
     private var retainedScreenBitmap: Bitmap? = null
     private var isActive = false
+    @Volatile
+    private var scanCompleted = false
     private var ocrRequestToken: Long = 0L
 
     @Volatile
@@ -72,6 +74,8 @@ class ScreenTextCopyController(
     private var lastSavedTimestampMs: Long = 0L
 
     fun isOverlayShowing(): Boolean = overlayController?.isShowing() == true
+
+    fun isScanComplete(): Boolean = scanCompleted
 
     fun shouldSkipClipboardEcho(text: String): Boolean {
         val now = System.currentTimeMillis()
@@ -107,8 +111,10 @@ class ScreenTextCopyController(
         }
 
         isActive = true
+        scanCompleted = false
         dismissActivePopup()
         setHostOverlaysVisible(false)
+        showInstantTransparentOverlay()
 
         mainHandler.postDelayed({
             if (!isActive) return@postDelayed
@@ -116,10 +122,17 @@ class ScreenTextCopyController(
         }, CAPTURE_HIDE_DELAY_MS)
     }
 
+    private fun showInstantTransparentOverlay() {
+        presentWordNodes(emptyList(), hideControlsUntilReady = true)
+    }
+
     private fun triggerRescan() {
         releaseRetainedBitmap()
+        overlayController?.dismiss()
         isActive = true
+        scanCompleted = false
         setHostOverlaysVisible(false)
+        showInstantTransparentOverlay()
         mainHandler.postDelayed({
             if (!isActive) return@postDelayed
             scanAndShowOverlay()
@@ -128,6 +141,7 @@ class ScreenTextCopyController(
 
     internal fun scanAndShowOverlay() {
         isActive = true
+        scanCompleted = false
         val requestId = ++ocrRequestToken
         releaseRetainedBitmap()
 
@@ -148,16 +162,16 @@ class ScreenTextCopyController(
                 return@screenBitmapCapturer
             }
 
-            // Retain a clean software copy for Save Image / Cutouts / Visual Search while freeing caller buffer
-            val backupCopy = runCatching {
-                capturedBitmap.copy(Bitmap.Config.ARGB_8888, false)
-            }.getOrNull()
-
             val metrics = context.resources.displayMetrics
             val targetW = metrics.widthPixels
             val targetH = metrics.heightPixels
 
-            serviceScope.launch {
+            serviceScope.launch(Dispatchers.Default) {
+                // Retain a clean software copy for Save Image / Cutouts / Visual Search while freeing caller buffer
+                val backupCopy = runCatching {
+                    capturedBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                }.getOrNull()
+
                 val ocrWordNodes = try {
                     getOrCreateOcrHelper()
                         .recognizeInMemoryBitmap(capturedBitmap, targetW, targetH)
@@ -192,8 +206,10 @@ class ScreenTextCopyController(
     private fun fallbackToAccessibilityNodes() {
         val rawNodes = nodeExtractor()
         if (rawNodes == null) {
+            overlayController?.dismiss()
             releaseRetainedBitmap()
             isActive = false
+            scanCompleted = true
             setHostOverlaysVisible(true)
             Toast.makeText(
                 context,
@@ -211,9 +227,16 @@ class ScreenTextCopyController(
         presentWordNodes(wordNodes)
     }
 
-    private fun presentWordNodes(wordNodes: List<SmartDotAccessibilityService.ScreenTextNode>) {
+    private fun presentWordNodes(
+        wordNodes: List<SmartDotAccessibilityService.ScreenTextNode>,
+        hideControlsUntilReady: Boolean = false
+    ) {
+        if (!hideControlsUntilReady) {
+            scanCompleted = true
+        }
         // Allow overlay to open if we have either word nodes OR a retained screenshot for Circle-to-Search cutouts
-        if (wordNodes.isEmpty() && retainedScreenBitmap == null) {
+        if (!hideControlsUntilReady && wordNodes.isEmpty() && retainedScreenBitmap == null) {
+            overlayController?.dismiss()
             isActive = false
             setHostOverlaysVisible(true)
             Toast.makeText(
@@ -221,6 +244,12 @@ class ScreenTextCopyController(
                 context.getString(R.string.screen_copy_no_text),
                 Toast.LENGTH_SHORT
             ).show()
+            return
+        }
+
+        val existingController = overlayController
+        if (!hideControlsUntilReady && existingController != null && existingController.isShowing()) {
+            existingController.updateCopyNodes(wordNodes)
             return
         }
 
@@ -232,7 +261,7 @@ class ScreenTextCopyController(
             return
         }
 
-        val controller = overlayController
+        val controller = existingController
             ?: InlineTextOverlayController(context, wm).also { overlayController = it }
 
         val accentColor = try {
@@ -337,7 +366,8 @@ class ScreenTextCopyController(
             },
             onCutoutCopyImageToClipboardClicked = { boxRect, viewW, viewH ->
                 copyCutoutImageToClipboard(boxRect, viewW, viewH)
-            }
+            },
+            hideControlsUntilNodesReady = hideControlsUntilReady
         )
     }
 
@@ -910,6 +940,7 @@ class ScreenTextCopyController(
     fun dismissOverlayIfShowing() {
         ocrRequestToken++
         isActive = false
+        scanCompleted = false
         overlayController?.dismiss()
         releaseRetainedBitmap()
         stopSpeaking()
@@ -931,11 +962,12 @@ class ScreenTextCopyController(
         translateHelper?.close()
         translateHelper = null
         isActive = false
+        scanCompleted = false
     }
 
     companion object {
         private const val TAG = "ScreenTextCopyCtrl"
-        internal const val CAPTURE_HIDE_DELAY_MS = 50L
+        internal const val CAPTURE_HIDE_DELAY_MS = 16L
         private val DEFAULT_EXTRACTOR: () -> List<SmartDotAccessibilityService.ScreenTextNode>? = {
             SmartDotAccessibilityService.instance?.extractVisibleScreenTextNodes()
         }

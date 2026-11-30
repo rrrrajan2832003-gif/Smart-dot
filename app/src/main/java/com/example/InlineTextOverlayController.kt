@@ -121,7 +121,8 @@ class InlineTextOverlayController(
         onWordBrowserAiClicked: ((query: String, question: String) -> Unit)? = null,
         onCutoutBrowserAiClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null,
         onCopyFullImageToClipboardClicked: (() -> Unit)? = null,
-        onCutoutCopyImageToClipboardClicked: ((cutoutRect: RectF, viewW: Int, viewH: Int) -> Unit)? = null
+        onCutoutCopyImageToClipboardClicked: ((cutoutRect: RectF, viewW: Int, viewH: Int) -> Unit)? = null,
+        hideControlsUntilNodesReady: Boolean = false
     ) {
         val refs = setupBaseOverlay(
             mode = OverlayMode.COPY,
@@ -160,6 +161,9 @@ class InlineTextOverlayController(
         ) ?: return
 
         val (root, selView, controlsPill, wordActionBar, copyBtn) = refs
+        if (hideControlsUntilNodesReady) {
+            controlsPill.visibility = View.INVISIBLE
+        }
 
         selView.configureCopyMode(
             nodes = nodes,
@@ -207,6 +211,12 @@ class InlineTextOverlayController(
                 positionFloatingBar(root, controlsPill, cutoutBar, cutoutRect, preferBelow = true, density = context.resources.displayMetrics.density)
             }
         )
+    }
+
+    fun updateCopyNodes(nodes: List<SmartDotAccessibilityService.ScreenTextNode>) {
+        if (overlayView == null || currentMode != OverlayMode.COPY) return
+        controlsPillView?.visibility = View.VISIBLE
+        selectionView?.updateCopyNodes(nodes)
     }
 
     fun showTranslateOverlay(

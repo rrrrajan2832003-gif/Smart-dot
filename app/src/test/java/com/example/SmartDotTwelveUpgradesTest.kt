@@ -295,8 +295,9 @@ class SmartDotTwelveUpgradesTest {
         )
         try {
             controller.start()
+            ShadowLooper.idleMainLooper(ScreenTextCopyController.CAPTURE_HIDE_DELAY_MS + 15L, TimeUnit.MILLISECONDS)
             val deadline = System.currentTimeMillis() + 3000L
-            while (!controller.isOverlayShowing() && System.currentTimeMillis() < deadline) {
+            while (!(controller.isOverlayShowing() && controller.isScanComplete()) && System.currentTimeMillis() < deadline) {
                 ShadowLooper.idleMainLooper(25L, TimeUnit.MILLISECONDS)
                 Thread.sleep(15L)
             }

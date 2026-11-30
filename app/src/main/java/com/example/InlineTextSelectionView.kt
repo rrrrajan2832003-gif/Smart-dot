@@ -192,6 +192,14 @@ class InlineTextSelectionView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun updateCopyNodes(nodes: List<SmartDotAccessibilityService.ScreenTextNode>) {
+        this.mode = DisplayMode.COPY
+        this.rawNodes = nodes
+        this.selectedWordIds.clear()
+        recomputeAllRects()
+        invalidate()
+    }
+
     fun configureTranslateMode(
         accentColor: Int,
         onCopySelectionChanged: (selectedText: String, anchorRect: RectF?) -> Unit,

@@ -1922,381 +1922,167 @@ fun SmartDotScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // UNIFIED COMPACT CUSTOM SHORTCUTS CARD (Replaces old Customize Shortcuts card)
-        var activeSlotIndex by remember { mutableStateOf(-1) }
-        var showSelectorDialog by remember { mutableStateOf(false) }
-        var selectedCategoryFilter by remember { mutableStateOf("All") }
-        var customIntentUriInput by remember {
-            mutableStateOf(prefs.getString(InAppShortcutLauncher.PREF_CUSTOM_INTENT_URI, "") ?: "")
-        }
-
-        val shortcutsList = remember {
-            mutableStateListOf<String>().apply {
-                addAll(getShortcutsList(prefs))
+        // Direct WhatsApp Chat / Meta AI Shortcut Builder (standalone card; Custom Shortcuts grid removed)
+        var customWaTitleInput by remember { mutableStateOf("") }
+        var customWaPhoneInput by remember { mutableStateOf("") }
+        val customWaShortcuts = remember {
+            mutableStateListOf<CustomWhatsAppShortcut>().apply {
+                addAll(getCustomWhatsAppShortcuts(prefs))
             }
         }
-
-        val swapShortcuts: (Int, Int) -> Unit = { i1, i2 ->
-            if (i1 in shortcutsList.indices && i2 in shortcutsList.indices) {
-                val temp = shortcutsList[i1]
-                shortcutsList[i1] = shortcutsList[i2]
-                shortcutsList[i2] = temp
-                saveShortcutsList(prefs, shortcutsList)
-                updateServiceStyle()
-            }
-        }
+        val builderAccent = Color(android.graphics.Color.parseColor(dotColor))
 
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
-                .testTag("shortcuts_config_card"),
+                .testTag("custom_wa_builder_card"),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Custom Shortcuts",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFF8FAFC)
-                    )
-
-                    val resetDefaults = {
-                        val defaultList = listOf(
-                            "home", "back", "recent_apps", "screenshot",
-                            "flashlight", "wifi", "bluetooth", "open_app_drawer",
-                            "settings", "calculator", "chrome"
-                        )
-                        shortcutsList.clear()
-                        shortcutsList.addAll(defaultList)
-                        saveShortcutsList(prefs, defaultList)
-                        menuSizePreset = "Medium"
-                        menuWidth = 300
-                        menuHeight = 300
-                        menuGridRows = 3
-                        menuGridCols = 3
-                        prefs.edit().apply {
-                            putString("menu_size_preset", "Medium")
-                            putInt("menu_width_dp", 300)
-                            putInt("menu_height_dp", 300)
-                            putInt("menu_grid_rows", 3)
-                            putInt("menu_grid_cols", 3)
-                            apply()
-                        }
-                        updateServiceStyle()
-                        Toast.makeText(context, "Customizations reset to defaults", Toast.LENGTH_SHORT).show()
-                    }
-
-                    IconButton(
-                        onClick = resetDefaults,
-                        modifier = Modifier.size(32.dp).testTag("reset_to_default_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Reset to Default Layout",
-                            tint = Color(android.graphics.Color.parseColor(dotColor))
-                        )
-                    }
-                }
-
                 Text(
-                    text = "Tap any shortcut chip below to swap, reorder, or remove. Supports System, Apps, AI & In-App Deep Links.",
+                    text = "Direct WhatsApp Chat / Meta AI",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = builderAccent
+                )
+                Text(
+                    text = "Create 1-tap shortcuts to any WhatsApp chat or Meta AI inside Floating WhatsApp.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF94A3B8),
-                    modifier = Modifier.padding(bottom = 12.dp)
+                    modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
                 )
-
-                // Compact 3-column pill grid (replaces bulky vertical list)
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    shortcutsList.withIndex().chunked(3).forEach { rowEntries ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowEntries.forEach { indexed ->
-                                val idx = indexed.index
-                                val shortcutId = indexed.value
-                                val label = getActionName(shortcutId, prefs)
-                                Surface(
-                                    color = Color(0xFF0F172A),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, Color(0xFF334155)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .clickable {
-                                            activeSlotIndex = idx
-                                            selectedCategoryFilter = "All"
-                                            showSelectorDialog = true
-                                        }
-                                        .testTag("custom_shortcut_chip_$idx")
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = "${idx + 1}. $label",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFFF8FAFC),
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "Edit",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(android.graphics.Color.parseColor(dotColor)),
-                                            fontSize = 10.sp
-                                        )
-                                    }
-                                }
-                            }
-                            repeat(3 - rowEntries.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-
-                // Inline Custom URL / Intent URI quick config for the "custom_url_intent" In-App Shortcut
-                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = customWaTitleInput,
+                    onValueChange = { customWaTitleInput = it },
+                    placeholder = { Text("Shortcut Title (e.g. Meta AI, Work Chat)", color = Color(0xFF64748B), fontSize = 11.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = builderAccent,
+                        unfocusedBorderColor = Color(0xFF475569),
+                        focusedContainerColor = Color(0xFF0F172A),
+                        unfocusedContainerColor = Color(0xFF0F172A)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_custom_wa_title")
+                )
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedTextField(
-                        value = customIntentUriInput,
-                        onValueChange = { customIntentUriInput = it },
-                        placeholder = { Text("Custom URL / Intent URI (https://...)", color = Color(0xFF64748B), fontSize = 11.sp) },
+                        value = customWaPhoneInput,
+                        onValueChange = { customWaPhoneInput = it },
+                        placeholder = { Text("Phone + Country Code (e.g. 13135550002)", color = Color(0xFF64748B), fontSize = 11.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(android.graphics.Color.parseColor(dotColor)),
+                            focusedBorderColor = builderAccent,
                             unfocusedBorderColor = Color(0xFF475569),
                             focusedContainerColor = Color(0xFF0F172A),
                             unfocusedContainerColor = Color(0xFF0F172A)
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("input_custom_intent_uri")
+                            .testTag("input_custom_wa_phone")
                     )
                     Button(
                         onClick = {
-                            prefs.edit().putString(InAppShortcutLauncher.PREF_CUSTOM_INTENT_URI, customIntentUriInput.trim()).apply()
-                            Toast.makeText(context, "Custom URL / Intent saved.", Toast.LENGTH_SHORT).show()
+                            val saved = saveCustomWhatsAppShortcut(prefs, customWaTitleInput, customWaPhoneInput)
+                            if (saved == null) {
+                                Toast.makeText(context, "Enter both a title and valid phone number.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                customWaShortcuts.clear()
+                                customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
+                                val currentList = getShortcutsList(prefs).toMutableList()
+                                if (!currentList.contains(saved.id)) {
+                                    currentList.add(saved.id)
+                                    saveShortcutsList(prefs, currentList)
+                                    updateServiceStyle()
+                                }
+                                customWaTitleInput = ""
+                                customWaPhoneInput = ""
+                                Toast.makeText(context, "Added ${saved.title} WhatsApp shortcut", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF334155),
-                            contentColor = Color.White
+                            containerColor = builderAccent,
+                            contentColor = Color.Black
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .height(48.dp)
-                            .testTag("btn_save_custom_uri")
+                            .testTag("btn_save_custom_wa")
                     ) {
-                        Text("Save", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Save & Add", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
-                // Direct WhatsApp Chat / Meta AI Shortcut Builder
-                var customWaTitleInput by remember { mutableStateOf("") }
-                var customWaPhoneInput by remember { mutableStateOf("") }
-                val customWaShortcuts = remember {
-                    mutableStateListOf<CustomWhatsAppShortcut>().apply {
-                        addAll(getCustomWhatsAppShortcuts(prefs))
-                    }
-                }
-                val builderAccent = Color(android.graphics.Color.parseColor(dotColor))
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Surface(
-                    color = Color(0xFF0F172A),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Color(0xFF334155)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("custom_wa_builder_card")
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = "Direct WhatsApp Chat / Meta AI",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = builderAccent
-                        )
-                        Text(
-                            text = "Create 1-tap shortcuts to any WhatsApp chat or Meta AI inside Floating WhatsApp.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8),
-                            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
-                        )
-                        OutlinedTextField(
-                            value = customWaTitleInput,
-                            onValueChange = { customWaTitleInput = it },
-                            placeholder = { Text("Shortcut Title (e.g. Meta AI, Work Chat)", color = Color(0xFF64748B), fontSize = 11.sp) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedBorderColor = builderAccent,
-                                unfocusedBorderColor = Color(0xFF475569),
-                                focusedContainerColor = Color(0xFF1E293B),
-                                unfocusedContainerColor = Color(0xFF1E293B)
-                            ),
+                if (customWaShortcuts.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    customWaShortcuts.forEach { item ->
+                        val currentList = getShortcutsList(prefs).toMutableList()
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("input_custom_wa_title")
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            OutlinedTextField(
-                                value = customWaPhoneInput,
-                                onValueChange = { customWaPhoneInput = it },
-                                placeholder = { Text("Phone + Country Code (e.g. 13135550002)", color = Color(0xFF64748B), fontSize = 11.sp) },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    focusedBorderColor = builderAccent,
-                                    unfocusedBorderColor = Color(0xFF475569),
-                                    focusedContainerColor = Color(0xFF1E293B),
-                                    unfocusedContainerColor = Color(0xFF1E293B)
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("input_custom_wa_phone")
-                            )
-                            Button(
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "+${item.phoneDigits}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF94A3B8)
+                                )
+                            }
+                            if (!currentList.contains(item.id)) {
+                                TextButton(
+                                    onClick = {
+                                        currentList.add(item.id)
+                                        saveShortcutsList(prefs, currentList)
+                                        updateServiceStyle()
+                                    },
+                                    modifier = Modifier.testTag("btn_add_custom_wa_${item.id}")
+                                ) {
+                                    Text("Add", color = builderAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            IconButton(
                                 onClick = {
-                                    val saved = saveCustomWhatsAppShortcut(prefs, customWaTitleInput, customWaPhoneInput)
-                                    if (saved == null) {
-                                        Toast.makeText(context, "Enter both a title and valid phone number.", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        customWaShortcuts.clear()
-                                        customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
-                                        if (!shortcutsList.contains(saved.id)) {
-                                            shortcutsList.add(saved.id)
-                                            saveShortcutsList(prefs, shortcutsList)
-                                            updateServiceStyle()
-                                        }
-                                        customWaTitleInput = ""
-                                        customWaPhoneInput = ""
-                                        Toast.makeText(context, "Added ${saved.title} WhatsApp shortcut", Toast.LENGTH_SHORT).show()
+                                    deleteCustomWhatsAppShortcut(prefs, item.id)
+                                    customWaShortcuts.clear()
+                                    customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
+                                    if (currentList.remove(item.id)) {
+                                        saveShortcutsList(prefs, currentList)
+                                        updateServiceStyle()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = builderAccent,
-                                    contentColor = Color.Black
-                                ),
-                                shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("btn_save_custom_wa")
+                                    .size(40.dp)
+                                    .testTag("btn_delete_custom_wa_${item.id}")
                             ) {
-                                Text("Save & Add", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        if (customWaShortcuts.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            customWaShortcuts.forEach { item ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color.White
-                                        )
-                                        Text(
-                                            text = "+${item.phoneDigits}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF94A3B8)
-                                        )
-                                    }
-                                    if (!shortcutsList.contains(item.id)) {
-                                        TextButton(
-                                            onClick = {
-                                                shortcutsList.add(item.id)
-                                                saveShortcutsList(prefs, shortcutsList)
-                                                updateServiceStyle()
-                                            },
-                                            modifier = Modifier.testTag("btn_add_custom_wa_${item.id}")
-                                        ) {
-                                            Text("Add", color = builderAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            deleteCustomWhatsAppShortcut(prefs, item.id)
-                                            customWaShortcuts.clear()
-                                            customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
-                                            if (shortcutsList.remove(item.id)) {
-                                                saveShortcutsList(prefs, shortcutsList)
-                                                updateServiceStyle()
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .testTag("btn_delete_custom_wa_${item.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "Delete ${item.title}",
-                                            tint = Color(0xFFEF4444)
-                                        )
-                                    }
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete ${item.title}",
+                                    tint = Color(0xFFEF4444)
+                                )
                             }
                         }
                     }
-                }
-
-                // Add button for appending new shortcuts
-                Button(
-                    onClick = {
-                        activeSlotIndex = shortcutsList.size
-                        selectedCategoryFilter = "All"
-                        showSelectorDialog = true
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp)
-                        .testTag("add_shortcut_button")
-                ) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = "Add")
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "ADD NEW SHORTCUT",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
                 }
             }
         }
@@ -2809,205 +2595,6 @@ fun SmartDotScreen(
             }
         }
 
-        if (showSelectorDialog && activeSlotIndex >= 0) {
-            val isEditingExisting = activeSlotIndex in shortcutsList.indices
-            val allAvailableActions = getAllAvailableActions(prefs)
-            val categoriesList = listOf("All") + allAvailableActions.map { it.category }.distinct()
-            val accentDialogColor = Color(android.graphics.Color.parseColor(dotColor))
-
-            AlertDialog(
-                onDismissRequest = { showSelectorDialog = false },
-                title = {
-                    Column {
-                        val headerLabelText = if (!isEditingExisting) "Add New Shortcut" else "Edit Slot ${activeSlotIndex + 1}"
-                        Text(
-                            text = headerLabelText,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        if (isEditingExisting) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (activeSlotIndex > 0) {
-                                            swapShortcuts(activeSlotIndex, activeSlotIndex - 1)
-                                            activeSlotIndex -= 1
-                                        }
-                                    },
-                                    enabled = activeSlotIndex > 0,
-                                    modifier = Modifier.weight(1f).height(38.dp),
-                                    contentPadding = PaddingValues(horizontal = 6.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Move Left", modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Left", fontSize = 11.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (activeSlotIndex < shortcutsList.lastIndex) {
-                                            swapShortcuts(activeSlotIndex, activeSlotIndex + 1)
-                                            activeSlotIndex += 1
-                                        }
-                                    },
-                                    enabled = activeSlotIndex < shortcutsList.lastIndex,
-                                    modifier = Modifier.weight(1f).height(38.dp),
-                                    contentPadding = PaddingValues(horizontal = 6.dp)
-                                ) {
-                                    Text("Right", fontSize = 11.sp)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Move Right", modifier = Modifier.size(16.dp))
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (shortcutsList.size > 1) {
-                                            shortcutsList.removeAt(activeSlotIndex)
-                                            saveShortcutsList(prefs, shortcutsList)
-                                            updateServiceStyle()
-                                            showSelectorDialog = false
-                                        } else {
-                                            Toast.makeText(context, "Keep at least 1 shortcut", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
-                                    border = BorderStroke(1.dp, Color(0xFFEF4444)),
-                                    modifier = Modifier.height(38.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp)
-                                ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete shortcut", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                },
-                text = {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        // Category Filter Strip
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        ) {
-                            categoriesList.chunked(3).forEach { catRow ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    catRow.forEach { cat ->
-                                        val isCatSelected = selectedCategoryFilter == cat
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (isCatSelected) accentDialogColor else Color(0xFF0F172A))
-                                                .clickable { selectedCategoryFilter = cat }
-                                                .padding(vertical = 6.dp, horizontal = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = cat.replace(" Shortcuts", "").replace(" Preferences", ""),
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                color = if (isCatSelected) Color.Black else Color(0xFFCBD5E1)
-                                            )
-                                        }
-                                    }
-                                    repeat(3 - catRow.size) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .height(300.dp)
-                                .fillMaxWidth()
-                        ) {
-                            val filteredActions = if (selectedCategoryFilter == "All") {
-                                allAvailableActions
-                            } else {
-                                allAvailableActions.filter { it.category == selectedCategoryFilter }
-                            }
-                            val categories = filteredActions.groupBy { it.category }
-                            val scrollStateDiag = rememberScrollState()
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(scrollStateDiag)
-                            ) {
-                                categories.forEach { (cat, actions) ->
-                                    Text(
-                                        text = cat.uppercase(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = accentDialogColor,
-                                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
-                                    )
-
-                                    actions.forEach { action ->
-                                        val isCurrentValueSelected = activeSlotIndex < shortcutsList.size && shortcutsList[activeSlotIndex] == action.id
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    if (activeSlotIndex >= shortcutsList.size) {
-                                                        shortcutsList.add(action.id)
-                                                        Toast.makeText(context, "Appended ${action.name} shortcut", Toast.LENGTH_SHORT).show()
-                                                    } else {
-                                                        shortcutsList[activeSlotIndex] = action.id
-                                                        Toast.makeText(context, "Slot ${activeSlotIndex + 1} set to ${action.name}", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                    saveShortcutsList(prefs, shortcutsList)
-                                                    showSelectorDialog = false
-                                                    updateServiceStyle()
-                                                }
-                                                .padding(vertical = 10.dp, horizontal = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = action.name,
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = Color.White
-                                                )
-                                                Text(
-                                                    text = action.description,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = Color(0xFF94A3B8)
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.Default.CheckCircle,
-                                                contentDescription = null,
-                                                tint = if (isCurrentValueSelected) accentDialogColor else Color.Transparent,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                        HorizontalDivider(color = Color(0xFF334155), thickness = 0.5.dp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showSelectorDialog = false }) {
-                        Text("CANCEL", color = accentDialogColor)
-                    }
-                },
-                containerColor = Color(0xFF1E293B),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-        }
     }
 }
 

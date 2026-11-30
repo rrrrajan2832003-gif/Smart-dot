@@ -8,10 +8,10 @@ import android.widget.LinearLayout
 import kotlin.math.abs
 
 /**
- * Lightweight invisible 16dp bottom-edge swipe detector container.
- * - Zero visible chrome or extra bottom bars; taps and clicks near the bottom pass cleanly to children.
- * - Swipe Up from bottom edge (`dy <= -75px`) immediately closes/dismisses the floating window or popup.
- * - Swipe Down from bottom edge (`dy >= 75px`) immediately toggles maximize-to-full-size above navigation bar.
+ * Thin 14dp–16dp bottom-edge swipe detector container.
+ * - Taps and clicks near the bottom pass cleanly to children (`minClickSlopPx = 25f`).
+ * - Swipe Up from bottom edge (`dy < -60px`) immediately closes/dismisses the floating window or popup.
+ * - Swipe Down from bottom edge (`dy > 60px`) immediately toggles maximize-to-full-size above navigation bar.
  */
 class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
     context: Context,
@@ -19,7 +19,7 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : LinearLayout(context, attrs, defStyleAttr) {
 
-    var bottomSwipeThresholdPx: Float = 75f
+    var bottomSwipeThresholdPx: Float = 60f
     var minClickSlopPx: Float = 25f
     var bottomEdgeZoneHeightPx: Float = 16f * resources.displayMetrics.density.coerceAtLeast(1f)
     var excludedRightCornerPx: Float = 36f * resources.displayMetrics.density.coerceAtLeast(1f)
