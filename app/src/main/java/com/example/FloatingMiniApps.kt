@@ -105,6 +105,8 @@ object FloatingMiniApps {
     const val PREF_YOUTUBE_ADBLOCK = "floating_youtube_adblock_enabled"
     private const val META_AI_URL = "https://www.meta.ai"
 
+    internal const val META_AI_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
     private const val MOBILE_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
     private const val DESKTOP_USER_AGENT =
@@ -192,7 +194,18 @@ object FloatingMiniApps {
     @Volatile
     internal var pendingBrowserUploadPromptText: String? = null
 
-    private val browserNavigators = WeakHashMap<View, (String, Uri?, String?, String?) -> Unit>()
+    private data class BrowserNavigationRequest(
+        val url: String,
+        val imageUri: Uri?,
+        val imageBase64: String?,
+        val promptText: String?,
+        val prewarmedWebView: WebView?,
+        val retainCachedWebView: Boolean,
+        val skipInitialReload: Boolean,
+        val configureForMetaAi: Boolean
+    )
+
+    private val browserNavigators = WeakHashMap<View, (BrowserNavigationRequest) -> Unit>()
 
     // --- Bookmarks Persistence ---
     fun getBrowserBookmarks(context: Context): List<BookmarkEntry> {
@@ -401,14 +414,76 @@ object FloatingMiniApps {
     @Volatile
     private var prewarmedMetaAiWebView: KeepAliveWebView? = null
 
+    @Volatile
+    private var isMetaAiPrewarmLoaded: Boolean = false
+
+    @SuppressLint("SetJavaScriptEnabled")
+    internal fun configureMetaAiWebViewSettings(webView: WebView) {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            loadsImagesAutomatically = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
+            allowFileAccess = false
+            allowContentAccess = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
+            userAgentString = META_AI_USER_AGENT
+        }
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+            cm.flush()
+        }
+    }
+
     fun prewarmMetaAiWebView(context: Context) {
         if (prewarmedMetaAiWebView != null) return
         runCatching {
             val appCtx = context.applicationContext ?: context
+            isMetaAiPrewarmLoaded = false
             val wv = KeepAliveWebView(appCtx).apply {
-                configureWebViewCommon(appCtx, this, desktopMode = false)
-                settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
-                settings.domStorageEnabled = true
+                configureMetaAiWebViewSettings(this)
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val reqUrl = request?.url?.toString().orEmpty()
+                        return !(reqUrl.isEmpty() ||
+                            reqUrl.startsWith("http://", ignoreCase = true) ||
+                            reqUrl.startsWith("https://", ignoreCase = true) ||
+                            reqUrl.startsWith("about:", ignoreCase = true))
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                        val reqUrl = url.orEmpty()
+                        return !(reqUrl.isEmpty() ||
+                            reqUrl.startsWith("http://", ignoreCase = true) ||
+                            reqUrl.startsWith("https://", ignoreCase = true) ||
+                            reqUrl.startsWith("about:", ignoreCase = true))
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (!url.isNullOrBlank() &&
+                            (url.contains("meta.ai", ignoreCase = true) || url.contains("meta.com", ignoreCase = true))
+                        ) {
+                            isMetaAiPrewarmLoaded = true
+                        }
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
+                }
                 loadUrl(META_AI_URL)
             }
             prewarmedMetaAiWebView = wv
@@ -436,7 +511,7 @@ object FloatingMiniApps {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebViewCommon(
+    internal fun configureWebViewCommon(
         context: Context,
         webView: WebView,
         desktopMode: Boolean
@@ -929,7 +1004,11 @@ object FloatingMiniApps {
         navigateIfOpen: Boolean = false,
         preloadImageUri: Uri? = null,
         preloadImageBase64: String? = null,
-        preloadPromptText: String? = null
+        preloadPromptText: String? = null,
+        prewarmedWebView: WebView? = null,
+        retainCachedWebView: Boolean = false,
+        skipInitialReload: Boolean = false,
+        configureForMetaAi: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
         if (preloadImageUri != null) {
             pendingBrowserUploadImageUri = preloadImageUri
@@ -955,6 +1034,7 @@ object FloatingMiniApps {
             var isDesktopMode = false
             var isAdBlockEnabled = prefs.getBoolean(PREF_BROWSER_ADBLOCK, true)
             var isProxyModeEnabled = prefs.getBoolean(PREF_BROWSER_PROXY, false)
+            var allowProgressBar = !skipInitialReload
 
             val progressBar = android.widget.ProgressBar(
                 context,
@@ -976,7 +1056,7 @@ object FloatingMiniApps {
             }
 
             val updateLoadingProgress: (Int) -> Unit = { pct ->
-                if (pct in 1..99) {
+                if (allowProgressBar && pct in 1..99) {
                     progressBar.visibility = View.VISIBLE
                     progressBar.progress = pct
                 } else {
@@ -1083,8 +1163,9 @@ object FloatingMiniApps {
                 addView(btnGo)
             }
 
-            data class BrowserTab(var title: String, val webView: WebView, var lastUrl: String = "")
+            data class BrowserTab(var title: String, var webView: WebView, var lastUrl: String = "")
             val tabs = ArrayList<BrowserTab>()
+            val retainedWebViews = HashSet<WebView>()
             var activeTabIdx = 0
 
             // Reusable collapsible panel for Bookmarks, History, or Downloads
@@ -1161,10 +1242,21 @@ object FloatingMiniApps {
 
             lateinit var refreshMenuItems: () -> Unit
 
-            fun loadUrlInActiveTab(rawUrl: String) {
+            fun loadUrlInActiveTab(rawUrl: String, showProgress: Boolean = true) {
                 val normalized = normalizeBrowserInput(rawUrl)
+                val isMetaDest = normalized.contains("meta.ai", ignoreCase = true) ||
+                    normalized.contains("meta.com", ignoreCase = true)
                 val dest = if (isProxyModeEnabled) wrapUrlWithWebProxy(normalized) else normalized
                 val activeTab = tabs.getOrNull(activeTabIdx) ?: return
+                if (isMetaDest) {
+                    configureMetaAiWebViewSettings(activeTab.webView)
+                }
+                allowProgressBar = showProgress
+                if (showProgress) {
+                    updateLoadingProgress(15)
+                } else {
+                    progressBar.visibility = View.GONE
+                }
                 activeTab.lastUrl = normalized
                 etUrl.setText(normalized)
                 activeTab.webView.loadUrl(dest)
@@ -1633,23 +1725,38 @@ object FloatingMiniApps {
                 }
             }
 
-            // Initial Tab (reuse pre-warmed Meta AI WebView when opening Meta AI for < 1s launch)
+            // Initial Tab (attach pre-warmed cached WebView instantly or Meta AI WebView)
             val startUrl = normalizeBrowserInput(initialUrl)
-            val isMetaAiStart = startUrl.contains("meta.ai", ignoreCase = true)
-            val prewarmed = if (isMetaAiStart) prewarmedMetaAiWebView?.also { prewarmedMetaAiWebView = null } else null
-            val firstWebView = if (prewarmed != null) {
-                (prewarmed.parent as? ViewGroup)?.removeView(prewarmed)
+            val isMetaAiStart = configureForMetaAi || startUrl.contains("meta.ai", ignoreCase = true)
+            val metaPrewarmed = if (isMetaAiStart && prewarmedWebView == null) {
+                prewarmedMetaAiWebView?.also { prewarmedMetaAiWebView = null }
+            } else {
+                null
+            }
+            val metaWasPrewarmLoaded = metaPrewarmed != null && isMetaAiPrewarmLoaded
+            if (metaPrewarmed != null) {
+                isMetaAiPrewarmLoaded = false
+            }
+
+            val suppliedCached = prewarmedWebView
+            val chosenPrewarmed = suppliedCached ?: metaPrewarmed
+            if (suppliedCached != null && retainCachedWebView) {
+                retainedWebViews.add(suppliedCached)
+            }
+
+            val firstWebView = if (chosenPrewarmed != null) {
+                (chosenPrewarmed.parent as? ViewGroup)?.removeView(chosenPrewarmed)
                 configureBrowserWebViewInstance(
                     context = context,
-                    webView = prewarmed,
+                    webView = chosenPrewarmed,
                     managedWindow = managed,
                     etUrl = etUrl,
                     desktopMode = isDesktopMode,
-                    cacheElseNetwork = true,
+                    isMetaAiMode = isMetaAiStart,
                     isAdBlockEnabled = { isAdBlockEnabled },
                     onTitleChanged = { title ->
                         if (tabs.isNotEmpty()) {
-                            tabs[0].title = title.ifBlank { "Meta AI" }
+                            tabs[0].title = title.ifBlank { if (isMetaAiStart) "Meta AI" else "Google" }
                             renderTabsStrip()
                         }
                     },
@@ -1670,7 +1777,7 @@ object FloatingMiniApps {
                     managedWindow = managed,
                     etUrl = etUrl,
                     desktopMode = isDesktopMode,
-                    cacheElseNetwork = isMetaAiStart,
+                    isMetaAiMode = isMetaAiStart,
                     isAdBlockEnabled = { isAdBlockEnabled },
                     onTitleChanged = { title ->
                         if (tabs.isNotEmpty()) {
@@ -1690,6 +1797,7 @@ object FloatingMiniApps {
                     }
                 )
             }
+            firstWebView.visibility = View.VISIBLE
             tabs.add(BrowserTab(if (isMetaAiStart) "Meta AI" else "Tab 1", firstWebView, startUrl))
             webHost.addView(
                 firstWebView,
@@ -1699,28 +1807,167 @@ object FloatingMiniApps {
                 )
             )
             val targetStartUrl = if (isProxyModeEnabled) wrapUrlWithWebProxy(startUrl) else startUrl
-            val alreadyLoadedMetaAi = prewarmed != null &&
+            val alreadyLoadedCached = suppliedCached != null &&
                 !isProxyModeEnabled &&
-                firstWebView.url?.contains("meta.ai", ignoreCase = true) == true
-            if (!alreadyLoadedMetaAi) {
-                updateLoadingProgress(15)
-                firstWebView.loadUrl(targetStartUrl)
+                !firstWebView.url.isNullOrBlank() &&
+                firstWebView.url != "about:blank"
+            val alreadyLoadedMetaAi = metaPrewarmed != null &&
+                metaWasPrewarmLoaded &&
+                !isProxyModeEnabled &&
+                (firstWebView.url?.contains("meta.ai", ignoreCase = true) == true ||
+                    firstWebView.url?.contains("meta.com", ignoreCase = true) == true)
+
+            if (isMetaAiStart) {
+                configureMetaAiWebViewSettings(firstWebView)
             }
-            etUrl.setText(startUrl)
-            addBrowserHistory(context, if (isMetaAiStart) "Meta AI" else "Tab 1", startUrl)
+
+            if (skipInitialReload) {
+                allowProgressBar = false
+                progressBar.visibility = View.GONE
+                if (!alreadyLoadedCached) {
+                    firstWebView.loadUrl(targetStartUrl)
+                }
+            } else if (!alreadyLoadedCached && !alreadyLoadedMetaAi) {
+                if (isMetaAiStart) {
+                    allowProgressBar = true
+                    updateLoadingProgress(15)
+                } else {
+                    allowProgressBar = false
+                    progressBar.visibility = View.GONE
+                }
+                firstWebView.loadUrl(targetStartUrl)
+            } else {
+                progressBar.visibility = View.GONE
+            }
+            val displayUrl = if (alreadyLoadedCached) {
+                firstWebView.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: startUrl
+            } else {
+                startUrl
+            }
+            etUrl.setText(displayUrl)
+            addBrowserHistory(context, if (isMetaAiStart) "Meta AI" else "Tab 1", displayUrl)
             renderTabsStrip()
             refreshMenuItems()
 
-            browserNavigators[managed.rootView] = { nextUrl, imgUri, imgB64, promptTxt ->
-                if (imgUri != null) {
-                    pendingBrowserUploadImageUri = imgUri
+            browserNavigators[managed.rootView] = { navReq ->
+                if (navReq.imageUri != null) {
+                    pendingBrowserUploadImageUri = navReq.imageUri
                 }
-                if (imgB64 != null) {
-                    pendingBrowserUploadImageBase64 = imgB64
-                    pendingBrowserUploadPromptText = promptTxt
+                if (navReq.imageBase64 != null) {
+                    pendingBrowserUploadImageBase64 = navReq.imageBase64
+                    pendingBrowserUploadPromptText = navReq.promptText
                 }
                 hideAllSheets()
-                loadUrlInActiveTab(nextUrl)
+                val normalized = normalizeBrowserInput(navReq.url)
+                val isMetaNav = navReq.configureForMetaAi || normalized.contains("meta.ai", ignoreCase = true)
+                val activeTab = tabs.getOrNull(activeTabIdx)
+                val reqWv = navReq.prewarmedWebView
+                if (reqWv != null && navReq.skipInitialReload && activeTab != null) {
+                    if (activeTab.webView !== reqWv) {
+                        val oldWv = activeTab.webView
+                        runCatching { (oldWv.parent as? ViewGroup)?.removeView(oldWv) }
+                        if (!retainedWebViews.contains(oldWv)) {
+                            runCatching {
+                                oldWv.stopLoading()
+                                oldWv.destroy()
+                            }
+                        }
+                        (reqWv.parent as? ViewGroup)?.removeView(reqWv)
+                        if (navReq.retainCachedWebView) {
+                            retainedWebViews.add(reqWv)
+                        }
+                        val tabIdxSnapshot = activeTabIdx
+                        configureBrowserWebViewInstance(
+                            context = context,
+                            webView = reqWv,
+                            managedWindow = managed,
+                            etUrl = etUrl,
+                            desktopMode = isDesktopMode,
+                            isMetaAiMode = isMetaNav,
+                            isAdBlockEnabled = { isAdBlockEnabled },
+                            onTitleChanged = { title ->
+                                if (tabIdxSnapshot < tabs.size) {
+                                    tabs[tabIdxSnapshot].title = title.ifBlank { "Tab ${tabIdxSnapshot + 1}" }
+                                    renderTabsStrip()
+                                }
+                            },
+                            onUrlFinished = { finishedUrl ->
+                                if (tabIdxSnapshot < tabs.size) {
+                                    tabs[tabIdxSnapshot].lastUrl = finishedUrl
+                                    addBrowserHistory(context, tabs[tabIdxSnapshot].title, finishedUrl)
+                                }
+                                if (tabIdxSnapshot == activeTabIdx) refreshMenuItems()
+                            },
+                            onProgressChanged = { pct ->
+                                if (tabIdxSnapshot == activeTabIdx) updateLoadingProgress(pct)
+                            }
+                        )
+                        reqWv.visibility = View.VISIBLE
+                        activeTab.webView = reqWv
+                        webHost.addView(
+                            reqWv,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                    allowProgressBar = false
+                    progressBar.visibility = View.GONE
+                    val loadedUrl = reqWv.url?.takeIf { it.isNotBlank() && it != "about:blank" }
+                    if (loadedUrl == null) {
+                        reqWv.loadUrl(if (isProxyModeEnabled) wrapUrlWithWebProxy(normalized) else normalized)
+                    }
+                    val shownUrl = loadedUrl ?: normalized
+                    activeTab.lastUrl = shownUrl
+                    etUrl.setText(shownUrl)
+                    renderTabsStrip()
+                    refreshMenuItems()
+                } else if (activeTab != null && retainedWebViews.contains(activeTab.webView) && isMetaNav) {
+                    // Swap out cached Browser/GoogleAI WebView safely without overwriting it with Meta AI
+                    val oldWv = activeTab.webView
+                    runCatching { (oldWv.parent as? ViewGroup)?.removeView(oldWv) }
+                    val tabIdxSnapshot = activeTabIdx
+                    val metaWv = createBrowserWebView(
+                        context = context,
+                        managedWindow = managed,
+                        etUrl = etUrl,
+                        desktopMode = isDesktopMode,
+                        isMetaAiMode = true,
+                        isAdBlockEnabled = { isAdBlockEnabled },
+                        onTitleChanged = { title ->
+                            if (tabIdxSnapshot < tabs.size) {
+                                tabs[tabIdxSnapshot].title = title.ifBlank { "Meta AI" }
+                                renderTabsStrip()
+                            }
+                        },
+                        onUrlFinished = { finishedUrl ->
+                            if (tabIdxSnapshot < tabs.size) {
+                                tabs[tabIdxSnapshot].lastUrl = finishedUrl
+                                addBrowserHistory(context, tabs[tabIdxSnapshot].title, finishedUrl)
+                            }
+                            if (tabIdxSnapshot == activeTabIdx) refreshMenuItems()
+                        },
+                        onProgressChanged = { pct ->
+                            if (tabIdxSnapshot == activeTabIdx) updateLoadingProgress(pct)
+                        }
+                    )
+                    configureMetaAiWebViewSettings(metaWv)
+                    metaWv.visibility = View.VISIBLE
+                    activeTab.webView = metaWv
+                    activeTab.title = "Meta AI"
+                    webHost.addView(
+                        metaWv,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    loadUrlInActiveTab(normalized, showProgress = true)
+                    renderTabsStrip()
+                } else {
+                    loadUrlInActiveTab(normalized, showProgress = !navReq.skipInitialReload)
+                }
             }
 
             container.addView(urlBar)
@@ -1748,11 +1995,16 @@ object FloatingMiniApps {
                 pendingBrowserUploadImageBase64 = null
                 pendingBrowserUploadPromptText = null
                 tabs.forEach { tab ->
-                    runCatching {
-                        tab.webView.stopLoading()
-                        tab.webView.destroy()
+                    if (retainedWebViews.contains(tab.webView)) {
+                        runCatching { (tab.webView.parent as? ViewGroup)?.removeView(tab.webView) }
+                    } else {
+                        runCatching {
+                            tab.webView.stopLoading()
+                            tab.webView.destroy()
+                        }
                     }
                 }
+                retainedWebViews.clear()
                 tabs.clear()
             }
             container to cleanup
@@ -1760,10 +2012,16 @@ object FloatingMiniApps {
 
         if (alreadyOpen && navigateIfOpen && managedWin != null) {
             browserNavigators[managedWin.rootView]?.invoke(
-                normalizeBrowserInput(initialUrl),
-                preloadImageUri,
-                preloadImageBase64,
-                preloadPromptText
+                BrowserNavigationRequest(
+                    url = normalizeBrowserInput(initialUrl),
+                    imageUri = preloadImageUri,
+                    imageBase64 = preloadImageBase64,
+                    promptText = preloadPromptText,
+                    prewarmedWebView = prewarmedWebView,
+                    retainCachedWebView = retainCachedWebView,
+                    skipInitialReload = skipInitialReload,
+                    configureForMetaAi = configureForMetaAi
+                )
             )
         }
         return managedWin
@@ -2393,7 +2651,7 @@ object FloatingMiniApps {
         managedWindow: FloatingWindowManager.ManagedWindow? = null,
         etUrl: EditText,
         desktopMode: Boolean = false,
-        cacheElseNetwork: Boolean = false,
+        isMetaAiMode: Boolean = false,
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
         onUrlFinished: (String) -> Unit = {},
@@ -2405,7 +2663,7 @@ object FloatingMiniApps {
             managedWindow = managedWindow,
             etUrl = etUrl,
             desktopMode = desktopMode,
-            cacheElseNetwork = cacheElseNetwork,
+            isMetaAiMode = isMetaAiMode,
             isAdBlockEnabled = isAdBlockEnabled,
             onTitleChanged = onTitleChanged,
             onUrlFinished = onUrlFinished,
@@ -2420,17 +2678,17 @@ object FloatingMiniApps {
         managedWindow: FloatingWindowManager.ManagedWindow? = null,
         etUrl: EditText,
         desktopMode: Boolean = false,
-        cacheElseNetwork: Boolean = false,
+        isMetaAiMode: Boolean = false,
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
         onUrlFinished: (String) -> Unit = {},
         onProgressChanged: (Int) -> Unit = {}
     ): WebView {
         return webView.apply {
-            configureWebViewCommon(context, this, desktopMode = desktopMode)
-            if (cacheElseNetwork) {
-                settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
-                settings.domStorageEnabled = true
+            if (isMetaAiMode && !desktopMode) {
+                configureMetaAiWebViewSettings(this)
+            } else {
+                configureWebViewCommon(context, this, desktopMode = desktopMode)
             }
             addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
             webViewClient = object : WebViewClient() {
@@ -2439,6 +2697,19 @@ object FloatingMiniApps {
                     request: WebResourceRequest?
                 ): Boolean {
                     val reqUrl = request?.url?.toString().orEmpty()
+                    if (reqUrl.isEmpty() ||
+                        reqUrl.startsWith("http://", ignoreCase = true) ||
+                        reqUrl.startsWith("https://", ignoreCase = true) ||
+                        reqUrl.startsWith("about:", ignoreCase = true)
+                    ) {
+                        return false
+                    }
+                    return true
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    val reqUrl = url.orEmpty()
                     if (reqUrl.isEmpty() ||
                         reqUrl.startsWith("http://", ignoreCase = true) ||
                         reqUrl.startsWith("https://", ignoreCase = true) ||

@@ -15,7 +15,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -85,10 +84,6 @@ class FloatingWindowManager(
         var onBackPressed: (() -> Boolean)? = null,
         internal var menuHeaderContainer: LinearLayout? = null,
         internal var menuBackdrop: View? = null,
-        internal var keyboardLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null,
-        internal var preKeyboardY: Int? = null,
-        internal var preKeyboardHeight: Int? = null,
-        internal var lastAppliedKeyboardHeight: Int = 0,
         internal var titleAccessoryContainer: LinearLayout? = null,
         internal var lastAppliedX: Int = layoutParams.x,
         internal var lastAppliedY: Int = layoutParams.y,
@@ -596,29 +591,6 @@ class FloatingWindowManager(
         )
         managedRef = managed
 
-        var lastObservedKbHeight = -1
-        val kbListener = ViewTreeObserver.OnGlobalLayoutListener {
-            val metrics = context.resources.displayMetrics
-            val scrH = metrics.heightPixels.coerceAtLeast(1)
-            val imeInsetsBottom = ViewCompat.getRootWindowInsets(root)
-                ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-            val visibleFrame = Rect()
-            root.getWindowVisibleDisplayFrame(visibleFrame)
-            val frameKbHeight = if (visibleFrame.bottom > 0 && visibleFrame.bottom < scrH && (scrH - visibleFrame.bottom) > scrH * 0.15f) {
-                scrH - visibleFrame.bottom
-            } else {
-                0
-            }
-            val kbHeight = maxOf(imeInsetsBottom, frameKbHeight)
-            val normalizedKb = if (kbHeight > 50) kbHeight else 0
-            if (abs(normalizedKb - lastObservedKbHeight) > 50 || (normalizedKb == 0 && lastObservedKbHeight > 0)) {
-                lastObservedKbHeight = normalizedKb
-                handleKeyboardHeightChanged(managed, normalizedKb, scrH)
-            }
-        }
-        managed.keyboardLayoutListener = kbListener
-        root.viewTreeObserver.addOnGlobalLayoutListener(kbListener)
-
         menuBackdrop.setOnClickListener { managed.closeMenu() }
         outsideMenuDismissHandler = { ev ->
             if (menuDrawer.visibility == View.VISIBLE) {
@@ -743,8 +715,8 @@ class FloatingWindowManager(
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        startW = lp.width
-                        startH = lp.height
+                        startW = if (lp.width > 0) lp.width else managed.rootView.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
+                        startH = if (lp.height > 0) lp.height else managed.rootView.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
                         downRawX = event.rawX
                         downRawY = event.rawY
                         managed.isMaximized = false
@@ -776,10 +748,6 @@ class FloatingWindowManager(
             managed
         } catch (e: Exception) {
             Log.e(TAG, "Failed adding floating mini-app window $windowId", e)
-            managed.keyboardLayoutListener?.let { listener ->
-                runCatching { root.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
-            }
-            managed.keyboardLayoutListener = null
             runCatching { cleanup?.invoke() }
             null
         }
@@ -859,103 +827,21 @@ class FloatingWindowManager(
         return Rect(left, top, right, bottom)
     }
 
-    fun handleKeyboardHeightChanged(
-        managed: ManagedWindow,
-        keyboardHeightPx: Int,
-        screenHeightPx: Int = context.resources.displayMetrics.heightPixels.coerceAtLeast(1)
-    ) {
-        if (managed.isMinimized) return
-        val lp = managed.layoutParams
-        val insets = getSystemBarInsets(managed.rootView)
-        if (managed.isMaximized) {
-            val normalizedKb = if (keyboardHeightPx > 50) keyboardHeightPx else 0
-            val kbDelta = abs(normalizedKb - managed.lastAppliedKeyboardHeight)
-            if (kbDelta <= 50 && !(normalizedKb == 0 && managed.lastAppliedKeyboardHeight > 0)) {
-                return
-            }
-            managed.lastAppliedKeyboardHeight = normalizedKb
-            val statusBarH = insets.top
-            val targetH = if (normalizedKb > 0) {
-                val kbMargin = (16 * density).toInt()
-                (screenHeightPx - statusBarH - normalizedKb - kbMargin).coerceAtLeast((200 * density).toInt())
-            } else {
-                val navBarH = insets.bottom
-                val marginH = (8 * density).toInt()
-                (screenHeightPx - statusBarH - navBarH - marginH).coerceAtLeast((320 * density).toInt())
-            }
-            // In maximized mode, NEVER shift lp.y; adjust lp.height once per keyboard state change
-            if (abs(lp.height - targetH) > 4) {
-                lp.height = targetH
-                updateWindowLayoutIfChanged(managed, minDeltaPx = 4)
-            }
-            return
-        }
-
-        if (keyboardHeightPx > 0) {
-            if (managed.preKeyboardY == null) {
-                managed.preKeyboardY = lp.y
-            }
-            if (managed.preKeyboardHeight == null) {
-                managed.preKeyboardHeight = lp.height
-            }
-            managed.lastAppliedKeyboardHeight = keyboardHeightPx
-            val topSnapY = insets.top + (8 * density).toInt()
-            val minAllowedH = (200 * density).toInt()
-            val bottomLimit = (screenHeightPx - keyboardHeightPx - (8 * density).toInt())
-                .coerceAtLeast(topSnapY + minAllowedH)
-            val savedH = managed.preKeyboardHeight ?: lp.height
-            val clampedH = if (topSnapY + savedH > bottomLimit) {
-                (bottomLimit - topSnapY).coerceAtLeast(minAllowedH)
-            } else {
-                savedH
-            }
-            if (abs(lp.y - topSnapY) > 4 || abs(lp.height - clampedH) > 4) {
-                lp.y = topSnapY
-                lp.height = clampedH
-                updateWindowLayoutIfChanged(managed, minDeltaPx = 4)
-            }
-        } else {
-            val restoreY = managed.preKeyboardY
-            val restoreH = managed.preKeyboardHeight
-            managed.lastAppliedKeyboardHeight = 0
-            if (restoreY != null || restoreH != null) {
-                managed.preKeyboardY = null
-                managed.preKeyboardHeight = null
-                var changed = false
-                if (restoreY != null && abs(lp.y - restoreY) > 4) {
-                    lp.y = restoreY
-                    changed = true
-                }
-                if (restoreH != null && abs(lp.height - restoreH) > 4) {
-                    lp.height = restoreH
-                    changed = true
-                }
-                if (changed) {
-                    updateWindowLayoutIfChanged(managed, minDeltaPx = 4)
-                }
-            }
-        }
-    }
-
     fun toggleMaximize(managed: ManagedWindow) {
         val metrics = context.resources.displayMetrics
         val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
-        managed.preKeyboardY = null
-        managed.preKeyboardHeight = null
-        managed.lastAppliedKeyboardHeight = 0
         if (!managed.isMaximized) {
             managed.savedBounds.x = lp.x
             managed.savedBounds.y = lp.y
             managed.savedBounds.width = lp.width
             managed.savedBounds.height = lp.height
-            val marginH = (8 * density).toInt()
             val statusBarH = insets.top
             val navBarH = insets.bottom
-            lp.x = insets.left + marginH
+            lp.x = 0
             lp.y = statusBarH
-            lp.width = (metrics.widthPixels - insets.left - insets.right - marginH * 2).coerceAtLeast(240)
-            lp.height = (metrics.heightPixels - statusBarH - navBarH - marginH).coerceAtLeast(320)
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT
+            lp.height = (metrics.heightPixels - statusBarH - navBarH).coerceAtLeast(320)
             managed.isMaximized = true
         } else {
             lp.x = managed.savedBounds.x
@@ -971,16 +857,13 @@ class FloatingWindowManager(
         val metrics = context.resources.displayMetrics
         val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
-        managed.preKeyboardY = null
-        managed.preKeyboardHeight = null
-        managed.lastAppliedKeyboardHeight = 0
-        val marginBottom = (8 * density).toInt()
-        val scrW = (metrics.widthPixels - insets.left - insets.right).coerceAtLeast(240)
-        val scrH = (metrics.heightPixels - insets.top - insets.bottom - marginBottom).coerceAtLeast(320)
+        val statusBarH = insets.top
+        val navBarH = insets.bottom
+        val scrH = (metrics.heightPixels - statusBarH - navBarH).coerceAtLeast(320)
         val alreadyFull = managed.isMaximized &&
-            lp.x == insets.left &&
-            lp.y == insets.top &&
-            lp.width >= scrW &&
+            lp.x == 0 &&
+            lp.y == statusBarH &&
+            lp.width == WindowManager.LayoutParams.MATCH_PARENT &&
             lp.height >= scrH
         if (!alreadyFull) {
             if (!managed.isMaximized) {
@@ -989,9 +872,9 @@ class FloatingWindowManager(
                 managed.savedBounds.width = lp.width
                 managed.savedBounds.height = lp.height
             }
-            lp.x = insets.left
-            lp.y = insets.top
-            lp.width = scrW
+            lp.x = 0
+            lp.y = statusBarH
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT
             lp.height = scrH
             managed.isMaximized = true
         } else {
@@ -1164,10 +1047,6 @@ class FloatingWindowManager(
 
     fun closeWindow(windowId: String) {
         val managed = activeWindows.remove(windowId) ?: return
-        managed.keyboardLayoutListener?.let { listener ->
-            runCatching { managed.rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
-        }
-        managed.keyboardLayoutListener = null
         managed.bubbleView?.let { bubble ->
             runCatching { windowManager.removeView(bubble) }
         }

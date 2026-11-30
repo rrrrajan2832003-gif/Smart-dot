@@ -45,6 +45,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -153,6 +158,10 @@ class FloatingService : Service() {
     private var floatingWindowManager: FloatingWindowManager? = null
     private var proToolsOverlayManager: ProToolsOverlayManager? = null
     private var isShieldHidden = false
+
+    // Pre-warmed cached WebViews for instant zero-loading open of Floating Browser & Google AI Mode
+    private var cachedBrowserWebView: WebView? = null
+    private var cachedGoogleAiWebView: WebView? = null
 
     // Accelerometer Triple-Shake-to-Torch detector (zero vibration, lock/unlock-suppressed)
     private var sensorManager: SensorManager? = null
@@ -275,7 +284,7 @@ class FloatingService : Service() {
         FloatingGalleryMusicHelper.preloadAllMediaAsync(this, serviceScope)
         runCatching { ScreenOcrHelper.prewarm(this) }
         Handler(Looper.getMainLooper()).post {
-            FloatingMiniApps.prewarmMetaAiWebView(this@FloatingService)
+            prewarmFloatingWebViews()
         }
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = { isPlaying, trackTitle, windowOpen ->
             Handler(Looper.getMainLooper()).post {
@@ -1596,6 +1605,140 @@ class FloatingService : Service() {
         }
     }
 
+    private fun prewarmFloatingWebViews() {
+        runCatching { getOrCreateCachedBrowserWebView() }
+        runCatching { getOrCreateCachedGoogleAiWebView() }
+        runCatching { FloatingMiniApps.prewarmMetaAiWebView(this@FloatingService) }
+    }
+
+    private fun createPrewarmedWebView(initialUrl: String): WebView {
+        return WebView(this).apply {
+            FloatingMiniApps.configureWebViewCommon(this@FloatingService, this, desktopMode = false)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    return !(reqUrl.isEmpty() ||
+                        reqUrl.startsWith("http://", ignoreCase = true) ||
+                        reqUrl.startsWith("https://", ignoreCase = true) ||
+                        reqUrl.startsWith("about:", ignoreCase = true))
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    val reqUrl = url.orEmpty()
+                    return !(reqUrl.isEmpty() ||
+                        reqUrl.startsWith("http://", ignoreCase = true) ||
+                        reqUrl.startsWith("https://", ignoreCase = true) ||
+                        reqUrl.startsWith("about:", ignoreCase = true))
+                }
+            }
+            loadUrl(initialUrl)
+        }
+    }
+
+    private fun getOrCreateCachedBrowserWebView(): WebView {
+        return cachedBrowserWebView ?: createPrewarmedWebView("https://www.google.com").also {
+            cachedBrowserWebView = it
+        }
+    }
+
+    private fun getOrCreateCachedGoogleAiWebView(): WebView {
+        return cachedGoogleAiWebView ?: createPrewarmedWebView("https://www.google.com/search?udm=50").also {
+            cachedGoogleAiWebView = it
+        }
+    }
+
+    private fun configureMetaAiWebView(webView: WebView) {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            userAgentString = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
+            mediaPlaybackRequiresUserGesture = false
+            loadsImagesAutomatically = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        runCatching {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(webView, true)
+            cookieManager.flush()
+        }
+        val existingClient = webView.webViewClient
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val reqUrl = request?.url?.toString().orEmpty()
+                if (reqUrl.isEmpty() ||
+                    reqUrl.startsWith("http://", ignoreCase = true) ||
+                    reqUrl.startsWith("https://", ignoreCase = true) ||
+                    reqUrl.startsWith("about:", ignoreCase = true)
+                ) {
+                    return false
+                }
+                return true
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                val reqUrl = url.orEmpty()
+                if (reqUrl.isEmpty() ||
+                    reqUrl.startsWith("http://", ignoreCase = true) ||
+                    reqUrl.startsWith("https://", ignoreCase = true) ||
+                    reqUrl.startsWith("about:", ignoreCase = true)
+                ) {
+                    return false
+                }
+                return true
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                existingClient?.onPageStarted(view, url, favicon) ?: super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                existingClient?.onPageFinished(view, url) ?: super.onPageFinished(view, url)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                url: String?
+            ): android.webkit.WebResourceResponse? {
+                @Suppress("DEPRECATION")
+                return existingClient?.shouldInterceptRequest(view, url)
+                    ?: super.shouldInterceptRequest(view, url)
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): android.webkit.WebResourceResponse? {
+                return existingClient?.shouldInterceptRequest(view, request)
+                    ?: super.shouldInterceptRequest(view, request)
+            }
+        }
+    }
+
+    private fun findFirstWebViewInHierarchy(view: View): WebView? {
+        if (view is WebView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findFirstWebViewInHierarchy(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun getOrCreateProToolsManager(): ProToolsOverlayManager {
         if (!::windowManager.isInitialized) {
             windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -1961,7 +2104,16 @@ class FloatingService : Service() {
                 "none" -> return
                 "floating_browser" -> {
                     activePopupWindow?.dismiss()
-                    FloatingMiniApps.openFloatingBrowser(this, getOrCreateFloatingWindowManager(), getConfiguredAccentColor())
+                    val cachedWv = getOrCreateCachedBrowserWebView()
+                    FloatingMiniApps.openFloatingBrowser(
+                        context = this,
+                        manager = getOrCreateFloatingWindowManager(),
+                        accentColor = getConfiguredAccentColor(),
+                        initialUrl = "https://www.google.com",
+                        prewarmedWebView = cachedWv,
+                        retainCachedWebView = true,
+                        skipInitialReload = true
+                    )
                 }
                 "floating_youtube" -> {
                     activePopupWindow?.dismiss()
@@ -2017,12 +2169,16 @@ class FloatingService : Service() {
                 }
                 "google_ai_mode" -> {
                     activePopupWindow?.dismiss()
+                    val cachedWv = getOrCreateCachedGoogleAiWebView()
                     FloatingMiniApps.openFloatingBrowser(
                         context = this,
                         manager = getOrCreateFloatingWindowManager(),
                         accentColor = getConfiguredAccentColor(),
                         initialUrl = "https://www.google.com/search?udm=50",
-                        navigateIfOpen = true
+                        navigateIfOpen = true,
+                        prewarmedWebView = cachedWv,
+                        retainCachedWebView = true,
+                        skipInitialReload = true
                     )
                 }
                 "chatgpt" -> {
@@ -2046,13 +2202,19 @@ class FloatingService : Service() {
                 }
                 "floating_meta_ai" -> {
                     activePopupWindow?.dismiss()
-                    FloatingMiniApps.openFloatingBrowser(
+                    val metaWin = FloatingMiniApps.openFloatingBrowser(
                         context = this,
                         manager = getOrCreateFloatingWindowManager(),
                         accentColor = getConfiguredAccentColor(),
                         initialUrl = "https://www.meta.ai",
-                        navigateIfOpen = true
+                        navigateIfOpen = true,
+                        configureForMetaAi = true
                     )
+                    metaWin?.contentHost?.let { host ->
+                        findFirstWebViewInHierarchy(host)?.let { wv ->
+                            configureMetaAiWebView(wv)
+                        }
+                    }
                 }
                 "google_lens" -> triggerGoogleLensOneTap()
                 "accessibility_settings" -> {
@@ -4537,6 +4699,22 @@ class FloatingService : Service() {
         screenRecorderManager = null
         floatingWindowManager?.closeAllWindows()
         floatingWindowManager = null
+        cachedBrowserWebView?.let { wv ->
+            runCatching {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.destroy()
+            }
+        }
+        cachedBrowserWebView = null
+        cachedGoogleAiWebView?.let { wv ->
+            runCatching {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.destroy()
+            }
+        }
+        cachedGoogleAiWebView = null
         proToolsOverlayManager?.releaseAll()
         proToolsOverlayManager = null
 

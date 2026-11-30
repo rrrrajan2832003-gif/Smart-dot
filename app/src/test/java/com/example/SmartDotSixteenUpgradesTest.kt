@@ -408,9 +408,10 @@ class SmartDotSixteenUpgradesTest {
 
             fwm.toggleMaximize(win)
             assertTrue(win.isMaximized)
+            assertEquals(WindowManager.LayoutParams.MATCH_PARENT, win.layoutParams.width)
             assertTrue(
                 "Maximized bottom (${win.layoutParams.y + win.layoutParams.height}) must clear nav bar (${insets.bottom})",
-                win.layoutParams.y + win.layoutParams.height <= metrics.heightPixels - insets.bottom - marginPx + 1
+                win.layoutParams.y + win.layoutParams.height <= metrics.heightPixels - insets.bottom + 1
             )
 
             fwm.toggleMaximize(win)
@@ -418,9 +419,10 @@ class SmartDotSixteenUpgradesTest {
 
             fwm.toggleFullscreen(win)
             assertTrue(win.isMaximized)
+            assertEquals(WindowManager.LayoutParams.MATCH_PARENT, win.layoutParams.width)
             assertTrue(
                 "Fullscreen bottom (${win.layoutParams.y + win.layoutParams.height}) must clear nav bar (${insets.bottom})",
-                win.layoutParams.y + win.layoutParams.height <= metrics.heightPixels - insets.bottom - marginPx + 1
+                win.layoutParams.y + win.layoutParams.height <= metrics.heightPixels - insets.bottom + 1
             )
         } finally {
             fwm.closeAllWindows()

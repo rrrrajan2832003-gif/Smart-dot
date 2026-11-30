@@ -314,20 +314,14 @@ class SmartDotNewUpgradesTest {
             fwm.closeWindow("floating_notes")
             assertFalse("Closing window must remove floating window", fwm.hasWindow("floating_notes"))
 
-            // Reopen and verify keyboard auto-lift & restore
+            // Reopen and verify SOFT_INPUT_ADJUST_RESIZE + focus flags (no manual keyboard resize jitter)
             val win3 = FloatingMiniApps.openFloatingNotes(appContext, fwm, CoroutineScope(SupervisorJob() + Dispatchers.Main), Color.CYAN)!!
-            win3.layoutParams.height = 500
-            win3.layoutParams.y = 600
-            fwm.handleKeyboardHeightChanged(win3, keyboardHeightPx = 450, screenHeightPx = 1200)
-            assertTrue("Floating window must move up above keyboard", win3.layoutParams.y < 600)
-            assertTrue(
-                "Floating window bottom must remain above keyboard",
-                win3.layoutParams.y + win3.layoutParams.height <= 1200 - 450
+            assertEquals(
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                win3.layoutParams.softInputMode
             )
-
-            // Keyboard dismissed -> restores Y back to 600
-            fwm.handleKeyboardHeightChanged(win3, keyboardHeightPx = 0, screenHeightPx = 1200)
-            assertEquals(600, win3.layoutParams.y)
+            assertTrue((win3.layoutParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) != 0)
+            assertEquals(0, win3.layoutParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         } finally {
             fwm.closeAllWindows()
         }

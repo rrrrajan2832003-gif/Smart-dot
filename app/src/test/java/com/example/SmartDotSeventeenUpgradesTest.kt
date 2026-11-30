@@ -162,18 +162,11 @@ class SmartDotSeventeenUpgradesTest {
             fwm.ensureInputFocusFlags(win)
             assertEquals("Redundant ensureInputFocusFlags must not call updateViewLayout", 0, updateCount)
 
-            // Same keyboard height twice must update only once
-            fwm.handleKeyboardHeightChanged(win, 320, 2400)
-            val afterFirstKb = updateCount
-            assertTrue("Initial keyboard height change should update layout", afterFirstKb <= 1)
-            fwm.handleKeyboardHeightChanged(win, 320, 2400)
-            assertEquals("Repeated identical keyboard height must not jitter WindowManager", afterFirstKb, updateCount)
-
-            // Restoring keyboard height 0 twice must restore only once
-            fwm.handleKeyboardHeightChanged(win, 0, 2400)
-            val afterRestore = updateCount
-            fwm.handleKeyboardHeightChanged(win, 0, 2400)
-            assertEquals("Repeated zero keyboard height must not trigger updateViewLayout", afterRestore, updateCount)
+            // Maximizing uses MATCH_PARENT width and SOFT_INPUT_ADJUST_RESIZE with a single updateViewLayout
+            assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE, win.layoutParams.softInputMode)
+            fwm.toggleMaximize(win)
+            assertEquals(WindowManager.LayoutParams.MATCH_PARENT, win.layoutParams.width)
+            assertEquals("Maximize must trigger exactly one updateViewLayout", 1, updateCount)
         } finally {
             fwm.closeAllWindows()
         }
@@ -306,8 +299,9 @@ class SmartDotSeventeenUpgradesTest {
             assertFalse(FloatingMiniApps.isMetaAiPrewarmed())
             val browserWeb = findFirstWebView(browserWin.contentHost)
             assertNotNull(browserWeb)
-            assertEquals(WebSettings.LOAD_CACHE_ELSE_NETWORK, browserWeb!!.settings.cacheMode)
+            assertEquals(WebSettings.LOAD_DEFAULT, browserWeb!!.settings.cacheMode)
             assertTrue(browserWeb.settings.domStorageEnabled)
+            assertTrue(browserWeb.settings.userAgentString.contains("SM-S918B"))
 
             val waWin = FloatingMiniApps.openFloatingSocialApp(appContext, fwm, Color.GREEN, "whatsapp")!!
             val waWeb = waWin.contentHost.findViewWithTag<WebView>("fw_social_webview_whatsapp")

@@ -117,28 +117,16 @@ class SmartDotEighteenUpgradesTest {
             root.dispatchTouchEvent(MotionEvent.obtain(10L, 30L, MotionEvent.ACTION_UP, edgeX, edgeY + 65f, 0))
             assertTrue("65px bottom swipe down must maximize window", win.isMaximized)
 
-            // In maximized mode, keyboard opening MUST NOT shift lp.y, must shrink height once, and ignore <=50px jitter
-            val maxYBeforeKb = win.layoutParams.y
-            val maxHBeforeKb = win.layoutParams.height
-            updateCount = 0
-            fwm.handleKeyboardHeightChanged(win, 700, 2400)
-            assertEquals("Maximized window lp.y must NEVER shift when keyboard opens", maxYBeforeKb, win.layoutParams.y)
-            assertTrue("Maximized window lp.height must shrink for keyboard", win.layoutParams.height < maxHBeforeKb)
-            assertEquals("Single updateViewLayout for maximized keyboard open", 1, updateCount)
-
-            // Small jitter (<= 50px) must trigger ZERO updateViewLayout calls
-            fwm.handleKeyboardHeightChanged(win, 735, 2400)
-            assertEquals("Keyboard jitter <=50px must not re-layout", 1, updateCount)
-
-            // Keyboard close restores exact maximized height with single update
-            fwm.handleKeyboardHeightChanged(win, 0, 2400)
-            assertEquals(maxHBeforeKb, win.layoutParams.height)
-            assertEquals(maxYBeforeKb, win.layoutParams.y)
-            assertEquals(2, updateCount)
+            // In maximized mode, width is MATCH_PARENT, softInputMode is SOFT_INPUT_ADJUST_RESIZE, and no keyboard listener triggers updateViewLayout
+            assertEquals(WindowManager.LayoutParams.MATCH_PARENT, win.layoutParams.width)
+            assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE, win.layoutParams.softInputMode)
+            assertEquals(1, updateCount)
+            root.requestLayout()
+            assertEquals("Layout pass must not trigger extra updateViewLayout calls", 1, updateCount)
 
             // Swipe UP (>= 60px) closes maximized window
-            val maxW = win.layoutParams.width
-            val maxH = win.layoutParams.height
+            val maxW = if (win.layoutParams.width > 0) win.layoutParams.width else 1080
+            val maxH = if (win.layoutParams.height > 0) win.layoutParams.height else 2400
             root.measure(
                 View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.EXACTLY)
@@ -258,7 +246,8 @@ class SmartDotEighteenUpgradesTest {
             assertNotNull("Browser must include top loading ProgressBar", progressBar)
 
             val webView = findFirstWebView(browserWin.contentHost)!!
-            assertTrue(webView.settings.userAgentString.contains("Chrome/125.0.0.0 Mobile"))
+            assertTrue(webView.settings.userAgentString.contains("SM-S918B"))
+            assertTrue(webView.settings.userAgentString.contains("Chrome/126.0.6478.122 Mobile"))
             assertTrue(webView.settings.javaScriptEnabled)
             assertTrue(webView.settings.domStorageEnabled)
             assertTrue(webView.settings.databaseEnabled)
@@ -357,5 +346,72 @@ class SmartDotEighteenUpgradesTest {
             }
         }
         return null
+    }
+
+    @Test
+    fun `Urgent Fix 2 & 3 - Cached Browser and Google AI WebViews open with zero progress bar and Meta AI allows auth redirects`() {
+        val controller = Robolectric.buildService(FloatingService::class.java).create()
+        val service = controller.get()
+        try {
+            ShadowLooper.idleMainLooper()
+            val execMethod = FloatingService::class.java.getDeclaredMethod("executeAction", String::class.java)
+                .apply { isAccessible = true }
+            val fwmField = FloatingService::class.java.getDeclaredField("floatingWindowManager")
+                .apply { isAccessible = true }
+            val cachedBrowserField = FloatingService::class.java.getDeclaredField("cachedBrowserWebView")
+                .apply { isAccessible = true }
+            val cachedGoogleAiField = FloatingService::class.java.getDeclaredField("cachedGoogleAiWebView")
+                .apply { isAccessible = true }
+
+            val preBrowser = cachedBrowserField.get(service) as? WebView
+            val preGoogleAi = cachedGoogleAiField.get(service) as? WebView
+            assertNotNull("cachedBrowserWebView must be pre-warmed in FloatingService", preBrowser)
+            assertNotNull("cachedGoogleAiWebView must be pre-warmed in FloatingService", preGoogleAi)
+
+            // 1) Open Floating Browser -> attaches cachedBrowserWebView, VISIBLE, no progress bar
+            execMethod.invoke(service, "floating_browser")
+            val fwm = fwmField.get(service) as FloatingWindowManager
+            val browserWin = fwm.getWindow("floating_browser")!!
+            val pb = browserWin.contentHost.findViewWithTag<ProgressBar>("fw_browser_progress")
+            assertEquals(View.GONE, pb.visibility)
+            val attachedBrowserWv = findFirstWebView(browserWin.contentHost)
+            assertTrue("Must attach cachedBrowserWebView directly", attachedBrowserWv === preBrowser)
+            assertEquals(View.VISIBLE, attachedBrowserWv!!.visibility)
+
+            // Submitting a new search query enables progress bar
+            val etUrl = browserWin.contentHost.findViewWithTag<EditText>("fw_browser_url_input")
+            etUrl.setText("kotlin android")
+            browserWin.contentHost.findViewWithTag<View>("fw_browser_go").performClick()
+            assertEquals(View.VISIBLE, pb.visibility)
+
+            // Close and reopen Floating Browser -> cachedBrowserWebView is retained & re-attached with GONE progress bar
+            fwm.closeWindow("floating_browser")
+            execMethod.invoke(service, "floating_browser")
+            val reopenedWin = fwm.getWindow("floating_browser")!!
+            assertEquals(View.GONE, reopenedWin.contentHost.findViewWithTag<ProgressBar>("fw_browser_progress").visibility)
+            assertTrue(findFirstWebView(reopenedWin.contentHost) === preBrowser)
+
+            // 2) Switch to Google AI Mode -> swaps in cachedGoogleAiWebView with GONE progress bar
+            execMethod.invoke(service, "google_ai_mode")
+            val attachedAiWv = findFirstWebView(reopenedWin.contentHost)
+            assertTrue("Must attach cachedGoogleAiWebView directly", attachedAiWv === preGoogleAi)
+            assertEquals(View.GONE, reopenedWin.contentHost.findViewWithTag<ProgressBar>("fw_browser_progress").visibility)
+
+            // 3) Open Floating Meta AI -> SM-S918B Chrome/126 UA, cookies enabled, http/https redirects stay inside WebView
+            execMethod.invoke(service, "floating_meta_ai")
+            val metaWv = findFirstWebView(reopenedWin.contentHost)!!
+            assertTrue(metaWv.settings.javaScriptEnabled)
+            assertTrue(metaWv.settings.domStorageEnabled)
+            assertTrue(metaWv.settings.databaseEnabled)
+            assertTrue(metaWv.settings.userAgentString.contains("SM-S918B"))
+            assertTrue(metaWv.settings.userAgentString.contains("Chrome/126.0.6478.122"))
+            assertTrue(CookieManager.getInstance().acceptCookie())
+            @Suppress("DEPRECATION")
+            assertFalse(metaWv.webViewClient.shouldOverrideUrlLoading(metaWv, "https://auth.meta.com/login"))
+            @Suppress("DEPRECATION")
+            assertFalse(metaWv.webViewClient.shouldOverrideUrlLoading(metaWv, "https://www.meta.ai/"))
+        } finally {
+            controller.destroy()
+        }
     }
 }
