@@ -124,7 +124,12 @@ object CircleCutoutAndMediaHelper {
         val cropH = (bottom - top).coerceAtLeast(1)
 
         return runCatching {
-            Bitmap.createBitmap(bitmap, left, top, cropW, cropH)
+            if (left == 0 && top == 0 && cropW == bitmap.width && cropH == bitmap.height) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                val result = Bitmap.createBitmap(bitmap, left, top, cropW, cropH)
+                if (result === bitmap) bitmap.copy(Bitmap.Config.ARGB_8888, false) else result
+            }
         }.onFailure { e ->
             Log.e(TAG, "Failed cropping bitmap region", e)
         }.getOrNull()

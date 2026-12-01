@@ -68,7 +68,7 @@ object SelectionToolbarHelper {
         isShowQuestionBox1Enabled(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
     fun isShowQuestionBox1Enabled(prefs: SharedPreferences): Boolean {
-        val legacyDefault = prefs.getBoolean(PREF_SHOW_QUESTION_BOXES, true)
+        val legacyDefault = prefs.getBoolean(PREF_SHOW_QUESTION_BOXES, false)
         return prefs.getBoolean(PREF_SHOW_QUESTION_BOX_1, legacyDefault)
     }
 
@@ -345,7 +345,20 @@ object SelectionToolbarHelper {
         }
     }
 
-    val DEFAULT_ORDER: List<ToolbarAction> = ToolbarAction.entries.toList()
+    val DEFAULT_ORDER: List<ToolbarAction> = listOf(
+        ToolbarAction.SHARE,
+        ToolbarAction.GOOGLE_LENS,
+        ToolbarAction.GEMINI,
+        ToolbarAction.CHATGPT,
+        ToolbarAction.SEARCH,
+        ToolbarAction.SAVE_IMAGE,
+        ToolbarAction.COPY_IMAGE,
+        ToolbarAction.FULL_SCREEN_TRANSLATE,
+        ToolbarAction.SPEAK,
+        ToolbarAction.GOOGLE_AI_MODE,
+        ToolbarAction.TRANSLATE,
+        ToolbarAction.COPY
+    )
 
     fun getToolbarOrder(context: Context): List<ToolbarAction> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1027,14 +1040,16 @@ object SelectionToolbarHelper {
     fun writeCutoutToCacheUri(
         context: Context,
         bitmap: Bitmap,
-        fileName: String = "cutout_${System.currentTimeMillis()}.png"
+        fileName: String = "cutout_${System.currentTimeMillis()}.png",
+        subDir: String = "cutouts",
+        quality: Int = 95
     ): Uri? {
         if (bitmap.isRecycled) return null
         return try {
-            val cutoutDir = File(context.cacheDir, "cutouts").apply { mkdirs() }
+            val cutoutDir = File(context.cacheDir, subDir).apply { mkdirs() }
             val file = File(cutoutDir, fileName)
             FileOutputStream(file).use { out ->
-                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, quality, out)
                 if (!ok) return null
             }
             FileProvider.getUriForFile(
@@ -1049,17 +1064,23 @@ object SelectionToolbarHelper {
     }
 
     /**
-     * Copies a bitmap directly to the Android Clipboard via FileProvider cache URI
-     * without saving any file to the user's Gallery or MediaStore.
+     * Copies a bitmap directly to the Android Clipboard as a lossless PNG via FileProvider
+     * into cacheDir/shared_images without saving any file to the user's Gallery or MediaStore.
      */
     fun copyBitmapToClipboard(
         context: Context,
         bitmap: Bitmap,
         clipboardManager: ClipboardManager? = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager,
-        fileName: String = "copied_image_${System.currentTimeMillis()}.png"
+        fileName: String = "copied_screen_${System.currentTimeMillis()}.png"
     ): Uri? {
         if (clipboardManager == null || bitmap.isRecycled) return null
-        val uri = writeCutoutToCacheUri(context, bitmap, fileName) ?: return null
+        val uri = writeCutoutToCacheUri(
+            context = context,
+            bitmap = bitmap,
+            fileName = fileName,
+            subDir = "shared_images",
+            quality = 100
+        ) ?: return null
         return runCatching {
             val clip = ClipData.newUri(context.contentResolver, "Copied Image", uri)
             clipboardManager.setPrimaryClip(clip)

@@ -1210,10 +1210,13 @@ class InlineTextOverlayController(
                 }
             }
             SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> {
-                val dismissCb = activeDismissCallback
-                dismissInternal()
-                onCopyFullImageToClipboardClicked?.invoke()
-                dismissCb?.invoke()
+                if (onCopyFullImageToClipboardClicked != null) {
+                    onCopyFullImageToClipboardClicked.invoke()
+                } else {
+                    val dismissCb = activeDismissCallback
+                    dismissInternal()
+                    dismissCb?.invoke()
+                }
             }
         }
     }
@@ -1329,9 +1332,12 @@ class InlineTextOverlayController(
                 }
             }
             SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> {
-                dismissInternal()
-                onCutoutCopyImageToClipboardClicked?.invoke(box, viewW, viewH)
-                onDismiss()
+                if (onCutoutCopyImageToClipboardClicked != null) {
+                    onCutoutCopyImageToClipboardClicked.invoke(box, viewW, viewH)
+                } else {
+                    dismissInternal()
+                    onDismiss()
+                }
             }
         }
     }

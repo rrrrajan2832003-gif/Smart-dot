@@ -1,5 +1,6 @@
 package com.example
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlarmManager
 import android.app.KeyguardManager
@@ -166,6 +167,7 @@ class FloatingService : Service() {
     // Accelerometer Triple-Shake-to-Torch detector (zero vibration, lock/unlock-suppressed)
     private var sensorManager: SensorManager? = null
     private var shakeDetector: ShakeDetector? = null
+    private var shakeWakeLock: PowerManager.WakeLock? = null
     private var isShakeListenerRegistered = false
     private var isScreenStateReceiverRegistered = false
 
@@ -213,11 +215,20 @@ class FloatingService : Service() {
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                Intent.ACTION_SCREEN_ON -> {
                     shakeDetector?.suppressFor(3000L)
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    shakeDetector?.suppressFor(3000L)
+                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) {
+                        proToolsOverlayManager?.hideBlackScreenMode()
+                    }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     shakeDetector?.reset()
+                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) {
+                        getOrCreateProToolsManager().showBlackScreenMode(getConfiguredAccentColor())
+                    }
                 }
             }
         }
@@ -746,7 +757,7 @@ class FloatingService : Service() {
     }
 
     private fun computeShortcutsPages(prefs: SharedPreferences): List<List<String>> {
-        val defaultString = "home,back,recent_apps,screenshot,flashlight,wifi,bluetooth,open_app_drawer,settings,calculator,chrome"
+        val defaultString = "home,back,recent_apps,floating_viewer,flashlight,screen_copy,accessibility_settings,google_ai_mode,floating_browser,floating_music,chrome,floating_youtube,floating_meta_ai,floating_facebook,chatgpt,floating_notes,black_screen_mode,floating_whatsapp"
         val legacy = prefs.getString("shortcuts_list", defaultString) ?: defaultString
 
         val cols = prefs.getInt("menu_grid_cols", 3).coerceIn(1, 5)
@@ -1023,6 +1034,25 @@ class FloatingService : Service() {
 
             // Thin 14dp bottom pill handle swipe gestures on Floating Shortcuts panel
             var isPopupMaximized = false
+            fun applyPopupBounds(maximize: Boolean) {
+                isPopupMaximized = maximize
+                val targetW = if (maximize) (screenWidth - marginPx).coerceAtLeast(popupWidth) else popupWidth
+                val targetH = if (maximize) {
+                    (screenHeight - safeTopInset - safeBottomInset - marginPx).coerceAtLeast(popupHeight)
+                } else {
+                    popupHeight
+                }
+                val targetX = if (maximize) marginPx / 2 else posX
+                val targetY = if (maximize) safeTopInset + (marginPx / 2) else posY
+                val lp = container.layoutParams as? FrameLayout.LayoutParams
+                    ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.TOP or Gravity.START)
+                lp.width = targetW
+                lp.height = targetH
+                lp.leftMargin = targetX
+                lp.topMargin = targetY
+                container.layoutParams = lp
+                container.requestLayout()
+            }
             popupView.findViewById<View>(R.id.popup_bottom_handle_pill)?.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 1.5f * currentDensity
@@ -1038,23 +1068,16 @@ class FloatingService : Service() {
                     hideFloatingMenu()
                 }
                 onBottomSwipeDownMaximize = {
-                    isPopupMaximized = !isPopupMaximized
-                    val targetW = if (isPopupMaximized) (screenWidth - marginPx).coerceAtLeast(popupWidth) else popupWidth
-                    val targetH = if (isPopupMaximized) {
-                        (screenHeight - safeTopInset - safeBottomInset - marginPx).coerceAtLeast(popupHeight)
-                    } else {
-                        popupHeight
+                    applyPopupBounds(!isPopupMaximized)
+                }
+                isMaximizedProvider = { isPopupMaximized }
+                onMaximizedRestoreGesture = {
+                    if (isPopupMaximized) {
+                        applyPopupBounds(false)
                     }
-                    val targetX = if (isPopupMaximized) marginPx / 2 else posX
-                    val targetY = if (isPopupMaximized) safeTopInset + (marginPx / 2) else posY
-                    val lp = container.layoutParams as? FrameLayout.LayoutParams
-                        ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.TOP or Gravity.START)
-                    lp.width = targetW
-                    lp.height = targetH
-                    lp.leftMargin = targetX
-                    lp.topMargin = targetY
-                    container.layoutParams = lp
-                    container.requestLayout()
+                }
+                onBottomLeftDiagonalShrink = {
+                    hideFloatingMenu()
                 }
                 onWindowBackKey = {
                     hideFloatingMenu()
@@ -1526,6 +1549,8 @@ class FloatingService : Service() {
             "floating_whatsapp" -> R.drawable.ic_radial_whatsapp
             "floating_meta_ai" -> R.drawable.ic_floating_meta_ai
             "floating_instagram", "floating_facebook", "floating_telegram" -> R.drawable.ic_floating_window
+            "find_song" -> android.R.drawable.ic_btn_speak_now
+            "audio_record" -> android.R.drawable.ic_btn_speak_now
             "google_ai_mode" -> R.drawable.ic_toolbar_ai_mode
             "gemini" -> R.drawable.ic_toolbar_gemini
             "chatgpt" -> R.drawable.ic_toolbar_chatgpt
@@ -1743,9 +1768,25 @@ class FloatingService : Service() {
         if (!::windowManager.isInitialized) {
             windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         }
-        return proToolsOverlayManager ?: ProToolsOverlayManager(this, windowManager).also {
+        return (proToolsOverlayManager ?: ProToolsOverlayManager(this, windowManager).also {
             proToolsOverlayManager = it
+        }).also { mgr ->
+            mgr.onBlackScreenGestureDetected = { shape ->
+                handleScreenOffGesture(shape)
+            }
         }
+    }
+
+    internal fun handleScreenOffGesture(shape: ScreenOffGestureHelper.GestureShape) {
+        if (!::prefs.isInitialized) {
+            prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        }
+        val actionId = ScreenOffGestureHelper.getGestureAction(prefs, shape)
+        if (actionId == "none" || actionId.isBlank()) return
+        if (actionId == "floating_notes" || actionId == "floating_music" || actionId == "find_song") {
+            proToolsOverlayManager?.hideBlackScreenMode()
+        }
+        executeAction(actionId)
     }
 
     private fun setBankingShieldHidden(hidden: Boolean) {
@@ -2167,6 +2208,14 @@ class FloatingService : Service() {
                     activePopupWindow?.dismiss()
                     FloatingMiniApps.openFloatingSocialApp(this, getOrCreateFloatingWindowManager(), getConfiguredAccentColor(), "telegram")
                 }
+                "find_song" -> {
+                    activePopupWindow?.dismiss()
+                    FloatingMiniApps.openFloatingSongListener(this, getOrCreateFloatingWindowManager(), getConfiguredAccentColor())
+                }
+                "audio_record" -> {
+                    activePopupWindow?.dismiss()
+                    AudioRecorderHelper.toggleRecording(this)
+                }
                 "google_ai_mode" -> {
                     activePopupWindow?.dismiss()
                     val cachedWv = getOrCreateCachedGoogleAiWebView()
@@ -2232,7 +2281,12 @@ class FloatingService : Service() {
                 }
                 "black_screen_mode" -> {
                     activePopupWindow?.dismiss()
-                    getOrCreateProToolsManager().toggleBlackScreenMode()
+                    val mgr = getOrCreateProToolsManager()
+                    if (mgr.isBlackScreenActive()) {
+                        mgr.hideBlackScreenMode()
+                    } else {
+                        mgr.showBlackScreenMode(getConfiguredAccentColor())
+                    }
                 }
                 "auto_scroller" -> {
                     activePopupWindow?.dismiss()
@@ -3193,6 +3247,7 @@ class FloatingService : Service() {
                         )
                     }
                 }
+                NotesBackupManager.scheduleAutoSync(this@FloatingService)
                 exitEditMode()
                 Toast.makeText(
                     this@FloatingService,
@@ -3314,6 +3369,7 @@ class FloatingService : Service() {
                         val dao = SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao()
                         dao.setNotePinned(note.id, newPinned, now)
                     }
+                    NotesBackupManager.scheduleAutoSync(this@FloatingService)
                 }
             }
         }
@@ -3332,6 +3388,7 @@ class FloatingService : Service() {
                     withContext(Dispatchers.IO) {
                         SmartDotDatabase.getDatabase(this@FloatingService).smartDotDao().deleteNoteById(note.id)
                     }
+                    NotesBackupManager.scheduleAutoSync(this@FloatingService)
                     onDeleted(note.id)
                     Toast.makeText(this@FloatingService, "Note deleted.", Toast.LENGTH_SHORT).show()
                 }
@@ -3892,14 +3949,22 @@ class FloatingService : Service() {
         val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)
         val enabled = prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)
         if (enabled) {
+            acquireShakeWakeLock()
             val detector = shakeDetector ?: ShakeDetector(
                 thresholdAccel = sensitivity,
                 requiredShakes = 3,
-                isScreenLocked = { isDeviceLocked() }
+                isScreenLocked = {
+                    if (ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) false else isDeviceLocked()
+                }
             ) {
                 Handler(Looper.getMainLooper()).post {
-                    if (!isDeviceLocked()) {
-                        toggleFlashlight()
+                    val allowOff = ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)
+                    if (allowOff || !isDeviceLocked()) {
+                        val actionId = ScreenOffGestureHelper.getShakeAction(prefs)
+                        if (actionId == "floating_music" || actionId == "find_song" || actionId == "floating_notes") {
+                            proToolsOverlayManager?.hideBlackScreenMode()
+                        }
+                        executeAction(actionId)
                     }
                 }
             }.also { shakeDetector = it }
@@ -3908,11 +3973,34 @@ class FloatingService : Service() {
                 val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
                 isShakeListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_UI)
             }
-        } else if (isShakeListenerRegistered) {
-            shakeDetector?.let { manager.unregisterListener(it) }
-            shakeDetector?.reset()
-            isShakeListenerRegistered = false
+        } else {
+            if (isShakeListenerRegistered) {
+                shakeDetector?.let { manager.unregisterListener(it) }
+                shakeDetector?.reset()
+                isShakeListenerRegistered = false
+            }
+            releaseShakeWakeLock()
         }
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireShakeWakeLock() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val wl = shakeWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDot::ShakeWakeLock").apply {
+            setReferenceCounted(false)
+        }.also { shakeWakeLock = it }
+        if (!wl.isHeld) {
+            runCatching { wl.acquire() }
+        }
+    }
+
+    private fun releaseShakeWakeLock() {
+        shakeWakeLock?.let { wl ->
+            runCatching {
+                if (wl.isHeld) wl.release()
+            }
+        }
+        shakeWakeLock = null
     }
 
     // -------------------------------------------------------------
@@ -4719,6 +4807,8 @@ class FloatingService : Service() {
             shakeDetector?.let { sensorManager?.unregisterListener(it) }
             isShakeListenerRegistered = false
         }
+        releaseShakeWakeLock()
+        AudioRecorderHelper.stopRecording(this, showToasts = false)
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = null
         FloatingGalleryMusicHelper.stopBackgroundPlayback()
         removeMusicMiniPill()

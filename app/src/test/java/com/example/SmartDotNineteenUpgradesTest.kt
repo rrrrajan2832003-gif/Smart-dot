@@ -140,8 +140,8 @@ class SmartDotNineteenUpgradesTest {
             composeRule.onNodeWithTag("drag_handle_toolbar_${action.id}").assertExists()
         }
 
-        // Drag first item ("copy") downward past multiple items
-        composeRule.onNodeWithTag("drag_handle_toolbar_copy")
+        // Drag first item ("share") downward past multiple items
+        composeRule.onNodeWithTag("drag_handle_toolbar_share")
             .performScrollTo()
             .performTouchInput {
                 down(center)
@@ -153,8 +153,8 @@ class SmartDotNineteenUpgradesTest {
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
         val reordered = SelectionToolbarHelper.getToolbarOrder(prefs)
         assertTrue(
-            "Dragging copy handle down must move COPY below SPEAK (order=$reordered)",
-            reordered.indexOf(ToolbarAction.COPY) > reordered.indexOf(ToolbarAction.SPEAK)
+            "Dragging share handle down must move SHARE below GOOGLE_LENS (order=$reordered)",
+            reordered.indexOf(ToolbarAction.SHARE) > reordered.indexOf(ToolbarAction.GOOGLE_LENS)
         )
 
         // Reset button restores default order

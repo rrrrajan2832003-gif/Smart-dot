@@ -143,6 +143,8 @@ class InlineTextSelectionView @JvmOverloads constructor(
     private var lastTouchY = 0f
     private var downHitNodeId: Int? = null
     private var doubleTapTriggeredThisGesture = false
+    var isFullScreenImageSelected: Boolean = false
+        private set
 
     private val gestureDetector = GestureDetector(
         context,
@@ -179,6 +181,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
         this.accentColor = accentColor
         this.selectedWordIds.clear()
         this.cutoutRect = null
+        this.isFullScreenImageSelected = false
         this.cutoutDragMode = CutoutDragMode.NONE
         this.strokePoints.clear()
         this.isHighlighterDragging = false
@@ -300,6 +303,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
         if (!hadState) return
         selectedWordIds.clear()
         cutoutRect = null
+        isFullScreenImageSelected = false
         cutoutDragMode = CutoutDragMode.NONE
         strokePoints.clear()
         isHighlighterDragging = false
@@ -314,6 +318,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
     fun clearCutout() {
         if (cutoutRect == null) return
         cutoutRect = null
+        isFullScreenImageSelected = false
         cutoutDragMode = CutoutDragMode.NONE
         invalidate()
         onCutoutChanged?.invoke(null)
@@ -332,6 +337,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
         strokePoints.clear()
         cutoutDragMode = CutoutDragMode.NONE
         cutoutRect = fullRect
+        isFullScreenImageSelected = true
         doubleTapTriggeredThisGesture = true
         invalidate()
         onCopySelectionChanged?.invoke("", null)
@@ -801,6 +807,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
                         selectedWordIds.clear()
                         val clamped = clampCutoutToView(loopBounds)
                         cutoutRect = clamped
+                        isFullScreenImageSelected = false
                         invalidate()
                         onCopySelectionChanged?.invoke("", null)
                         onCutoutChanged?.invoke(RectF(clamped))

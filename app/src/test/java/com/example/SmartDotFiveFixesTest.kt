@@ -142,16 +142,20 @@ class SmartDotFiveFixesTest {
         val cutoutRow1 = root.findViewById<LinearLayout>(R.id.inline_cutout_row1)
         val cutoutRow2 = root.findViewById<LinearLayout>(R.id.inline_cutout_row2)
 
-        assertEquals(5, wordRow1.childCount)
-        assertEquals(0, wordRow2.childCount)
-        assertEquals(View.GONE, wordRow2.visibility)
-        assertEquals(5, cutoutRow1.childCount)
-        assertEquals(0, cutoutRow2.childCount)
-        assertEquals(View.GONE, cutoutRow2.visibility)
+        assertEquals(3, wordRow1.childCount)
+        assertEquals(2, wordRow2.childCount)
+        assertEquals(View.VISIBLE, wordRow2.visibility)
+        assertEquals(3, cutoutRow1.childCount)
+        assertEquals(2, cutoutRow2.childCount)
+        assertEquals(View.VISIBLE, cutoutRow2.visibility)
 
         val expectedTags = visibleOrder.map { "toolbar_action_${it.id}" }
-        assertEquals(expectedTags, (0 until wordRow1.childCount).map { wordRow1.getChildAt(it).tag })
-        assertEquals(expectedTags, (0 until cutoutRow1.childCount).map { cutoutRow1.getChildAt(it).tag })
+        val actualWordTags = (0 until wordRow1.childCount).map { wordRow1.getChildAt(it).tag } +
+            (0 until wordRow2.childCount).map { wordRow2.getChildAt(it).tag }
+        val actualCutoutTags = (0 until cutoutRow1.childCount).map { cutoutRow1.getChildAt(it).tag } +
+            (0 until cutoutRow2.childCount).map { cutoutRow2.getChildAt(it).tag }
+        assertEquals(expectedTags, actualWordTags)
+        assertEquals(expectedTags, actualCutoutTags)
 
         controller.release()
         scope.cancel()

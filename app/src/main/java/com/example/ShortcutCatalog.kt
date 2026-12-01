@@ -131,6 +131,7 @@ val ACTION_LIST = listOf(
     AvailableAction("floating_instagram", "Floating Instagram", "Floating Mini-Apps", "Movable resizable Instagram window inside SmartDot"),
     AvailableAction("floating_facebook", "Floating Facebook", "Floating Mini-Apps", "Movable resizable Facebook window inside SmartDot"),
     AvailableAction("floating_telegram", "Floating Telegram", "Floating Mini-Apps", "Movable resizable Telegram Web window inside SmartDot"),
+    AvailableAction("find_song", "Find Song", "Floating Mini-Apps", "In-app floating song & hum listener that auto-plays results in Floating YouTube"),
 
     // System Actions
     AvailableAction("home", "Home", "System Shortcuts", "Go to device Home screen"),
@@ -163,6 +164,7 @@ val ACTION_LIST = listOf(
 
     // Device & Media Controls
     AvailableAction("flashlight", "Flashlight", "Quick Preferences", "Toggle camera LED torch flashlight"),
+    AvailableAction("audio_record", "Audio Record", "Quick Preferences", "Start or stop voice & audio recording in background"),
     AvailableAction("wifi", "WiFi Settings", "Quick Preferences", "Silent instant Wi-Fi toggle or Settings Panel"),
     AvailableAction("mobile_data", "Mobile Data settings", "Quick Preferences", "Silent Mobile Data toggle or Connectivity Panel"),
     AvailableAction("bluetooth", "Bluetooth settings", "Quick Preferences", "Silent Bluetooth toggle or Bluetooth settings"),
@@ -233,6 +235,7 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "floating_instagram" -> "Instagram"
         "floating_facebook" -> "Facebook"
         "floating_telegram" -> "Telegram"
+        "find_song" -> "Find Song"
         "google_ai_mode" -> "AI Mode"
         "gemini" -> "Gemini"
         "chatgpt" -> "ChatGPT"
@@ -268,6 +271,7 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "voice_assistant" -> "Assistant"
         "about_app" -> "About"
         "flashlight" -> "Torch"
+        "audio_record" -> "Audio Rec"
         "wifi" -> "WiFi"
         "mobile_data" -> "Mobile Data"
         "bluetooth" -> "Bluetooth"

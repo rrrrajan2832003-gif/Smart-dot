@@ -156,6 +156,11 @@ class UnifiedFloatingAndFreeformTest {
 
         val sidebarTabs = sidebarPopup.contentView.findViewById<LinearLayout>(R.id.tab_bar)
         val sidebarDynamicApps = sidebarPopup.contentView.findViewById<LinearLayout>(R.id.dynamic_app_shortcuts)
+        val waitEnd = System.currentTimeMillis() + 2000L
+        while (sidebarDynamicApps.childCount < dotDynamicApps.childCount && System.currentTimeMillis() < waitEnd) {
+            Thread.sleep(20)
+            ShadowLooper.idleMainLooper()
+        }
         assertEquals(dotTabs.childCount, sidebarTabs.childCount)
         assertEquals(dotDynamicApps.childCount, sidebarDynamicApps.childCount)
 

@@ -438,8 +438,8 @@ class SelectionToolbarUpgradeTest {
         assertTrue(composeRule.onAllNodesWithTag("btn_toolbar_up_speak").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_toolbar_down_speak").fetchSemanticsNodes().isEmpty())
 
-        // Drag 1st item ("copy") handle downward across row 2 ("speak")
-        composeRule.onNodeWithTag("drag_handle_toolbar_copy")
+        // Drag 1st item ("share") handle downward across row 2 ("google_lens")
+        composeRule.onNodeWithTag("drag_handle_toolbar_share")
             .performScrollTo()
             .performTouchInput {
                 down(center)
@@ -450,7 +450,7 @@ class SelectionToolbarUpgradeTest {
 
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
         val afterDragDown = SelectionToolbarHelper.getToolbarOrder(prefs)
-        assertTrue(afterDragDown.indexOf(ToolbarAction.COPY) > afterDragDown.indexOf(ToolbarAction.SPEAK))
+        assertTrue(afterDragDown.indexOf(ToolbarAction.SHARE) > afterDragDown.indexOf(ToolbarAction.GOOGLE_LENS))
 
         // Reset restores exact DEFAULT_ORDER
         composeRule.onNodeWithTag("btn_reset_toolbar_order")

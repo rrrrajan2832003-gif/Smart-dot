@@ -15,7 +15,13 @@ import android.graphics.PorterDuff
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.util.TypedValue
@@ -156,6 +162,48 @@ object FloatingMiniApps {
             }
         })();
     """.trimIndent()
+
+    internal val YOUTUBE_AUTOPLAY_FIRST_RESULT_JS = """
+        (function() {
+            if (window.__smartDotYtAutoPlayDone) return;
+            function tryClickFirst() {
+                if (window.__smartDotYtAutoPlayDone) return;
+                var selectors = [
+                    'ytm-video-with-context-renderer a[href*="/watch"]',
+                    'a.media-item-thumbnail-container[href*="/watch"]',
+                    'ytd-video-renderer a#video-title[href*="/watch"]',
+                    'a[href^="/watch?v="]'
+                ];
+                for (var i = 0; i < selectors.length; i++) {
+                    var el = document.querySelector(selectors[i]);
+                    if (el) {
+                        window.__smartDotYtAutoPlayDone = true;
+                        el.click();
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (!tryClickFirst()) {
+                var tries = 0;
+                var timer = setInterval(function() {
+                    tries++;
+                    if (tryClickFirst() || tries > 12) {
+                        clearInterval(timer);
+                    }
+                }, 350);
+            }
+        })();
+    """.trimIndent()
+
+    internal var customSongSpeechHook: ((
+        onRms: (Float) -> Unit,
+        onPartial: (String) -> Unit,
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit
+    ) -> (() -> Unit))? = null
+
+    private var activeYouTubeQueryLoader: ((query: String, autoPlay: Boolean) -> Unit)? = null
 
     internal fun isAdDomainUrl(url: String): Boolean {
         val lower = url.lowercase(Locale.ROOT)
@@ -2818,14 +2866,30 @@ object FloatingMiniApps {
 
     /**
      * Clean clutter-free Floating YouTube with full-bleed WebView, background playback when minimized,
-     * built-in Ad-Blocker, Voice & Hum Song Search, and Left Hamburger (☰) Menu.
+     * built-in Ad-Blocker, 100% in-app Floating Song Search, and Left Hamburger (☰) Menu.
      */
     @SuppressLint("SetJavaScriptEnabled")
+    @JvmOverloads
     fun openFloatingYouTube(
         context: Context,
         manager: FloatingWindowManager,
-        accentColor: Int
+        accentColor: Int,
+        initialQuery: String? = null,
+        autoPlayFirstResult: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
+        val cleanInitialQuery = initialQuery?.trim().orEmpty()
+        if (cleanInitialQuery.isNotEmpty() && manager.hasWindow("floating_youtube")) {
+            val focused = manager.openOrFocusWindow(
+                windowId = "floating_youtube",
+                title = context.getString(R.string.floating_window_title_youtube),
+                accentColor = accentColor,
+                iconRes = android.R.drawable.ic_menu_slideshow,
+                requiresTextInput = true
+            ) { View(context) to null }
+            activeYouTubeQueryLoader?.invoke(cleanInitialQuery, autoPlayFirstResult)
+            return focused
+        }
+
         return manager.openOrFocusWindow(
             windowId = "floating_youtube",
             title = context.getString(R.string.floating_window_title_youtube),
@@ -2836,6 +2900,13 @@ object FloatingMiniApps {
             val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
             var isDesktopMode = false
             var isYtAdBlockEnabled = prefs.getBoolean(PREF_YOUTUBE_ADBLOCK, true)
+            var pendingAutoPlay = cleanInitialQuery.isNotEmpty() && autoPlayFirstResult
+            val initialUrl = if (cleanInitialQuery.isNotEmpty()) {
+                "https://m.youtube.com/results?search_query=${Uri.encode(cleanInitialQuery)}"
+            } else {
+                "https://m.youtube.com"
+            }
+
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_youtube_webview"
                 configureWebViewCommon(context, this, desktopMode = false)
@@ -2865,6 +2936,10 @@ object FloatingMiniApps {
                         if (isYtAdBlockEnabled && view != null) {
                             view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
                         }
+                        if (pendingAutoPlay && view != null && url?.contains("results?search_query=") == true) {
+                            pendingAutoPlay = false
+                            view.evaluateJavascript(YOUTUBE_AUTOPLAY_FIRST_RESULT_JS, null)
+                        }
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -2876,7 +2951,6 @@ object FloatingMiniApps {
                         request.resources.forEach { res ->
                             when (res) {
                                 PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
-                                    // Grant audio capture for YouTube in-page voice mic search
                                     if (hasMic || res == PermissionRequest.RESOURCE_AUDIO_CAPTURE) {
                                         granted.add(res)
                                     }
@@ -2904,6 +2978,18 @@ object FloatingMiniApps {
                 )
             }
 
+            activeYouTubeQueryLoader = { query, autoPlay ->
+                val clean = query.trim()
+                if (clean.isNotEmpty()) {
+                    val encoded = Uri.encode(clean)
+                    webView.post {
+                        pendingAutoPlay = autoPlay
+                        webView.evaluateJavascript("window.__smartDotYtAutoPlayDone = false;", null)
+                        webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
+                    }
+                }
+            }
+
             lateinit var refreshYtMenu: () -> Unit
             var ytMenuInitialized = false
             refreshYtMenu = {
@@ -2928,40 +3014,23 @@ object FloatingMiniApps {
                             },
                             FloatingWindowManager.WindowMenuItem(
                                 id = "voice_song_search",
-                                label = "🎤 Voice / Hum Song Search",
+                                label = "🎤 Find Song (In-App)",
                                 tag = "fw_youtube_voice_song_search",
                                 textColor = accentColor
                             ) {
-                                ViewerPickerActivity.pendingVoiceCallback = { spoken ->
-                                    if (!spoken.isNullOrBlank()) {
-                                        val encoded = runCatching { URLEncoder.encode(spoken, "UTF-8") }.getOrDefault(spoken)
-                                        webView.post {
-                                            webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
-                                        }
-                                    }
-                                }
-                                val musicSearchIntent = Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH").apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                val hasGoogleMusicSearch = runCatching {
-                                    context.packageManager.resolveActivity(musicSearchIntent, 0) != null
-                                }.getOrDefault(false)
-                                if (hasGoogleMusicSearch) {
-                                    runCatching { context.startActivity(musicSearchIntent) }.onFailure {
-                                        context.startActivity(
-                                            Intent(context, ViewerPickerActivity::class.java).apply {
-                                                putExtra(ViewerPickerActivity.EXTRA_PICK_MODE, ViewerPickerActivity.MODE_VOICE_SEARCH)
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
+                                openFloatingSongListener(
+                                    context = context,
+                                    manager = manager,
+                                    accentColor = accentColor
+                                ) { recognizedSong ->
+                                    activeYouTubeQueryLoader?.invoke(recognizedSong, true)
+                                        ?: openFloatingYouTube(
+                                            context = context,
+                                            manager = manager,
+                                            accentColor = accentColor,
+                                            initialQuery = recognizedSong,
+                                            autoPlayFirstResult = true
                                         )
-                                    }
-                                } else {
-                                    context.startActivity(
-                                        Intent(context, ViewerPickerActivity::class.java).apply {
-                                            putExtra(ViewerPickerActivity.EXTRA_PICK_MODE, ViewerPickerActivity.MODE_VOICE_SEARCH)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                    )
                                 }
                             },
                             FloatingWindowManager.WindowMenuItem(
@@ -3013,16 +3082,326 @@ object FloatingMiniApps {
                 }
             }
 
-            webView.loadUrl("https://m.youtube.com")
+            webView.loadUrl(initialUrl)
 
             val cleanup: () -> Unit = {
-                ViewerPickerActivity.pendingVoiceCallback = null
+                activeYouTubeQueryLoader = null
                 runCatching {
                     webView.stopLoading()
                     webView.destroy()
                 }
             }
             webView to cleanup
+        }
+    }
+
+    /**
+     * 100% In-App Floating Song Listener using headless SpeechRecognizer + animated waveform bars.
+     * Never launches an external Google App Activity; recognized lyrics/title load directly inside
+     * SmartDot's Floating YouTube Window and auto-play the top result.
+     */
+    @JvmOverloads
+    fun openFloatingSongListener(
+        context: Context,
+        manager: FloatingWindowManager,
+        accentColor: Int,
+        onRecognizedSong: ((String) -> Unit)? = null
+    ): FloatingWindowManager.ManagedWindow? {
+        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        return manager.openOrFocusWindow(
+            windowId = "floating_song_listener",
+            title = "Find Song",
+            accentColor = accentColor,
+            iconRes = android.R.drawable.ic_btn_speak_now,
+            requiresTextInput = false
+        ) { managed ->
+            val compactW = (272 * density).toInt().coerceAtMost((context.resources.displayMetrics.widthPixels * 0.86f).toInt())
+            val compactH = (224 * density).toInt()
+            managed.layoutParams.width = compactW
+            managed.layoutParams.height = compactH
+            managed.savedBounds.width = compactW
+            managed.savedBounds.height = compactH
+            managed.rootView.post {
+                runCatching {
+                    val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+                    wm?.updateViewLayout(managed.rootView, managed.layoutParams)
+                }
+            }
+
+            val rootCol = LinearLayout(context).apply {
+                tag = "fw_song_listener_root"
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding((14 * density).toInt(), (12 * density).toInt(), (14 * density).toInt(), (10 * density).toInt())
+            }
+
+            val micIconBg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(46, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
+                setStroke((2f * density).toInt(), accentColor)
+            }
+            val micIcon = ImageView(context).apply {
+                layoutParams = LinearLayout.LayoutParams((44 * density).toInt(), (44 * density).toInt())
+                setPadding((10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt())
+                setImageResource(android.R.drawable.ic_btn_speak_now)
+                setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
+                background = micIconBg
+                contentDescription = "Listening microphone"
+            }
+
+            val waveRow = LinearLayout(context).apply {
+                tag = "fw_song_wave_row"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (32 * density).toInt()
+                ).apply { topMargin = (8 * density).toInt() }
+            }
+            val baseHeights = intArrayOf(10, 18, 28, 18, 10)
+            val waveBars = List(5) { idx ->
+                View(context).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 3f * density
+                        setColor(accentColor)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        (5 * density).toInt(),
+                        (baseHeights[idx] * density).toInt()
+                    ).apply {
+                        marginStart = (3 * density).toInt()
+                        marginEnd = (3 * density).toInt()
+                    }
+                    waveRow.addView(this)
+                }
+            }
+
+            val tvStatus = TextView(context).apply {
+                tag = "fw_song_status"
+                text = "Listening to song / hum..."
+                textSize = 13f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (6 * density).toInt() }
+            }
+
+            val tvPartial = TextView(context).apply {
+                tag = "fw_song_partial"
+                text = "Sing, hum, or play a song nearby"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (2 * density).toInt() }
+            }
+
+            val btnRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (10 * density).toInt() }
+            }
+
+            val btnRetry = Button(context).apply {
+                tag = "fw_song_retry"
+                text = "Listen Again"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#0F172A"))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 10f * density
+                    setColor(accentColor)
+                }
+                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f).apply {
+                    marginEnd = (6 * density).toInt()
+                }
+            }
+
+            val btnCancel = Button(context).apply {
+                tag = "fw_song_cancel"
+                text = "Close"
+                textSize = 11.5f
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 10f * density
+                    setColor(Color.parseColor("#334155"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f)
+            }
+
+            btnRow.addView(btnRetry)
+            btnRow.addView(btnCancel)
+
+            rootCol.addView(micIcon)
+            rootCol.addView(waveRow)
+            rootCol.addView(tvStatus)
+            rootCol.addView(tvPartial)
+            rootCol.addView(btnRow)
+
+            val animHandler = Handler(Looper.getMainLooper())
+            var isClosed = false
+            var animPhase = 0
+            var rmsLevel = 0.5f
+            var activeRecognizer: SpeechRecognizer? = null
+            var customCancel: (() -> Unit)? = null
+
+            val waveRunnable = object : Runnable {
+                override fun run() {
+                    if (isClosed) return
+                    animPhase = (animPhase + 1) % 360
+                    waveBars.forEachIndexed { idx, bar ->
+                        val pulse = kotlin.math.abs(kotlin.math.sin((animPhase + idx * 32) * 0.14)).toFloat()
+                        val hDp = (8f + (16f * pulse * (0.5f + rmsLevel))).coerceIn(6f, 30f)
+                        val lp = bar.layoutParams
+                        lp.height = (hDp * density).toInt()
+                        bar.layoutParams = lp
+                    }
+                    animHandler.postDelayed(this, 90L)
+                }
+            }
+            animHandler.post(waveRunnable)
+
+            fun handleSongRecognized(query: String) {
+                if (isClosed) return
+                val clean = query.trim()
+                if (clean.isEmpty()) return
+                isClosed = true
+                tvStatus.text = "Playing \"$clean\""
+                manager.closeWindow("floating_song_listener")
+                if (onRecognizedSong != null) {
+                    onRecognizedSong.invoke(clean)
+                } else {
+                    openFloatingYouTube(
+                        context = context,
+                        manager = manager,
+                        accentColor = accentColor,
+                        initialQuery = clean,
+                        autoPlayFirstResult = true
+                    )
+                }
+            }
+
+            fun tearDownRecognizer() {
+                runCatching { customCancel?.invoke() }
+                customCancel = null
+                runCatching { activeRecognizer?.destroy() }
+                activeRecognizer = null
+            }
+
+            fun beginHeadlessListening() {
+                if (isClosed) return
+                tearDownRecognizer()
+                tvStatus.text = "Listening to song / hum..."
+                tvPartial.text = "Sing, hum, or play a song nearby"
+
+                val hook = customSongSpeechHook
+                if (hook != null) {
+                    customCancel = hook(
+                        { rms -> rmsLevel = (rms / 10f).coerceIn(0.2f, 1.3f) },
+                        { partial -> tvPartial.text = partial },
+                        { result -> handleSongRecognized(result) },
+                        { err ->
+                            tvStatus.text = "No match detected"
+                            tvPartial.text = err
+                        }
+                    )
+                    return
+                }
+
+                val hasMic = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    tvStatus.text = "Mic permission needed"
+                    tvPartial.text = "Grant Microphone access to find songs"
+                    MediaPermissionActivity.launchPermissionPrompt(
+                        context = context,
+                        permissions = arrayOf(Manifest.permission.RECORD_AUDIO)
+                    ) { granted ->
+                        if (!isClosed && granted) {
+                            animHandler.post { beginHeadlessListening() }
+                        }
+                    }
+                    return
+                }
+
+                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                    tvStatus.text = "Speech service unavailable"
+                    tvPartial.text = "Tap Listen Again to retry"
+                    return
+                }
+
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                activeRecognizer = recognizer
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        tvStatus.text = "Listening to song / hum..."
+                    }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        rmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0.2f, 1.3f)
+                    }
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        tvStatus.text = "Identifying song..."
+                    }
+                    override fun onError(error: Int) {
+                        tvStatus.text = "Couldn't hear song clearly"
+                        tvPartial.text = "Tap Listen Again to try again"
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val best = matches?.firstOrNull { !it.isNullOrBlank() }?.trim()
+                        if (!best.isNullOrEmpty()) {
+                            handleSongRecognized(best)
+                        } else {
+                            tvStatus.text = "No match detected"
+                            tvPartial.text = "Tap Listen Again to try again"
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull { !it.isNullOrBlank() }
+                        if (!partial.isNullOrBlank()) {
+                            tvPartial.text = "\"$partial\""
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                }
+                recognizer.startListening(recIntent)
+            }
+
+            btnRetry.setOnClickListener { beginHeadlessListening() }
+            btnCancel.setOnClickListener { manager.closeWindow("floating_song_listener") }
+
+            beginHeadlessListening()
+
+            val cleanup: () -> Unit = {
+                isClosed = true
+                animHandler.removeCallbacksAndMessages(null)
+                tearDownRecognizer()
+            }
+            rootCol to cleanup
         }
     }
 
@@ -3464,6 +3843,7 @@ object FloatingMiniApps {
             val notesJob = Job(serviceScope.coroutineContext[Job])
             val windowScope = CoroutineScope(Dispatchers.Main + notesJob)
 
+            val driveStatus = NotesBackupManager.getStatus(context)
             managed.setMenuItems(
                 listOf(
                     FloatingWindowManager.WindowMenuItem("new_note", "+ New Note", "fw_notes_menu_new") {
@@ -3485,99 +3865,49 @@ object FloatingMiniApps {
                         }
                     },
                     FloatingWindowManager.WindowMenuItem(
-                        id = "export_json",
-                        label = "📤 Export JSON (Documents)",
-                        tag = "fw_notes_menu_export_json",
-                        textColor = Color.parseColor("#34D399")
+                        id = "drive_sync",
+                        label = if (driveStatus.signedIn) {
+                            "☁️ Sync Drive Now (${driveStatus.accountEmail?.substringBefore('@') ?: "Connected"})"
+                        } else {
+                            "☁️ Sign in for Drive Auto-Sync"
+                        },
+                        tag = "fw_notes_menu_drive_sync",
+                        textColor = if (driveStatus.signedIn) Color.parseColor("#34D399") else Color.parseColor("#38BDF8")
                     ) {
-                        windowScope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                NotesBackupManager.exportNotesToDocuments(context, dao)
+                        val currentStatus = NotesBackupManager.getStatus(context)
+                        if (!currentStatus.signedIn) {
+                            Toast.makeText(
+                                context,
+                                "Open SmartDot Home and sign in with Google to auto-sync notes to Drive.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            runCatching {
+                                context.startActivity(
+                                    Intent(context, MainActivity::class.java).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
                             }
-                            res.onSuccess { exp ->
-                                Toast.makeText(
-                                    context,
-                                    "Exported ${exp.count} note(s) to ${exp.locationLabel}",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }.onFailure { err ->
-                                Toast.makeText(context, "Export failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    FloatingWindowManager.WindowMenuItem(
-                        id = "import_json",
-                        label = "📥 Restore JSON (Documents)",
-                        tag = "fw_notes_menu_import_json",
-                        textColor = Color.parseColor("#38BDF8")
-                    ) {
-                        windowScope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                NotesBackupManager.importNotesFromDocuments(context, dao)
-                            }
-                            res.onSuccess { imp ->
-                                Toast.makeText(
-                                    context,
-                                    "Restored ${imp.importedCount} new note(s) from ${NotesBackupManager.BACKUP_FILE_NAME}",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }.onFailure { err ->
-                                Toast.makeText(context, err.localizedMessage ?: "Restore failed", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    FloatingWindowManager.WindowMenuItem(
-                        id = "pick_json",
-                        label = "📂 Pick JSON File...",
-                        tag = "fw_notes_menu_pick_json",
-                        textColor = Color.parseColor("#CBD5E1")
-                    ) {
-                        ViewerPickerActivity.pendingCallback = { uri, _ ->
+                        } else {
                             windowScope.launch {
-                                val res = withContext(Dispatchers.IO) {
+                                val syncRes = withContext(Dispatchers.IO) {
                                     val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                    NotesBackupManager.importNotesFromUri(context, uri, dao)
+                                    NotesBackupManager.restoreAndMergeFromDrive(context, dao)
+                                    NotesBackupManager.syncToDrive(context, dao)
                                 }
-                                res.onSuccess { imp ->
+                                syncRes.onSuccess { count ->
                                     Toast.makeText(
                                         context,
-                                        "Imported ${imp.importedCount} new note(s) (${imp.totalInFile} in file)",
-                                        Toast.LENGTH_LONG
+                                        "Synced $count note(s) with Google Drive",
+                                        Toast.LENGTH_SHORT
                                     ).show()
                                 }.onFailure { err ->
-                                    Toast.makeText(context, "Import failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        "Drive sync failed: ${err.localizedMessage}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
-                            }
-                        }
-                        runCatching {
-                            context.startActivity(
-                                Intent(context, ViewerPickerActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    putExtra(ViewerPickerActivity.EXTRA_PICK_MODE, ViewerPickerActivity.MODE_FILE)
-                                }
-                            )
-                        }
-                    },
-                    FloatingWindowManager.WindowMenuItem(
-                        id = "share_backup",
-                        label = "☁️ Share / Save to Drive",
-                        tag = "fw_notes_menu_share_backup",
-                        textColor = Color.parseColor("#FBBF24")
-                    ) {
-                        windowScope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                NotesBackupManager.createShareBackupIntent(context, dao)
-                            }
-                            res.onSuccess { shareIntent ->
-                                runCatching { context.startActivity(shareIntent) }
-                                    .onFailure {
-                                        Toast.makeText(context, "No share target available.", Toast.LENGTH_SHORT).show()
-                                    }
-                            }.onFailure { err ->
-                                Toast.makeText(context, "Share failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -3598,6 +3928,7 @@ object FloatingMiniApps {
                     withContext(Dispatchers.IO) {
                         SmartDotDatabase.getDatabase(context).smartDotDao().deleteNoteById(target.id)
                     }
+                    NotesBackupManager.scheduleAutoSync(context)
                 }
             }
 
@@ -3619,6 +3950,7 @@ object FloatingMiniApps {
                         val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
                         dao.updateNote(updated)
                     }
+                    NotesBackupManager.scheduleAutoSync(context)
                 }
             }
 
@@ -3646,6 +3978,7 @@ object FloatingMiniApps {
                             dao.insertNoteReturningId(newEntry)
                         }
                     }
+                    NotesBackupManager.scheduleAutoSync(context)
                 }
             }
 
@@ -3711,6 +4044,7 @@ object FloatingMiniApps {
                                             val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
                                             dao.setNotePinned(note.id, newPinned, now)
                                         }
+                                        NotesBackupManager.scheduleAutoSync(context)
                                     }
                                 }
                             }
@@ -3738,6 +4072,7 @@ object FloatingMiniApps {
                                         withContext(Dispatchers.IO) {
                                             SmartDotDatabase.getDatabase(context).smartDotDao().deleteNoteById(note.id)
                                         }
+                                        NotesBackupManager.scheduleAutoSync(context)
                                     }
                                 }
                             }

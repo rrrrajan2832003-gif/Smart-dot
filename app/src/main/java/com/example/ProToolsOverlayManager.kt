@@ -2,8 +2,12 @@ package com.example
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -36,10 +40,11 @@ class ProToolsOverlayManager(
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // 1. True Pure-Black OLED Pocket Mode
+    // 1. True Pure-Black OLED Pocket Mode + Screen-Off Gesture Canvas (O, V, W, M)
     private var blackScreenView: View? = null
     private var blackScreenParams: WindowManager.LayoutParams? = null
     private var lastUnlockTapAtMs: Long = 0L
+    var onBlackScreenGestureDetected: ((ScreenOffGestureHelper.GestureShape) -> Unit)? = null
 
     // 2. Hands-Free Auto-Scroller
     private var scrollerView: View? = null
@@ -115,15 +120,99 @@ class ProToolsOverlayManager(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun showBlackScreenMode() {
+    @JvmOverloads
+    fun showBlackScreenMode(accentColor: Int = Color.parseColor("#00E5FF")) {
         if (blackScreenView != null || shieldHidden) return
         val root = FrameLayout(context).apply {
             tag = "pro_black_screen_overlay"
             setBackgroundColor(Color.BLACK)
             isClickable = true
             isFocusable = false
-            setOnTouchListener { _, _ -> true }
         }
+
+        val strokePath = Path()
+        val strokePoints = ArrayList<PointF>(64)
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 4.5f * density
+            color = Color.argb(170, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+        }
+        val clearStrokeRunnable = Runnable {
+            strokePath.reset()
+            strokePoints.clear()
+        }
+
+        val gestureCanvas = object : View(context) {
+            init {
+                tag = "pro_black_screen_gesture_canvas"
+                setWillNotDraw(false)
+                setBackgroundColor(Color.TRANSPARENT)
+                isClickable = true
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                if (!strokePath.isEmpty) {
+                    canvas.drawPath(strokePath, strokePaint)
+                }
+            }
+
+            @SuppressLint("ClickableViewAccessibility")
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        mainHandler.removeCallbacks(clearStrokeRunnable)
+                        strokePath.reset()
+                        strokePoints.clear()
+                        strokePath.moveTo(event.x, event.y)
+                        strokePoints.add(PointF(event.x, event.y))
+                        invalidate()
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        strokePath.lineTo(event.x, event.y)
+                        strokePoints.add(PointF(event.x, event.y))
+                        invalidate()
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        strokePath.lineTo(event.x, event.y)
+                        strokePoints.add(PointF(event.x, event.y))
+                        val shape = if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(context)) {
+                            ScreenOffGestureHelper.classifyGesture(strokePoints, density)
+                        } else {
+                            null
+                        }
+                        mainHandler.postDelayed({
+                            strokePath.reset()
+                            strokePoints.clear()
+                            invalidate()
+                        }, 260L)
+                        invalidate()
+                        if (shape != null) {
+                            onBlackScreenGestureDetected?.invoke(shape)
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        strokePath.reset()
+                        strokePoints.clear()
+                        invalidate()
+                        return true
+                    }
+                }
+                return super.onTouchEvent(event)
+            }
+        }
+        root.addView(
+            gestureCanvas,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
 
         val unlockLockIcon = ImageView(context).apply {
             tag = "pro_black_screen_unlock_badge"
@@ -162,16 +251,20 @@ class ProToolsOverlayManager(
         }
 
         @Suppress("DEPRECATION")
+        val lpFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_FULLSCREEN or
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+
+        @Suppress("DEPRECATION")
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             0,
             0,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_FULLSCREEN,
+            lpFlags,
             PixelFormat.OPAQUE
         ).apply {
             gravity = Gravity.TOP or Gravity.START

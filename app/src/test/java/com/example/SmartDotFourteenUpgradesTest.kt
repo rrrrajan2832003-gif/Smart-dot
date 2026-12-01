@@ -371,7 +371,7 @@ class SmartDotFourteenUpgradesTest {
             fwm.toggleFullscreen(browserWin)
             assertTrue(browserWin.isMaximized)
             assertEquals(0, browserWin.layoutParams.x)
-            assertEquals(dm.widthPixels, browserWin.layoutParams.width)
+            assertEquals(WindowManager.LayoutParams.MATCH_PARENT, browserWin.layoutParams.width)
             assertTrue(browserWin.layoutParams.y + browserWin.layoutParams.height <= dm.heightPixels)
 
             fwm.toggleFullscreen(browserWin)
@@ -395,16 +395,25 @@ class SmartDotFourteenUpgradesTest {
             assertNotNull(grantedRes)
             assertEquals(PermissionRequest.RESOURCE_AUDIO_CAPTURE, grantedRes!!.first())
 
-            voiceBtn.performClick()
-            val launched = Shadows.shadowOf(appContext).nextStartedActivity
-            assertNotNull(launched)
-            assertEquals(ViewerPickerActivity.MODE_VOICE_SEARCH, launched!!.getStringExtra(ViewerPickerActivity.EXTRA_PICK_MODE))
-            ViewerPickerActivity.pendingVoiceCallback?.invoke("lofi beats")
-            ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
-            assertTrue(
-                Shadows.shadowOf(ytWebView).lastLoadedUrl.orEmpty()
-                    .contains("https://m.youtube.com/results?search_query=lofi")
-            )
+            var triggerResult: ((String) -> Unit)? = null
+            FloatingMiniApps.customSongSpeechHook = { _, _, onResult, _ ->
+                triggerResult = onResult
+                {}
+            }
+            try {
+                voiceBtn.performClick()
+                val launched = Shadows.shadowOf(appContext).nextStartedActivity
+                assertEquals(null, launched)
+                assertTrue("In-app Floating Song Listener window must open", fwm.hasWindow("floating_song_listener"))
+                triggerResult?.invoke("lofi beats")
+                ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+                assertTrue(
+                    Shadows.shadowOf(ytWebView).lastLoadedUrl.orEmpty()
+                        .contains("https://m.youtube.com/results?search_query=lofi")
+                )
+            } finally {
+                FloatingMiniApps.customSongSpeechHook = null
+            }
         } finally {
             fwm.closeAllWindows()
         }

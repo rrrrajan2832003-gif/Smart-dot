@@ -1481,9 +1481,17 @@ fun SmartDotScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 4. Smart Hardware, AI Assistant Key & Persistence Card
+        // 4. Smart Hardware, Screen-Off Gestures, AI Assistant Key & Persistence Card
         var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
         var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)) }
+        var shakeActionId by remember { mutableStateOf(ScreenOffGestureHelper.getShakeAction(prefs)) }
+        var shakeActionExpanded by remember { mutableStateOf(false) }
+        var shakeScreenOffEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) }
+        var screenOffGesturesEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) }
+        var gestureOAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.O)) }
+        var gestureVAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.V)) }
+        var gestureWAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.W)) }
+        var gestureMAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.M)) }
         var geminiApiKeyInput by remember { mutableStateOf(prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "") ?: "") }
         val accentParseColor = Color(android.graphics.Color.parseColor(dotColor))
 
@@ -1591,6 +1599,196 @@ fun SmartDotScreen(
                 ) {
                     Text(text = "Gentle (12)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                     Text(text = "Hard (36)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Shake Action Picker
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Shake Action",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFE2E8F0)
+                    )
+                    Box {
+                        OutlinedButton(
+                            onClick = { shakeActionExpanded = true },
+                            border = BorderStroke(1.dp, accentParseColor),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_shake_action_dropdown")
+                        ) {
+                            Text(
+                                text = ScreenOffGestureHelper.resolveLabel(shakeActionId),
+                                color = accentParseColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = shakeActionExpanded,
+                            onDismissRequest = { shakeActionExpanded = false }
+                        ) {
+                            ScreenOffGestureHelper.SHAKE_ACTION_OPTIONS.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    modifier = Modifier.testTag("shake_action_option_${option.id}"),
+                                    onClick = {
+                                        shakeActionId = option.id
+                                        shakeActionExpanded = false
+                                        ScreenOffGestureHelper.setShakeAction(prefs, option.id)
+                                        updateServiceStyle()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Works While Screen Off (Partial Wake Lock)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Detect Shake When Screen Is Off",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFE2E8F0)
+                        )
+                        Text(
+                            text = "Uses PARTIAL_WAKE_LOCK so shake triggers even while locked",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Switch(
+                        checked = shakeScreenOffEnabled,
+                        onCheckedChange = { checked ->
+                            shakeScreenOffEnabled = checked
+                            ScreenOffGestureHelper.setShakeScreenOffEnabled(prefs, checked)
+                            updateServiceStyle()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = accentParseColor
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("switch_shake_screen_off")
+                    )
+                }
+
+                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
+
+                // Screen-Off / Lock-Screen Gestures (O, V, W, M)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Screen-Off / Lock-Screen Gestures (O, V, W, M)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF8FAFC)
+                        )
+                        Text(
+                            text = "Draw O, V, W, or M on the OLED black lock overlay to run quick actions",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Switch(
+                        checked = screenOffGesturesEnabled,
+                        onCheckedChange = { checked ->
+                            screenOffGesturesEnabled = checked
+                            ScreenOffGestureHelper.setScreenOffGesturesEnabled(prefs, checked)
+                            updateServiceStyle()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = accentParseColor
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("switch_screen_off_gestures")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                val gestureConfigs = listOf(
+                    Triple(ScreenOffGestureHelper.GestureShape.O, gestureOAction) { newAct: String -> gestureOAction = newAct },
+                    Triple(ScreenOffGestureHelper.GestureShape.V, gestureVAction) { newAct: String -> gestureVAction = newAct },
+                    Triple(ScreenOffGestureHelper.GestureShape.W, gestureWAction) { newAct: String -> gestureWAction = newAct },
+                    Triple(ScreenOffGestureHelper.GestureShape.M, gestureMAction) { newAct: String -> gestureMAction = newAct }
+                )
+                gestureConfigs.forEach { (shape, currentAct, updateLocalState) ->
+                    var shapeMenuOpen by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .defaultMinSize(minHeight = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${shape.title} Gesture",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        Box {
+                            OutlinedButton(
+                                onClick = { shapeMenuOpen = true },
+                                border = BorderStroke(1.dp, Color(0xFF475569)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("btn_gesture_${shape.symbol.lowercase()}_action")
+                            ) {
+                                Text(
+                                    text = ScreenOffGestureHelper.resolveLabel(currentAct),
+                                    color = accentParseColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = shapeMenuOpen,
+                                onDismissRequest = { shapeMenuOpen = false }
+                            ) {
+                                ScreenOffGestureHelper.GESTURE_AND_SHAKE_OPTIONS.forEach { opt ->
+                                    DropdownMenuItem(
+                                        text = { Text(opt.label) },
+                                        modifier = Modifier.testTag("gesture_${shape.symbol.lowercase()}_opt_${opt.id}"),
+                                        onClick = {
+                                            updateLocalState(opt.id)
+                                            shapeMenuOpen = false
+                                            ScreenOffGestureHelper.setGestureAction(prefs, shape, opt.id)
+                                            updateServiceStyle()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
@@ -1751,29 +1949,37 @@ fun SmartDotScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 4b. Notes Backup & Restore (Local JSON + Share / Google Drive / Gmail)
+        // 4b. Automatic Google Drive Sync (Floating Notes)
         val backupScope = rememberCoroutineScope()
-        var isBackupBusy by remember { mutableStateOf(false) }
-        var backupStatusText by remember { mutableStateOf<String?>(null) }
-        val importJsonLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument()
-        ) { uri ->
-            if (uri != null) {
-                isBackupBusy = true
+        var isDriveBusy by remember { mutableStateOf(false) }
+        var driveStatus by remember { mutableStateOf(NotesBackupManager.getStatus(context)) }
+        var driveStatusMessage by remember { mutableStateOf<String?>(null) }
+
+        val googleDriveSignInLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val signInRes = NotesBackupManager.handleSignInResult(context, result.data)
+            signInRes.onSuccess { email ->
+                driveStatus = NotesBackupManager.getStatus(context)
+                isDriveBusy = true
                 backupScope.launch {
-                    val res = withContext(Dispatchers.IO) {
+                    val syncSummary = withContext(Dispatchers.IO) {
                         val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                        NotesBackupManager.importNotesFromUri(context, uri, dao)
+                        val restore = NotesBackupManager.restoreAndMergeFromDrive(context, dao)
+                        val upload = NotesBackupManager.syncToDrive(context, dao)
+                        restore to upload
                     }
-                    isBackupBusy = false
-                    res.onSuccess { imp ->
-                        val msg = "Imported ${imp.importedCount} new note(s) (${imp.totalInFile} in file)"
-                        backupStatusText = msg
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }.onFailure { err ->
-                        Toast.makeText(context, "Import failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
-                    }
+                    isDriveBusy = false
+                    driveStatus = NotesBackupManager.getStatus(context)
+                    val restored = syncSummary.first.getOrNull()?.importedCount ?: 0
+                    val total = syncSummary.second.getOrNull() ?: 0
+                    val msg = "Connected $email • Restored $restored, synced $total note(s)"
+                    driveStatusMessage = msg
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
+            }.onFailure { err ->
+                driveStatusMessage = "Google Sign-In failed: ${err.localizedMessage}"
+                Toast.makeText(context, driveStatusMessage, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -1787,134 +1993,98 @@ fun SmartDotScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Notes Backup & Restore (JSON)",
+                    text = "Google Drive Auto-Sync (Floating Notes)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF8FAFC)
                 )
+                val infoText = driveStatusMessage ?: if (driveStatus.signedIn) {
+                    "Auto-sync active for ${driveStatus.accountEmail ?: "Google Account"}. Every note edit, pin, or delete syncs automatically to Drive appDataFolder."
+                } else {
+                    "Sign in once with Google to automatically back up and restore all Floating Notes to your Google Drive appDataFolder."
+                }
                 Text(
-                    text = backupStatusText
-                        ?: "Export Floating Notes to Documents/${NotesBackupManager.BACKUP_FILE_NAME}, restore from JSON, or share directly to Google Drive or Gmail.",
+                    text = infoText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (backupStatusText != null) Color(0xFF34D399) else Color(0xFF94A3B8),
+                    color = if (driveStatus.signedIn || driveStatusMessage != null) Color(0xFF34D399) else Color(0xFF94A3B8),
                     modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                if (!driveStatus.signedIn) {
                     Button(
                         onClick = {
-                            isBackupBusy = true
-                            backupScope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                    NotesBackupManager.exportNotesToDocuments(context, dao)
-                                }
-                                isBackupBusy = false
-                                res.onSuccess { exp ->
-                                    val msg = "Exported ${exp.count} note(s) to ${exp.locationLabel}"
-                                    backupStatusText = msg
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(context, "Export failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
-                                }
+                            runCatching {
+                                googleDriveSignInLauncher.launch(NotesBackupManager.createSignInIntent(context))
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Unable to launch Google Sign-In: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        enabled = !isBackupBusy,
+                        enabled = !isDriveBusy,
                         colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
-                            .testTag("btn_notes_export_json")
+                            .testTag("btn_google_drive_signin")
                     ) {
-                        Text("Export JSON", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Sign in with Google (Auto-Sync Notes to Drive)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
-
-                    OutlinedButton(
-                        onClick = {
-                            isBackupBusy = true
-                            backupScope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                    NotesBackupManager.importNotesFromDocuments(context, dao)
-                                }
-                                isBackupBusy = false
-                                res.onSuccess { imp ->
-                                    val msg = "Restored ${imp.importedCount} new note(s) from Documents"
-                                    backupStatusText = msg
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(context, err.localizedMessage ?: "Restore failed", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        enabled = !isBackupBusy,
-                        border = BorderStroke(1.dp, accentParseColor),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accentParseColor),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("btn_notes_restore_docs")
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Restore Docs", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        },
-                        enabled = !isBackupBusy,
-                        border = BorderStroke(1.dp, Color(0xFF475569)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE2E8F0)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("btn_notes_import_file")
-                    ) {
-                        Text("Import File...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            isBackupBusy = true
-                            backupScope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                    NotesBackupManager.createShareBackupIntent(context, dao)
+                        Button(
+                            onClick = {
+                                isDriveBusy = true
+                                backupScope.launch {
+                                    val syncOutcome = withContext(Dispatchers.IO) {
+                                        val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                        val restored = NotesBackupManager.restoreAndMergeFromDrive(context, dao)
+                                        val uploaded = NotesBackupManager.syncToDrive(context, dao)
+                                        restored to uploaded
+                                    }
+                                    isDriveBusy = false
+                                    driveStatus = NotesBackupManager.getStatus(context)
+                                    syncOutcome.second.onSuccess { count ->
+                                        val imported = syncOutcome.first.getOrNull()?.importedCount ?: 0
+                                        val msg = "Synced $count note(s) to Google Drive ($imported restored)"
+                                        driveStatusMessage = msg
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "Sync failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                                isBackupBusy = false
-                                res.onSuccess { shareIntent ->
-                                    runCatching { context.startActivity(shareIntent) }
-                                        .onFailure {
-                                            Toast.makeText(context, "No share app available.", Toast.LENGTH_SHORT).show()
-                                        }
-                                }.onFailure { err ->
-                                    Toast.makeText(context, "Share failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = !isDriveBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_drive_sync_now")
+                        ) {
+                            Text("Sync Now", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                NotesBackupManager.signOut(context) {
+                                    driveStatus = NotesBackupManager.getStatus(context)
+                                    driveStatusMessage = "Signed out from Google Drive Auto-Sync."
                                 }
-                            }
-                        },
-                        enabled = !isBackupBusy,
-                        border = BorderStroke(1.dp, Color(0xFF34D399)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF34D399)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("btn_notes_share_backup")
-                    ) {
-                        Text("Share / Drive", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            },
+                            enabled = !isDriveBusy,
+                            border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_drive_sign_out")
+                        ) {
+                            Text("Sign Out", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -2666,7 +2836,7 @@ private data class MeshSize(val w: Int, val h: Int, val r: Int, val c: Int)
 // Package Level Utilities for Customizable Floating Assistant
 // -------------------------------------------------------------
 private fun getShortcutsList(prefs: android.content.SharedPreferences): List<String> {
-    val defaultString = "home,back,recent_apps,screenshot,flashlight,wifi,bluetooth,open_app_drawer,settings,calculator,chrome"
+    val defaultString = "home,back,recent_apps,floating_viewer,flashlight,screen_copy,accessibility_settings,google_ai_mode,floating_browser,floating_music,chrome,floating_youtube,floating_meta_ai,floating_facebook,chatgpt,floating_notes,black_screen_mode,floating_whatsapp"
     val saved = prefs.getString("shortcuts_list", defaultString) ?: defaultString
     if (saved.isEmpty()) return emptyList()
     return saved.split(",")
@@ -2699,9 +2869,12 @@ private fun saveShortcutsList(prefs: android.content.SharedPreferences, list: Li
 
 private fun getShortcutAction(index: Int, prefs: android.content.SharedPreferences): String {
     val defaults = listOf(
-        "home", "back", "recent_apps", "screenshot", 
-        "flashlight", "wifi", "bluetooth", "open_app_drawer", 
-        "settings", "calculator", "chrome"
+        "home", "back", "recent_apps",
+        "floating_viewer", "flashlight", "screen_copy",
+        "accessibility_settings", "google_ai_mode", "floating_browser",
+        "floating_music", "chrome", "floating_youtube",
+        "floating_meta_ai", "floating_facebook", "chatgpt",
+        "floating_notes", "black_screen_mode", "floating_whatsapp"
     )
     return prefs.getString("shortcut_$index", defaults.getOrElse(index) { "settings" }) ?: "settings"
 }

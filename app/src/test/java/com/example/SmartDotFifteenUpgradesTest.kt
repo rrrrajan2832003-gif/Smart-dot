@@ -125,12 +125,9 @@ class SmartDotFifteenUpgradesTest {
     }
 
     @Test
-    fun `Upgrade 3 - Floating Notes has Pin sorting, Room v2 to v3 migration, JSON Backup export import, and Backup card`() {
+    fun `Upgrade 3 - Floating Notes has Pin sorting, Room v2 to v3 migration, Google Drive Sync card, and Floating Notes menu`() {
         composeRule.onNodeWithTag("notes_backup_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_notes_export_json").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_notes_restore_docs").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_notes_import_file").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_notes_share_backup").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_google_drive_signin").performScrollTo().assertIsDisplayed()
 
         // Test JSON serialization/parsing round-trip
         val sample = listOf(
@@ -181,33 +178,12 @@ class SmartDotFifteenUpgradesTest {
             val sorted = runBlocking { dao.getAllNotesSnapshot() }
             assertEquals("Pinned note must sort above unpinned newer note", notesAfterMigration[0].id, sorted[0].id)
             assertEquals(secondId, sorted[1].id)
-            // Verify NotesBackupManager export + deduplicated restore + share intent
-            val exportRes = runBlocking { NotesBackupManager.exportNotesToDocuments(appContext, dao) }
-            assertTrue("Export to Documents must succeed", exportRes.isSuccess)
-            val exp = exportRes.getOrThrow()
-            assertEquals(2, exp.count)
-            assertNotNull("Share FileProvider URI should be created", exp.shareUri)
-
-            // Re-importing same backup should deduplicate and import 0 duplicates
-            val dupImport = runBlocking { NotesBackupManager.importNotesFromDocuments(appContext, dao) }
-            assertTrue(dupImport.isSuccess)
-            assertEquals(0, dupImport.getOrThrow().importedCount)
-
-            // Delete 1 note, then restore -> should recover exactly 1 note
-            runBlocking { dao.deleteNoteById(secondId) }
-            val restoreRes = runBlocking { NotesBackupManager.importNotesFromDocuments(appContext, dao) }
-            assertTrue(restoreRes.isSuccess)
-            assertEquals(1, restoreRes.getOrThrow().importedCount)
-
-            val shareIntentRes = runBlocking { NotesBackupManager.createShareBackupIntent(appContext, dao) }
-            assertTrue(shareIntentRes.isSuccess)
-            assertEquals(Intent.ACTION_CHOOSER, shareIntentRes.getOrThrow().action)
         } finally {
             migratedDb.close()
             appContext.deleteDatabase(dbName)
         }
 
-        // Verify Floating Notes window has compact Save button and JSON Backup / Share menu items
+        // Verify Floating Notes window has compact Save button and Google Drive Auto-Sync menu item
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val fwm = FloatingWindowManager(appContext, wm)
         val scope = CoroutineScope(Dispatchers.Main + Job())
@@ -218,10 +194,7 @@ class SmartDotFifteenUpgradesTest {
             fabAdd.performClick()
             val saveBtn = win.rootView.findViewWithTag<TextView>("fw_notes_save")
             assertNotNull("Compact bottom-right Save button must exist", saveBtn)
-            assertNotNull("Export JSON menu item must exist", win.rootView.findViewWithTag<View>("fw_notes_menu_export_json"))
-            assertNotNull("Restore JSON menu item must exist", win.rootView.findViewWithTag<View>("fw_notes_menu_import_json"))
-            assertNotNull("Pick JSON File menu item must exist", win.rootView.findViewWithTag<View>("fw_notes_menu_pick_json"))
-            assertNotNull("Share / Drive menu item must exist", win.rootView.findViewWithTag<View>("fw_notes_menu_share_backup"))
+            assertNotNull("Google Drive Sync menu item must exist", win.rootView.findViewWithTag<View>("fw_notes_menu_drive_sync"))
 
             // Verify FloatingService Notes tab uses Button for btn_save_note
             val popupView = LayoutInflater.from(appContext).inflate(R.layout.floating_popup_layout, null)

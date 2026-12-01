@@ -282,6 +282,17 @@ class FloatingWindowManager(
             onBottomSwipeDownMaximize = {
                 managedRef?.let { toggleMaximize(it) }
             }
+            isMaximizedProvider = { managedRef?.isMaximized == true }
+            onMaximizedRestoreGesture = {
+                managedRef?.let { m ->
+                    if (m.isMaximized) toggleMaximize(m)
+                }
+            }
+            onBottomLeftDiagonalShrink = {
+                managedRef?.let { m ->
+                    minimizeToBubble(m, EdgeDockSide.LEFT)
+                }
+            }
             onWindowBackKey = {
                 val m = managedRef
                 if (m != null) {
@@ -1023,9 +1034,13 @@ class FloatingWindowManager(
         managed.isMinimized = false
         if (wasEdgeDocked) {
             val scrW = context.resources.displayMetrics.widthPixels
-            val maxX = (scrW - managed.layoutParams.width - 8).coerceAtLeast(8)
-            managed.layoutParams.x = managed.layoutParams.x.coerceIn((12 * density).toInt(), maxX)
-            managed.savedBounds.x = managed.layoutParams.x
+            if (!managed.isMaximized && managed.layoutParams.width > 0) {
+                val maxX = (scrW - managed.layoutParams.width - 8).coerceAtLeast(8)
+                managed.layoutParams.x = managed.layoutParams.x.coerceIn((12 * density).toInt(), maxX)
+                managed.savedBounds.x = managed.layoutParams.x
+            } else if (managed.isMaximized) {
+                managed.layoutParams.x = 0
+            }
             runCatching { windowManager.updateViewLayout(managed.rootView, managed.layoutParams) }
         }
         managed.rootView.visibility = View.VISIBLE

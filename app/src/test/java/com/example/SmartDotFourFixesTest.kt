@@ -141,7 +141,14 @@ class SmartDotFourFixesTest {
         )
 
         try {
-            // 1) Question boxes visible by default: verify preset buttons in 2nd box + dimming on type
+            // Box 1 defaults to OFF while Box 2 defaults to ON; enable Box 1 via eye toggle so we verify both boxes
+            assertFalse(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
+            assertTrue(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
+            composeRule.onNodeWithTag("btn_toggle_question_box_1")
+                .performScrollTo()
+                .performClick()
+            composeRule.waitForIdle()
+            assertTrue(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
             assertTrue(SelectionToolbarHelper.isShowQuestionBoxesEnabled(prefs))
             controller.start()
             waitUntilOverlayVisible(controller)

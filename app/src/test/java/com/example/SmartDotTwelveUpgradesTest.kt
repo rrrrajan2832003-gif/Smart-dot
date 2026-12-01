@@ -223,7 +223,13 @@ class SmartDotTwelveUpgradesTest {
     fun `Upgrade 3 - Independent Box 1 and Box 2 Eye toggles plus 4 editable presets and 5 icon choices`() {
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Toggle Box 1 OFF while leaving Box 2 ON
+        // Box 1 defaults to OFF, Box 2 defaults to ON; verify toggling Box 1 ON then OFF leaves Box 2 ON
+        assertFalse(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
+        composeRule.onNodeWithTag("btn_toggle_question_box_1")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        assertTrue(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
         composeRule.onNodeWithTag("btn_toggle_question_box_1")
             .performScrollTo()
             .performClick()

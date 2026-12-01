@@ -535,56 +535,56 @@ class ScreenTextCopyController(
         val copy = source?.let { runCatching { it.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() }
         if (copy == null) {
             Toast.makeText(context, context.getString(R.string.cutout_save_failed), Toast.LENGTH_SHORT).show()
+            dismissOverlayIfShowing()
             return
         }
-        serviceScope.launch {
-            val uri = try {
-                withContext(Dispatchers.IO) {
-                    SelectionToolbarHelper.copyBitmapToClipboard(
-                        context = context,
-                        bitmap = copy,
-                        clipboardManager = clipboardManager,
-                        fileName = "smartdot_clip_${System.currentTimeMillis()}.png"
-                    )
-                }
-            } finally {
-                runCatching { if (!copy.isRecycled) copy.recycle() }
-            }
-            withContext(Dispatchers.Main.immediate) {
-                Toast.makeText(
-                    context,
-                    if (uri != null) "Image copied to clipboard" else context.getString(R.string.cutout_save_failed),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
+        copyBitmapAndCloseOverlay(copy)
     }
 
     private fun copyCutoutImageToClipboard(boxRect: RectF, viewW: Int, viewH: Int) {
-        val cropped = cropCutoutBitmap(boxRect, viewW, viewH)
-        if (cropped == null) {
+        val source = retainedScreenBitmap?.takeIf { !it.isRecycled }
+        if (source == null) {
             Toast.makeText(context, context.getString(R.string.cutout_save_failed), Toast.LENGTH_SHORT).show()
+            dismissOverlayIfShowing()
             return
         }
+        val isFullScreenBox = viewW > 0 && viewH > 0 &&
+            boxRect.left <= 2f && boxRect.top <= 2f &&
+            boxRect.right >= viewW - 2f && boxRect.bottom >= viewH - 2f
+        val targetBitmap = if (isFullScreenBox) {
+            runCatching { source.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        } else {
+            CircleCutoutAndMediaHelper.cropBitmapToScreenRect(source, boxRect, viewW, viewH)
+        }
+        if (targetBitmap == null) {
+            Toast.makeText(context, context.getString(R.string.cutout_save_failed), Toast.LENGTH_SHORT).show()
+            dismissOverlayIfShowing()
+            return
+        }
+        copyBitmapAndCloseOverlay(targetBitmap)
+    }
+
+    private fun copyBitmapAndCloseOverlay(targetBitmap: Bitmap) {
         serviceScope.launch {
             val uri = try {
                 withContext(Dispatchers.IO) {
                     SelectionToolbarHelper.copyBitmapToClipboard(
                         context = context,
-                        bitmap = cropped,
+                        bitmap = targetBitmap,
                         clipboardManager = clipboardManager,
-                        fileName = "smartdot_cutout_clip_${System.currentTimeMillis()}.png"
+                        fileName = "copied_screen_${System.currentTimeMillis()}.png"
                     )
                 }
             } finally {
-                runCatching { if (!cropped.isRecycled) cropped.recycle() }
+                runCatching { if (!targetBitmap.isRecycled) targetBitmap.recycle() }
             }
             withContext(Dispatchers.Main.immediate) {
                 Toast.makeText(
                     context,
-                    if (uri != null) "Image copied to clipboard" else context.getString(R.string.cutout_save_failed),
+                    if (uri != null) "Image Copied to Clipboard" else context.getString(R.string.cutout_save_failed),
                     Toast.LENGTH_SHORT
                 ).show()
+                dismissOverlayIfShowing()
             }
         }
     }
