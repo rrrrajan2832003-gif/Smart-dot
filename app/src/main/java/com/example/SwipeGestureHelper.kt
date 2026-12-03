@@ -68,7 +68,8 @@ object SwipeGestureHelper {
     }
 
     fun getAssignedAction(prefs: SharedPreferences, direction: SwipeDirection): String {
-        return prefs.getString(direction.prefKey, "none") ?: "none"
+        val fallback = if (direction == SwipeDirection.SWIPE_LEFT) "screen_copy" else "none"
+        return prefs.getString(direction.prefKey, fallback) ?: fallback
     }
 
     fun setAssignedAction(prefs: SharedPreferences, direction: SwipeDirection, actionId: String) {

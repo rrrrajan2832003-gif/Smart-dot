@@ -366,11 +366,13 @@ class InlineTextOverlayController(
         val btnWordPreset1 = root.findViewById<ImageButton>(R.id.btn_word_preset_1)
         val btnWordPreset2 = root.findViewById<ImageButton>(R.id.btn_word_preset_2)
         val btnWordSend = root.findViewById<ImageButton>(R.id.btn_word_ai_send)
+        val btnWordClear = root.findViewById<ImageButton>(R.id.btn_word_ai_clear)
         val wordBrowserAiRow = root.findViewById<LinearLayout>(R.id.inline_word_browser_ai_row)
         val etWordBrowserAiQuestion = root.findViewById<EditText>(R.id.et_word_browser_ai_question)
         val btnWordBrowserPreset1 = root.findViewById<ImageButton>(R.id.btn_word_browser_preset_1)
         val btnWordBrowserPreset2 = root.findViewById<ImageButton>(R.id.btn_word_browser_preset_2)
         val btnWordBrowserAiSend = root.findViewById<ImageButton>(R.id.btn_word_browser_ai_send)
+        val btnWordBrowserAiClear = root.findViewById<ImageButton>(R.id.btn_word_browser_ai_clear)
         val wordTranslateBubble = root.findViewById<LinearLayout>(R.id.inline_word_translate_bubble)
         val tvWordTranslated = root.findViewById<TextView>(R.id.tv_inline_word_translated_text)
         val btnCopyTranslated = root.findViewById<TextView>(R.id.btn_inline_word_translate_copy)
@@ -383,12 +385,14 @@ class InlineTextOverlayController(
         val btnCutoutPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_1)
         val btnCutoutPreset2 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_2)
         val btnCutoutSend = root.findViewById<ImageButton>(R.id.btn_cutout_ai_send)
+        val btnCutoutClear = root.findViewById<ImageButton>(R.id.btn_cutout_ai_clear)
         val btnCutoutClose = root.findViewById<ImageButton>(R.id.btn_cutout_close)
         val cutoutBrowserAiRow = root.findViewById<LinearLayout>(R.id.inline_cutout_browser_ai_row)
         val etCutoutBrowserAiQuestion = root.findViewById<EditText>(R.id.et_cutout_browser_ai_question)
         val btnCutoutBrowserPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_browser_preset_1)
         val btnCutoutBrowserPreset2 = root.findViewById<ImageButton>(R.id.btn_cutout_browser_preset_2)
         val btnCutoutBrowserAiSend = root.findViewById<ImageButton>(R.id.btn_cutout_browser_ai_send)
+        val btnCutoutBrowserAiClear = root.findViewById<ImageButton>(R.id.btn_cutout_browser_ai_clear)
 
         selectionView = selView
         controlsPillView = controlsPill
@@ -506,6 +510,35 @@ class InlineTextOverlayController(
         btnCutoutBrowserAiSend.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
         btnCutoutClose.setColorFilter(Color.parseColor("#CBD5E1"), PorterDuff.Mode.SRC_IN)
 
+        fun styleClearButton(btn: ImageButton?, hasText: Boolean) {
+            btn?.setColorFilter(
+                if (hasText) Color.parseColor("#F8FAFC") else Color.parseColor("#94A3B8"),
+                PorterDuff.Mode.SRC_IN
+            )
+            btn?.alpha = if (hasText) 1f else 0.65f
+        }
+        styleClearButton(btnWordClear, !etWordQuestion.text.isNullOrEmpty())
+        styleClearButton(btnWordBrowserAiClear, !etWordBrowserAiQuestion.text.isNullOrEmpty())
+        styleClearButton(btnCutoutClear, !etCutoutQuestion.text.isNullOrEmpty())
+        styleClearButton(btnCutoutBrowserAiClear, !etCutoutBrowserAiQuestion.text.isNullOrEmpty())
+
+        btnWordClear?.setOnClickListener {
+            etWordQuestion.setText("")
+            etWordQuestion.requestFocus()
+        }
+        btnWordBrowserAiClear?.setOnClickListener {
+            etWordBrowserAiQuestion.setText("")
+            etWordBrowserAiQuestion.requestFocus()
+        }
+        btnCutoutClear?.setOnClickListener {
+            etCutoutQuestion.setText("")
+            etCutoutQuestion.requestFocus()
+        }
+        btnCutoutBrowserAiClear?.setOnClickListener {
+            etCutoutBrowserAiQuestion.setText("")
+            etCutoutBrowserAiQuestion.requestFocus()
+        }
+
         fun stylePresetButtons(btn1: ImageButton, btn2: ImageButton, enabled: Boolean) {
             btn1.isEnabled = enabled
             btn2.isEnabled = enabled
@@ -526,6 +559,7 @@ class InlineTextOverlayController(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 stylePresetButtons(btnWordPreset1, btnWordPreset2, enabled = s.isNullOrBlank())
+                styleClearButton(btnWordClear, !s.isNullOrEmpty())
             }
         })
         etWordBrowserAiQuestion.addTextChangedListener(object : TextWatcher {
@@ -533,6 +567,7 @@ class InlineTextOverlayController(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 stylePresetButtons(btnWordBrowserPreset1, btnWordBrowserPreset2, enabled = s.isNullOrBlank())
+                styleClearButton(btnWordBrowserAiClear, !s.isNullOrEmpty())
             }
         })
         etCutoutQuestion.addTextChangedListener(object : TextWatcher {
@@ -540,6 +575,7 @@ class InlineTextOverlayController(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 stylePresetButtons(btnCutoutPreset1, btnCutoutPreset2, enabled = s.isNullOrBlank())
+                styleClearButton(btnCutoutClear, !s.isNullOrEmpty())
             }
         })
         etCutoutBrowserAiQuestion.addTextChangedListener(object : TextWatcher {
@@ -547,6 +583,7 @@ class InlineTextOverlayController(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 stylePresetButtons(btnCutoutBrowserPreset1, btnCutoutBrowserPreset2, enabled = s.isNullOrBlank())
+                styleClearButton(btnCutoutBrowserAiClear, !s.isNullOrEmpty())
             }
         })
 

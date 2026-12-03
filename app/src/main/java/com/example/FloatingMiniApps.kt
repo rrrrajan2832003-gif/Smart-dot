@@ -19,9 +19,6 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.util.TypedValue
@@ -196,12 +193,7 @@ object FloatingMiniApps {
         })();
     """.trimIndent()
 
-    internal var customSongSpeechHook: ((
-        onRms: (Float) -> Unit,
-        onPartial: (String) -> Unit,
-        onResult: (String) -> Unit,
-        onError: (String) -> Unit
-    ) -> (() -> Unit))? = null
+    internal const val SONG_RECOGNIZER_URL = "https://www.aha-music.com/identify-songs-music-recognition-online"
 
     private var activeYouTubeQueryLoader: ((query: String, autoPlay: Boolean) -> Unit)? = null
 
@@ -486,6 +478,11 @@ object FloatingMiniApps {
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgentString = META_AI_USER_AGENT
         }
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
+        webView.isLongClickable = true
+        webView.isHapticFeedbackEnabled = true
+        webView.setOnLongClickListener(null)
         runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
@@ -583,6 +580,11 @@ object FloatingMiniApps {
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgentString = if (desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
         }
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
+        webView.isLongClickable = true
+        webView.isHapticFeedbackEnabled = true
+        webView.setOnLongClickListener(null)
         runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
@@ -1119,6 +1121,40 @@ object FloatingMiniApps {
                     1f
                 )
             }
+            var currentSelectedWebText = ""
+            val copySelectionPill = TextView(context).apply {
+                tag = "fw_webview_copy_pill"
+                text = "📋 Copy"
+                contentDescription = "Copy selected text"
+                textSize = 12f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.BLACK)
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+                elevation = dp(context, 8f).toFloat()
+                setPadding(dp(context, 14f), dp(context, 7f), dp(context, 14f), dp(context, 7f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(context, 18f).toFloat()
+                    setColor(accentColor)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                ).apply {
+                    topMargin = dp(context, 8f)
+                }
+            }
+            val handleWebSelectionChanged: (String) -> Unit = { selected ->
+                currentSelectedWebText = selected.trim()
+                if (currentSelectedWebText.isNotEmpty()) {
+                    copySelectionPill.visibility = View.VISIBLE
+                    copySelectionPill.bringToFront()
+                } else {
+                    copySelectionPill.visibility = View.GONE
+                }
+            }
             val tabsStrip = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1509,7 +1545,8 @@ object FloatingMiniApps {
                     },
                     onProgressChanged = { pct ->
                         if (newIdx == activeTabIdx) updateLoadingProgress(pct)
-                    }
+                    },
+                    onSelectionChanged = handleWebSelectionChanged
                 )
                 tabs.add(BrowserTab("Tab ${newIdx + 1}", wv, url))
                 webHost.addView(
@@ -1519,7 +1556,9 @@ object FloatingMiniApps {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
+                copySelectionPill.bringToFront()
                 activeTabIdx = newIdx
+                handleWebSelectionChanged("")
                 tabs.forEachIndexed { j, t ->
                     t.webView.visibility = if (j == activeTabIdx) View.VISIBLE else View.GONE
                 }
@@ -1555,6 +1594,7 @@ object FloatingMiniApps {
                         }
                         setOnClickListener {
                             activeTabIdx = idx
+                            handleWebSelectionChanged("")
                             tabs.forEachIndexed { j, t ->
                                 t.webView.visibility = if (j == activeTabIdx) View.VISIBLE else View.GONE
                             }
@@ -1817,7 +1857,8 @@ object FloatingMiniApps {
                     },
                     onProgressChanged = { pct ->
                         if (activeTabIdx == 0) updateLoadingProgress(pct)
-                    }
+                    },
+                    onSelectionChanged = handleWebSelectionChanged
                 )
             } else {
                 createBrowserWebView(
@@ -1842,11 +1883,25 @@ object FloatingMiniApps {
                     },
                     onProgressChanged = { pct ->
                         if (activeTabIdx == 0) updateLoadingProgress(pct)
-                    }
+                    },
+                    onSelectionChanged = handleWebSelectionChanged
                 )
             }
             firstWebView.visibility = View.VISIBLE
             tabs.add(BrowserTab(if (isMetaAiStart) "Meta AI" else "Tab 1", firstWebView, startUrl))
+            copySelectionPill.setOnClickListener {
+                val clipText = currentSelectedWebText.trim()
+                if (clipText.isNotEmpty()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
+                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                }
+                handleWebSelectionChanged("")
+                tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
+                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
+                    null
+                )
+            }
             webHost.addView(
                 firstWebView,
                 FrameLayout.LayoutParams(
@@ -1854,6 +1909,8 @@ object FloatingMiniApps {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             )
+            webHost.addView(copySelectionPill)
+            copySelectionPill.bringToFront()
             val targetStartUrl = if (isProxyModeEnabled) wrapUrlWithWebProxy(startUrl) else startUrl
             val alreadyLoadedCached = suppliedCached != null &&
                 !isProxyModeEnabled &&
@@ -1948,7 +2005,8 @@ object FloatingMiniApps {
                             },
                             onProgressChanged = { pct ->
                                 if (tabIdxSnapshot == activeTabIdx) updateLoadingProgress(pct)
-                            }
+                            },
+                            onSelectionChanged = handleWebSelectionChanged
                         )
                         reqWv.visibility = View.VISIBLE
                         activeTab.webView = reqWv
@@ -1959,7 +2017,9 @@ object FloatingMiniApps {
                                 FrameLayout.LayoutParams.MATCH_PARENT
                             )
                         )
+                        copySelectionPill.bringToFront()
                     }
+                    handleWebSelectionChanged("")
                     allowProgressBar = false
                     progressBar.visibility = View.GONE
                     val loadedUrl = reqWv.url?.takeIf { it.isNotBlank() && it != "about:blank" }
@@ -1998,7 +2058,8 @@ object FloatingMiniApps {
                         },
                         onProgressChanged = { pct ->
                             if (tabIdxSnapshot == activeTabIdx) updateLoadingProgress(pct)
-                        }
+                        },
+                        onSelectionChanged = handleWebSelectionChanged
                     )
                     configureMetaAiWebViewSettings(metaWv)
                     metaWv.visibility = View.VISIBLE
@@ -2011,9 +2072,12 @@ object FloatingMiniApps {
                             FrameLayout.LayoutParams.MATCH_PARENT
                         )
                     )
+                    copySelectionPill.bringToFront()
+                    handleWebSelectionChanged("")
                     loadUrlInActiveTab(normalized, showProgress = true)
                     renderTabsStrip()
                 } else {
+                    handleWebSelectionChanged("")
                     loadUrlInActiveTab(normalized, showProgress = !navReq.skipInitialReload)
                 }
             }
@@ -2210,6 +2274,39 @@ object FloatingMiniApps {
                 wv.setInitialScale(if (desktop) 65 else 100)
             }
 
+            val socialHost = FrameLayout(context).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            var socialSelectedText = ""
+            val socialCopyPill = TextView(context).apply {
+                tag = "fw_webview_copy_pill"
+                text = "📋 Copy"
+                contentDescription = "Copy selected text"
+                textSize = 12f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.BLACK)
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+                elevation = dp(context, 8f).toFloat()
+                setPadding(dp(context, 14f), dp(context, 7f), dp(context, 14f), dp(context, 7f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(context, 18f).toFloat()
+                    setColor(accentColor)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                ).apply {
+                    topMargin = dp(context, 8f)
+                }
+            }
+            val mainHandler = Handler(Looper.getMainLooper())
+
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_social_webview_$appId"
                 configureWebViewCommon(context, this, desktopMode = isDesktopMode)
@@ -2217,6 +2314,18 @@ object FloatingMiniApps {
                 if (appId == "whatsapp") {
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
                 }
+                addJavascriptInterface(
+                    SelectionCopyBridge(mainHandler) { sel ->
+                        socialSelectedText = sel.trim()
+                        if (socialSelectedText.isNotEmpty()) {
+                            socialCopyPill.visibility = View.VISIBLE
+                            socialCopyPill.bringToFront()
+                        } else {
+                            socialCopyPill.visibility = View.GONE
+                        }
+                    },
+                    "SmartDotSelectionBridge"
+                )
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
@@ -2225,6 +2334,7 @@ object FloatingMiniApps {
                             addBrowserHistory(context, view?.title ?: spec.title, url)
                         }
                         runCatching { CookieManager.getInstance().flush() }
+                        view?.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
                         if (pendingMetaAiTrigger && view != null && url?.contains("whatsapp.com", ignoreCase = true) == true) {
                             val js = getWhatsAppMetaAiOpenScript()
                             view.evaluateJavascript(js) { res ->
@@ -2258,6 +2368,22 @@ object FloatingMiniApps {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             }
+            socialCopyPill.setOnClickListener {
+                val clipText = socialSelectedText.trim()
+                if (clipText.isNotEmpty()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
+                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                }
+                socialSelectedText = ""
+                socialCopyPill.visibility = View.GONE
+                webView.evaluateJavascript(
+                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
+                    null
+                )
+            }
+            socialHost.addView(webView)
+            socialHost.addView(socialCopyPill)
 
             managed.onBackPressed = {
                 if (webView.canGoBack()) {
@@ -2348,7 +2474,7 @@ object FloatingMiniApps {
                     webView.destroy()
                 }
             }
-            webView to cleanup
+            socialHost to cleanup
         }
         if (alreadyOpen && !overrideUrl.isNullOrBlank() && managedWin != null) {
             managedWin.updateTitle(targetTitle)
@@ -2693,6 +2819,46 @@ object FloatingMiniApps {
         fun getClipboardImageBase64(): String = readClipboardImageBase64(context).orEmpty()
     }
 
+    internal val WEB_SELECTION_COPY_LISTENER_JS = """
+        (function() {
+            if (window.__smartDotSelListenerInstalled) return;
+            window.__smartDotSelListenerInstalled = true;
+            var lastText = '';
+            function notifySelection() {
+                try {
+                    var sel = window.getSelection ? window.getSelection().toString() : '';
+                    var clean = sel ? sel.trim() : '';
+                    if (clean !== lastText) {
+                        lastText = clean;
+                        if (window.SmartDotSelectionBridge) {
+                            window.SmartDotSelectionBridge.onSelectionChanged(clean);
+                        }
+                    }
+                } catch (_) {}
+            }
+            document.addEventListener('selectionchange', function() {
+                setTimeout(notifySelection, 40);
+            }, true);
+            document.addEventListener('touchend', function() {
+                setTimeout(notifySelection, 80);
+            }, true);
+            document.addEventListener('mouseup', function() {
+                setTimeout(notifySelection, 60);
+            }, true);
+        })();
+    """.trimIndent()
+
+    private class SelectionCopyBridge(
+        private val mainHandler: Handler,
+        private val selectionCallback: (String) -> Unit
+    ) {
+        @JavascriptInterface
+        fun onSelectionChanged(selectedText: String?) {
+            val text = selectedText?.trim().orEmpty()
+            mainHandler.post { selectionCallback(text) }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private fun createBrowserWebView(
         context: Context,
@@ -2703,7 +2869,8 @@ object FloatingMiniApps {
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
         onUrlFinished: (String) -> Unit = {},
-        onProgressChanged: (Int) -> Unit = {}
+        onProgressChanged: (Int) -> Unit = {},
+        onSelectionChanged: ((String) -> Unit)? = null
     ): WebView {
         return configureBrowserWebViewInstance(
             context = context,
@@ -2715,7 +2882,8 @@ object FloatingMiniApps {
             isAdBlockEnabled = isAdBlockEnabled,
             onTitleChanged = onTitleChanged,
             onUrlFinished = onUrlFinished,
-            onProgressChanged = onProgressChanged
+            onProgressChanged = onProgressChanged,
+            onSelectionChanged = onSelectionChanged
         )
     }
 
@@ -2730,8 +2898,10 @@ object FloatingMiniApps {
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
         onUrlFinished: (String) -> Unit = {},
-        onProgressChanged: (Int) -> Unit = {}
+        onProgressChanged: (Int) -> Unit = {},
+        onSelectionChanged: ((String) -> Unit)? = null
     ): WebView {
+        val mainHandler = Handler(Looper.getMainLooper())
         return webView.apply {
             if (isMetaAiMode && !desktopMode) {
                 configureMetaAiWebViewSettings(this)
@@ -2739,6 +2909,13 @@ object FloatingMiniApps {
                 configureWebViewCommon(context, this, desktopMode = desktopMode)
             }
             addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
+            if (onSelectionChanged != null) {
+                addJavascriptInterface(SelectionCopyBridge(mainHandler, onSelectionChanged), "SmartDotSelectionBridge")
+                val existingUrl = url
+                if (!existingUrl.isNullOrBlank() && existingUrl != "about:blank") {
+                    evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -2770,6 +2947,7 @@ object FloatingMiniApps {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    onSelectionChanged?.invoke("")
                     onProgressChanged(15)
                 }
 
@@ -2803,6 +2981,7 @@ object FloatingMiniApps {
                     onTitleChanged(view?.title.orEmpty())
                     runCatching { CookieManager.getInstance().flush() }
                     view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
+                    view?.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
                     if (isAdBlockEnabled() && view != null && url?.contains("youtube.com", ignoreCase = true) == true) {
                         view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
                     }
@@ -3095,11 +3274,99 @@ object FloatingMiniApps {
         }
     }
 
+    internal val SONG_RECOGNIZER_JS = """
+        (function() {
+            if (window.__smartDotSongObserverInstalled) return;
+            window.__smartDotSongObserverInstalled = true;
+            var autoTapped = false;
+            var ignoredTerms = [
+                'aha music', 'identify songs', 'song identifier', 'browser', 'extension',
+                'microphone', 'listening', 'start', 'privacy', 'cookie', 'download', 'chrome'
+            ];
+            function isIgnoredText(t) {
+                var low = t.toLowerCase();
+                if (low.length < 3 || low.length > 110) return true;
+                for (var i = 0; i < ignoredTerms.length; i++) {
+                    if (low.indexOf(ignoredTerms[i]) !== -1) return true;
+                }
+                return false;
+            }
+            function tryTapListen() {
+                if (autoTapped) return;
+                var btns = document.querySelectorAll(
+                    'button[class*="record" i], button[id*="record" i], button[class*="listen" i], [aria-label*="identify" i], [aria-label*="record" i], .record-btn, #recordBtn'
+                );
+                if (btns.length > 0) {
+                    autoTapped = true;
+                    try { btns[0].click(); } catch (_) {}
+                    if (window.SmartDotSongBridge) {
+                        window.SmartDotSongBridge.onListeningState('Listening to music audio...');
+                    }
+                }
+            }
+            function scanSongResult() {
+                var nodes = document.querySelectorAll(
+                    '.song-title, .track-title, .result-title, [class*="song-name"], [class*="track-name"], [class*="result"] h1, [class*="result"] h2, [class*="result"] h3'
+                );
+                for (var i = 0; i < nodes.length; i++) {
+                    var txt = (nodes[i].textContent || '').trim();
+                    if (txt && !isIgnoredText(txt)) {
+                        var artistEl = document.querySelector('.song-artist, .artist-name, [class*="artist"]');
+                        var artist = artistEl ? (artistEl.textContent || '').trim() : '';
+                        var full = (artist && !isIgnoredText(artist) && txt.indexOf(artist) === -1)
+                            ? (txt + ' ' + artist) : txt;
+                        if (window.SmartDotSongBridge) {
+                            window.SmartDotSongBridge.onSongIdentified(full);
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            }
+            setTimeout(tryTapListen, 450);
+            try {
+                var mo = new MutationObserver(function() {
+                    tryTapListen();
+                    scanSongResult();
+                });
+                mo.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true });
+            } catch (_) {}
+            setInterval(function() {
+                tryTapListen();
+                scanSongResult();
+            }, 900);
+        })();
+    """.trimIndent()
+
+    internal class SongRecognitionBridge(
+        private val mainHandler: Handler,
+        private val onState: (String) -> Unit,
+        private val onIdentified: (String) -> Unit
+    ) {
+        @JavascriptInterface
+        fun onListeningState(state: String?) {
+            val clean = state?.trim().orEmpty()
+            if (clean.isNotEmpty()) {
+                mainHandler.post { onState(clean) }
+            }
+        }
+
+        @JavascriptInterface
+        fun onSongIdentified(songTitleAndArtist: String?) {
+            val clean = songTitleAndArtist?.trim().orEmpty()
+            if (clean.isNotEmpty()) {
+                mainHandler.post { onIdentified(clean) }
+            }
+        }
+    }
+
     /**
-     * 100% In-App Floating Song Listener using headless SpeechRecognizer + animated waveform bars.
-     * Never launches an external Google App Activity; recognized lyrics/title load directly inside
-     * SmartDot's Floating YouTube Window and auto-play the top result.
+     * 100% In-App Floating Song Listener using true audio-listening WebView (AHA Music) with
+     * RESOURCE_AUDIO_CAPTURE mic permission auto-grant + waveform card. Never launches any
+     * external Google App Activity; recognized song titles immediately open & auto-play in
+     * SmartDot's Floating YouTube window.
      */
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     @JvmOverloads
     fun openFloatingSongListener(
         context: Context,
@@ -3115,8 +3382,8 @@ object FloatingMiniApps {
             iconRes = android.R.drawable.ic_btn_speak_now,
             requiresTextInput = false
         ) { managed ->
-            val compactW = (272 * density).toInt().coerceAtMost((context.resources.displayMetrics.widthPixels * 0.86f).toInt())
-            val compactH = (224 * density).toInt()
+            val compactW = (300 * density).toInt().coerceAtMost((context.resources.displayMetrics.widthPixels * 0.90f).toInt())
+            val compactH = (340 * density).toInt()
             managed.layoutParams.width = compactW
             managed.layoutParams.height = compactH
             managed.savedBounds.width = compactW
@@ -3132,21 +3399,16 @@ object FloatingMiniApps {
                 tag = "fw_song_listener_root"
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding((14 * density).toInt(), (12 * density).toInt(), (14 * density).toInt(), (10 * density).toInt())
+                setPadding((10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt())
             }
 
-            val micIconBg = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(46, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
-                setStroke((2f * density).toInt(), accentColor)
-            }
-            val micIcon = ImageView(context).apply {
-                layoutParams = LinearLayout.LayoutParams((44 * density).toInt(), (44 * density).toInt())
-                setPadding((10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt(), (10 * density).toInt())
-                setImageResource(android.R.drawable.ic_btn_speak_now)
-                setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
-                background = micIconBg
-                contentDescription = "Listening microphone"
+            val topStatusRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = (6 * density).toInt() }
             }
 
             val waveRow = LinearLayout(context).apply {
@@ -3155,10 +3417,10 @@ object FloatingMiniApps {
                 gravity = Gravity.CENTER
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (32 * density).toInt()
-                ).apply { topMargin = (8 * density).toInt() }
+                    (24 * density).toInt()
+                ).apply { marginEnd = (8 * density).toInt() }
             }
-            val baseHeights = intArrayOf(10, 18, 28, 18, 10)
+            val baseHeights = intArrayOf(8, 14, 22, 14, 8)
             val waveBars = List(5) { idx ->
                 View(context).apply {
                     background = GradientDrawable().apply {
@@ -3167,95 +3429,46 @@ object FloatingMiniApps {
                         setColor(accentColor)
                     }
                     layoutParams = LinearLayout.LayoutParams(
-                        (5 * density).toInt(),
+                        (4 * density).toInt(),
                         (baseHeights[idx] * density).toInt()
                     ).apply {
-                        marginStart = (3 * density).toInt()
-                        marginEnd = (3 * density).toInt()
+                        marginStart = (2 * density).toInt()
+                        marginEnd = (2 * density).toInt()
                     }
                     waveRow.addView(this)
                 }
             }
 
+            val statusCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
             val tvStatus = TextView(context).apply {
                 tag = "fw_song_status"
-                text = "Listening to song / hum..."
-                textSize = 13f
+                text = "Listening for nearby music..."
+                textSize = 12.5f
                 setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                 setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = (6 * density).toInt() }
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
             }
-
             val tvPartial = TextView(context).apply {
                 tag = "fw_song_partial"
-                text = "Sing, hum, or play a song nearby"
-                textSize = 11.5f
+                text = "Tap Listen below & hold near playing song"
+                textSize = 10.5f
                 setTextColor(Color.parseColor("#94A3B8"))
-                gravity = Gravity.CENTER
-                maxLines = 2
+                maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = (2 * density).toInt() }
             }
-
-            val btnRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = (10 * density).toInt() }
-            }
-
-            val btnRetry = Button(context).apply {
-                tag = "fw_song_retry"
-                text = "Listen Again"
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#0F172A"))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 10f * density
-                    setColor(accentColor)
-                }
-                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f).apply {
-                    marginEnd = (6 * density).toInt()
-                }
-            }
-
-            val btnCancel = Button(context).apply {
-                tag = "fw_song_cancel"
-                text = "Close"
-                textSize = 11.5f
-                setTextColor(Color.WHITE)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 10f * density
-                    setColor(Color.parseColor("#334155"))
-                }
-                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f)
-            }
-
-            btnRow.addView(btnRetry)
-            btnRow.addView(btnCancel)
-
-            rootCol.addView(micIcon)
-            rootCol.addView(waveRow)
-            rootCol.addView(tvStatus)
-            rootCol.addView(tvPartial)
-            rootCol.addView(btnRow)
+            statusCol.addView(tvStatus)
+            statusCol.addView(tvPartial)
+            topStatusRow.addView(waveRow)
+            topStatusRow.addView(statusCol)
 
             val animHandler = Handler(Looper.getMainLooper())
             var isClosed = false
             var animPhase = 0
-            var rmsLevel = 0.5f
-            var activeRecognizer: SpeechRecognizer? = null
-            var customCancel: (() -> Unit)? = null
+            val rmsLevel = 0.65f
 
             val waveRunnable = object : Runnable {
                 override fun run() {
@@ -3263,7 +3476,7 @@ object FloatingMiniApps {
                     animPhase = (animPhase + 1) % 360
                     waveBars.forEachIndexed { idx, bar ->
                         val pulse = kotlin.math.abs(kotlin.math.sin((animPhase + idx * 32) * 0.14)).toFloat()
-                        val hDp = (8f + (16f * pulse * (0.5f + rmsLevel))).coerceIn(6f, 30f)
+                        val hDp = (6f + (14f * pulse * (0.5f + rmsLevel))).coerceIn(6f, 22f)
                         val lp = bar.layoutParams
                         lp.height = (hDp * density).toInt()
                         bar.layoutParams = lp
@@ -3293,113 +3506,139 @@ object FloatingMiniApps {
                 }
             }
 
-            fun tearDownRecognizer() {
-                runCatching { customCancel?.invoke() }
-                customCancel = null
-                runCatching { activeRecognizer?.destroy() }
-                activeRecognizer = null
+            val songWebView = KeepAliveWebView(context).apply {
+                tag = "fw_song_recognizer_webview"
+                configureWebViewCommon(context, this, desktopMode = false)
+                settings.mediaPlaybackRequiresUserGesture = false
+                addJavascriptInterface(
+                    SongRecognitionBridge(
+                        mainHandler = animHandler,
+                        onState = { st -> tvStatus.text = st },
+                        onIdentified = { song -> handleSongRecognized(song) }
+                    ),
+                    "SmartDotSongBridge"
+                )
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        view?.evaluateJavascript(SONG_RECOGNIZER_JS, null)
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest?) {
+                        if (request == null) return
+                        val audioResources = request.resources.filter {
+                            it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                                it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                        }
+                        if (audioResources.isEmpty()) {
+                            request.deny()
+                            return
+                        }
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasMic) {
+                            request.grant(audioResources.toTypedArray())
+                        } else {
+                            MediaPermissionActivity.launchPermissionPrompt(
+                                context = context,
+                                permissions = arrayOf(Manifest.permission.RECORD_AUDIO)
+                            ) { granted ->
+                                if (granted) {
+                                    request.grant(audioResources.toTypedArray())
+                                } else {
+                                    request.deny()
+                                }
+                            }
+                        }
+                    }
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                ).apply { bottomMargin = (6 * density).toInt() }
             }
 
-            fun beginHeadlessListening() {
-                if (isClosed) return
-                tearDownRecognizer()
-                tvStatus.text = "Listening to song / hum..."
-                tvPartial.text = "Sing, hum, or play a song nearby"
-
-                val hook = customSongSpeechHook
-                if (hook != null) {
-                    customCancel = hook(
-                        { rms -> rmsLevel = (rms / 10f).coerceIn(0.2f, 1.3f) },
-                        { partial -> tvPartial.text = partial },
-                        { result -> handleSongRecognized(result) },
-                        { err ->
-                            tvStatus.text = "No match detected"
-                            tvPartial.text = err
-                        }
-                    )
-                    return
+            val btnRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val btnRetry = Button(context).apply {
+                tag = "fw_song_retry"
+                text = "Listen Again"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#0F172A"))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 10f * density
+                    setColor(accentColor)
                 }
+                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f).apply {
+                    marginEnd = (6 * density).toInt()
+                }
+            }
+            val btnCancel = Button(context).apply {
+                tag = "fw_song_cancel"
+                text = "Close"
+                textSize = 11.5f
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 10f * density
+                    setColor(Color.parseColor("#334155"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f)
+            }
+            btnRow.addView(btnRetry)
+            btnRow.addView(btnCancel)
 
+            rootCol.addView(topStatusRow)
+            rootCol.addView(songWebView)
+            rootCol.addView(btnRow)
+
+            fun startAudioRecognitionWebView() {
+                if (isClosed) return
                 val hasMic = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 if (!hasMic) {
                     tvStatus.text = "Mic permission needed"
-                    tvPartial.text = "Grant Microphone access to find songs"
+                    tvPartial.text = "Grant Microphone access to listen"
                     MediaPermissionActivity.launchPermissionPrompt(
                         context = context,
                         permissions = arrayOf(Manifest.permission.RECORD_AUDIO)
                     ) { granted ->
                         if (!isClosed && granted) {
-                            animHandler.post { beginHeadlessListening() }
+                            animHandler.post { startAudioRecognitionWebView() }
                         }
                     }
                     return
                 }
-
-                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                    tvStatus.text = "Speech service unavailable"
-                    tvPartial.text = "Tap Listen Again to retry"
-                    return
-                }
-
-                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-                activeRecognizer = recognizer
-                recognizer.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        tvStatus.text = "Listening to song / hum..."
-                    }
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {
-                        rmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0.2f, 1.3f)
-                    }
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {
-                        tvStatus.text = "Identifying song..."
-                    }
-                    override fun onError(error: Int) {
-                        tvStatus.text = "Couldn't hear song clearly"
-                        tvPartial.text = "Tap Listen Again to try again"
-                    }
-                    override fun onResults(results: Bundle?) {
-                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val best = matches?.firstOrNull { !it.isNullOrBlank() }?.trim()
-                        if (!best.isNullOrEmpty()) {
-                            handleSongRecognized(best)
-                        } else {
-                            tvStatus.text = "No match detected"
-                            tvPartial.text = "Tap Listen Again to try again"
-                        }
-                    }
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull { !it.isNullOrBlank() }
-                        if (!partial.isNullOrBlank()) {
-                            tvPartial.text = "\"$partial\""
-                        }
-                    }
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-
-                val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-                }
-                recognizer.startListening(recIntent)
+                tvStatus.text = "Listening for nearby music..."
+                tvPartial.text = "Hold device near the playing song"
+                songWebView.loadUrl(SONG_RECOGNIZER_URL)
             }
 
-            btnRetry.setOnClickListener { beginHeadlessListening() }
+            btnRetry.setOnClickListener { startAudioRecognitionWebView() }
             btnCancel.setOnClickListener { manager.closeWindow("floating_song_listener") }
 
-            beginHeadlessListening()
+            startAudioRecognitionWebView()
 
             val cleanup: () -> Unit = {
                 isClosed = true
                 animHandler.removeCallbacksAndMessages(null)
-                tearDownRecognizer()
+                runCatching {
+                    songWebView.stopLoading()
+                    songWebView.destroy()
+                }
             }
             rootCol to cleanup
         }
@@ -3908,6 +4147,21 @@ object FloatingMiniApps {
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
+                            }
+                        }
+                    },
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "drive_send_intent",
+                        label = "📤 Backup & Open in Google Drive",
+                        tag = "fw_notes_menu_drive_intent",
+                        textColor = accentColor
+                    ) {
+                        windowScope.launch {
+                            val notes = withContext(Dispatchers.IO) {
+                                SmartDotDatabase.getDatabase(context).smartDotDao().getAllNotesSnapshot()
+                            }
+                            NotesBackupManager.launchBackupToGoogleDriveApp(context, notes).onFailure { err ->
+                                Toast.makeText(context, "Could not open Google Drive: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }

@@ -1971,15 +1971,21 @@ fun SmartDotScreen(
                     }
                     isDriveBusy = false
                     driveStatus = NotesBackupManager.getStatus(context)
-                    val restored = syncSummary.first.getOrNull()?.importedCount ?: 0
-                    val total = syncSummary.second.getOrNull() ?: 0
-                    val msg = "Connected $email • Restored $restored, synced $total note(s)"
+                    val msg = if (syncSummary.second.isSuccess) {
+                        val restored = syncSummary.first.getOrNull()?.importedCount ?: 0
+                        val total = syncSummary.second.getOrNull() ?: 0
+                        "Connected $email • Restored $restored, synced $total note(s)"
+                    } else {
+                        "Linked $email! Tap 'Backup & Open in Google Drive' to save directly to Drive."
+                    }
                     driveStatusMessage = msg
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
             }.onFailure { err ->
-                driveStatusMessage = "Google Sign-In failed: ${err.localizedMessage}"
-                Toast.makeText(context, driveStatusMessage, Toast.LENGTH_LONG).show()
+                if (result.resultCode == android.app.Activity.RESULT_OK) {
+                    driveStatusMessage = "Unable to select Google account: ${err.localizedMessage}"
+                    Toast.makeText(context, driveStatusMessage, Toast.LENGTH_LONG).show()
+                }
             }
         }
 
@@ -1993,15 +1999,15 @@ fun SmartDotScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Google Drive Auto-Sync (Floating Notes)",
+                    text = "Google Drive Backup & Sync (Floating Notes)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF8FAFC)
                 )
                 val infoText = driveStatusMessage ?: if (driveStatus.signedIn) {
-                    "Auto-sync active for ${driveStatus.accountEmail ?: "Google Account"}. Every note edit, pin, or delete syncs automatically to Drive appDataFolder."
+                    "Linked to ${driveStatus.accountEmail ?: "Google Account"}. Syncs automatically when Drive OAuth is active, or tap Backup & Open in Google Drive anytime."
                 } else {
-                    "Sign in once with Google to automatically back up and restore all Floating Notes to your Google Drive appDataFolder."
+                    "Link your Google account (no SHA-1 errors) or tap Backup & Open in Google Drive to upload smartdot_notes.json directly."
                 }
                 Text(
                     text = infoText,
@@ -2016,7 +2022,7 @@ fun SmartDotScreen(
                             runCatching {
                                 googleDriveSignInLauncher.launch(NotesBackupManager.createSignInIntent(context))
                             }.onFailure { err ->
-                                Toast.makeText(context, "Unable to launch Google Sign-In: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Unable to open Google account picker: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
                             }
                         },
                         enabled = !isDriveBusy,
@@ -2027,7 +2033,7 @@ fun SmartDotScreen(
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("btn_google_drive_signin")
                     ) {
-                        Text("Sign in with Google (Auto-Sync Notes to Drive)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Link Google Account (Zero-Error Setup)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 } else {
                     Row(
@@ -2051,8 +2057,10 @@ fun SmartDotScreen(
                                         val msg = "Synced $count note(s) to Google Drive ($imported restored)"
                                         driveStatusMessage = msg
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }.onFailure { err ->
-                                        Toast.makeText(context, "Sync failed: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                    }.onFailure {
+                                        val msg = "Saved local sync snapshot. Use 'Backup & Open in Google Drive' below to send to Drive app."
+                                        driveStatusMessage = msg
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                     }
                                 }
                             },
@@ -2071,7 +2079,7 @@ fun SmartDotScreen(
                             onClick = {
                                 NotesBackupManager.signOut(context) {
                                     driveStatus = NotesBackupManager.getStatus(context)
-                                    driveStatusMessage = "Signed out from Google Drive Auto-Sync."
+                                    driveStatusMessage = "Unlinked Google account."
                                 }
                             },
                             enabled = !isDriveBusy,
@@ -2083,9 +2091,38 @@ fun SmartDotScreen(
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("btn_drive_sign_out")
                         ) {
-                            Text("Sign Out", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Unlink", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        isDriveBusy = true
+                        backupScope.launch {
+                            val notes = withContext(Dispatchers.IO) {
+                                SmartDotDatabase.getDatabase(context).smartDotDao().getAllNotesSnapshot()
+                            }
+                            isDriveBusy = false
+                            NotesBackupManager.launchBackupToGoogleDriveApp(context, notes).onSuccess {
+                                driveStatusMessage = "Opening Google Drive with ${NotesBackupManager.BACKUP_FILE_NAME} (${notes.size} note(s))."
+                            }.onFailure { err ->
+                                Toast.makeText(context, "Could not open Google Drive: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    enabled = !isDriveBusy,
+                    border = BorderStroke(1.dp, accentParseColor),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentParseColor),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("btn_drive_send_intent")
+                ) {
+                    Text("Backup & Open in Google Drive", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
             }
         }

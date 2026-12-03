@@ -1,16 +1,26 @@
 package com.example
 
+import android.Manifest
+import android.accounts.AccountManager
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.net.Uri
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.webkit.PermissionRequest
 import android.webkit.WebView
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.TextView
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -48,6 +58,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowSensor
 import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadows.ShadowToast
 import java.io.File
@@ -80,7 +91,11 @@ class SmartDotTwentyUpgradesTest {
         NotesBackupManager.httpClientOverride = null
         NotesBackupManager.tokenProviderOverride = null
         NotesBackupManager.signedInEmailOverride = null
-        FloatingMiniApps.customSongSpeechHook = null
+        runCatching {
+            val sCacheField = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache")
+            sCacheField.isAccessible = true
+            (sCacheField.get(null) as? MutableMap<*, *>)?.clear()
+        }
     }
 
     @After
@@ -89,7 +104,6 @@ class SmartDotTwentyUpgradesTest {
         NotesBackupManager.httpClientOverride = null
         NotesBackupManager.tokenProviderOverride = null
         NotesBackupManager.signedInEmailOverride = null
-        FloatingMiniApps.customSongSpeechHook = null
     }
 
     @Test
@@ -161,7 +175,12 @@ class SmartDotTwentyUpgradesTest {
             assertFalse("Overlay must dismiss after clipboard copy finishes", controller.isOverlayShowing())
 
             val clip = clipboard.primaryClip
-            assertNotNull("Clipboard primaryClip must contain copied image URI", clip)
+            val diagToast = ShadowToast.getTextOfLatestToast()
+            val diagFiles = sharedDir.list()?.toList().orEmpty()
+            assertNotNull(
+                "Clipboard primaryClip must contain copied image URI (toast=$diagToast, files=$diagFiles)",
+                clip
+            )
             val clipUri = clip!!.getItemAt(0).uri
             assertNotNull(clipUri)
             assertTrue("Clipboard URI must use FileProvider content scheme", clipUri.toString().startsWith("content://"))
@@ -178,19 +197,13 @@ class SmartDotTwentyUpgradesTest {
     }
 
     @Test
-    fun `Req 2 - Find Song shortcut is registered and runs 100% in-app inside Floating Song Listener & Floating YouTube`() {
+    fun `Req 2 - Find Song shortcut is registered and runs 100% in-app inside Floating Song Listener WebView & Floating YouTube`() {
         assertTrue(ACTION_LIST.any { it.id == "find_song" && it.name.contains("Find Song") })
         assertEquals("Find Song", resolveShortcutShortLabel("find_song"))
 
+        Shadows.shadowOf(appContext).grantPermissions(Manifest.permission.RECORD_AUDIO)
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val fwm = FloatingWindowManager(appContext, wm)
-        var triggerResult: ((String) -> Unit)? = null
-        FloatingMiniApps.customSongSpeechHook = { onRms, onPartial, onResult, _ ->
-            onRms(7.5f)
-            onPartial("Bohemian...")
-            triggerResult = onResult
-            {}
-        }
         try {
             while (Shadows.shadowOf(appContext).nextStartedActivity != null) {
                 // drain any startup permission intents from MainActivity
@@ -200,7 +213,23 @@ class SmartDotTwentyUpgradesTest {
             assertNull("Find Song must NEVER launch external Google Activity", Shadows.shadowOf(appContext).nextStartedActivity)
             assertNotNull(win!!.rootView.findViewWithTag<View>("fw_song_wave_row"))
 
-            triggerResult?.invoke("Bohemian Rhapsody Queen")
+            val songWebView = win.contentHost.findViewWithTag<WebView>("fw_song_recognizer_webview")
+            assertNotNull("Find Song must embed real audio recognizer WebView", songWebView)
+            assertEquals(FloatingMiniApps.SONG_RECOGNIZER_URL, Shadows.shadowOf(songWebView).lastLoadedUrl)
+
+            var grantedAudioResources: Array<String>? = null
+            songWebView.webChromeClient?.onPermissionRequest(object : PermissionRequest() {
+                override fun getOrigin(): Uri = Uri.parse(FloatingMiniApps.SONG_RECOGNIZER_URL)
+                override fun getResources(): Array<String> = arrayOf(RESOURCE_AUDIO_CAPTURE)
+                override fun grant(resources: Array<String>) { grantedAudioResources = resources }
+                override fun deny() {}
+            })
+            assertNotNull("WebView must auto-grant RESOURCE_AUDIO_CAPTURE", grantedAudioResources)
+            assertTrue(grantedAudioResources!!.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+
+            val bridge = Shadows.shadowOf(songWebView).getJavascriptInterface("SmartDotSongBridge")
+                as FloatingMiniApps.SongRecognitionBridge
+            bridge.onSongIdentified("Bohemian Rhapsody Queen")
             ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
 
             assertFalse("Listener card closes when recognized", fwm.hasWindow("floating_song_listener"))
@@ -211,7 +240,6 @@ class SmartDotTwentyUpgradesTest {
             assertTrue(loadedUrl.contains("Bohemian"))
             assertNull("Even after recognition, zero external Activity is launched", Shadows.shadowOf(appContext).nextStartedActivity)
         } finally {
-            FloatingMiniApps.customSongSpeechHook = null
             fwm.closeAllWindows()
         }
     }
@@ -375,14 +403,36 @@ class SmartDotTwentyUpgradesTest {
     }
 
     @Test
-    fun `Req 5 - Google Drive AppData sync uploads & restores notes while local JSON export buttons are completely removed`() {
-        // Confirm local JSON export buttons no longer exist in MainActivity
+    fun `Req 5 - Zero Error 10 AccountManager linking, Drive App Intent export, and Drive AppData sync`() {
+        // Confirm local export/old buttons remain absent while Link Google Account & Backup & Open in Google Drive are displayed
         composeRule.onNodeWithTag("notes_backup_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_google_drive_signin").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_drive_send_intent").performScrollTo().assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_export_json").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_restore_docs").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_import_file").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_share_backup").fetchSemanticsNodes().isEmpty())
+
+        // Zero-Error-10 AccountManager chooser & email link result
+        val accountPickerIntent = NotesBackupManager.createSignInIntent(appContext)
+        assertNotNull(accountPickerIntent)
+        assertTrue(accountPickerIntent.getStringArrayExtra("allowableAccountTypes")?.contains("com.google") == true)
+        val linkResult = NotesBackupManager.handleSignInResult(
+            appContext,
+            Intent().putExtra(AccountManager.KEY_ACCOUNT_NAME, "smartdot.user@gmail.com")
+        )
+        assertTrue(linkResult.isSuccess)
+        assertEquals("smartdot.user@gmail.com", linkResult.getOrNull())
+        assertTrue(NotesBackupManager.isSignedIn(appContext))
+
+        // Direct "Backup & Open in Google Drive" intent builds FileProvider JSON URI targeting Google Drive
+        val sendIntent = NotesBackupManager.createBackupToGoogleDriveIntent(appContext, """{"version":1,"notes":[]}""")
+        assertEquals(Intent.ACTION_SEND, sendIntent.action)
+        assertEquals("com.google.android.apps.docs", sendIntent.`package`)
+        val streamUri = sendIntent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        assertNotNull(streamUri)
+        assertTrue(streamUri.toString().startsWith("content://"))
+        assertTrue(streamUri.toString().contains("smartdot_notes.json"))
 
         // Mock Google Drive REST v3 appDataFolder endpoints
         var storedJsonOnDrive = ""
@@ -531,6 +581,207 @@ class SmartDotTwentyUpgradesTest {
             assertEquals(expectedLabelsPage2, pages[1].map { resolveShortcutShortLabel(it, prefs) })
         } finally {
             controller.destroy()
+        }
+    }
+
+    @Test
+    fun `Batch fixes 1 2 3 5 7 - Swipe Left default, Clear buttons, IME zero-jitter, WebView Copy bar, draggable Music bubble, Screen-Off Shake`() {
+        // Fix 1: Swipe Left factory default is screen_copy across both gesture detectors
+        val prefs = appContext.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        assertEquals(
+            "screen_copy",
+            EdgeGestureDetector.getAssignedAction(prefs, EdgeGestureDetector.EdgeGesture.SWIPE_LEFT)
+        )
+        assertEquals(
+            "screen_copy",
+            SwipeGestureHelper.getAssignedAction(prefs, SwipeGestureHelper.SwipeDirection.SWIPE_LEFT)
+        )
+
+        // Fix 2: Clear (x) buttons beside Send in Question Boxes clear EditTexts immediately
+        val scope = CoroutineScope(Dispatchers.Main + Job())
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val dummyBmp = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
+        val ocrHelper = ScreenOcrHelper(
+            customOcrRunner = {
+                listOf(ScreenOcrHelper.OcrRawItem("Sample", Rect(100, 300, 300, 360), isLine = false)) to emptyList()
+            }
+        )
+        val stcController = ScreenTextCopyController(
+            context = appContext,
+            serviceScope = scope,
+            clipboardManager = clipboard,
+            getAccentColor = { Color.CYAN },
+            dismissActivePopup = {},
+            setHostOverlaysVisible = {},
+            onAccessibilityRequired = {},
+            nodeExtractor = { emptyList() },
+            ocrHelperFactory = { ocrHelper },
+            screenBitmapCapturer = { cb -> cb(dummyBmp) }
+        )
+        try {
+            stcController.start()
+            val deadline = System.currentTimeMillis() + 3000L
+            while (!(stcController.isOverlayShowing() && stcController.isScanComplete()) && System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper(20L, TimeUnit.MILLISECONDS)
+                Thread.sleep(10)
+            }
+            val overlayCtrl = ScreenTextCopyController::class.java
+                .getDeclaredField("overlayController")
+                .apply { isAccessible = true }
+                .get(stcController) as InlineTextOverlayController
+            val overlayRoot = InlineTextOverlayController::class.java
+                .getDeclaredField("overlayView")
+                .apply { isAccessible = true }
+                .get(overlayCtrl) as View
+
+            val etWordAiQ = overlayRoot.findViewById<EditText>(R.id.et_word_ai_question)
+            val etWordBrowserQ = overlayRoot.findViewById<EditText>(R.id.et_word_browser_ai_question)
+            val btnWordClear = overlayRoot.findViewById<ImageButton>(R.id.btn_word_ai_clear)
+            val btnWordBrowserClear = overlayRoot.findViewById<ImageButton>(R.id.btn_word_browser_ai_clear)
+            val etCutoutAiQ = overlayRoot.findViewById<EditText>(R.id.et_cutout_ai_question)
+            val etCutoutBrowserQ = overlayRoot.findViewById<EditText>(R.id.et_cutout_browser_ai_question)
+            val btnCutoutClear = overlayRoot.findViewById<ImageButton>(R.id.btn_cutout_ai_clear)
+            val btnCutoutBrowserClear = overlayRoot.findViewById<ImageButton>(R.id.btn_cutout_browser_ai_clear)
+            assertNotNull(btnWordClear)
+            assertNotNull(btnWordBrowserClear)
+            assertNotNull(btnCutoutClear)
+            assertNotNull(btnCutoutBrowserClear)
+            etWordAiQ.setText("Explain this")
+            btnWordClear.performClick()
+            assertEquals("", etWordAiQ.text.toString())
+            etWordBrowserQ.setText("Summarize")
+            btnWordBrowserClear.performClick()
+            assertEquals("", etWordBrowserQ.text.toString())
+            etCutoutAiQ.setText("Identify")
+            btnCutoutClear.performClick()
+            assertEquals("", etCutoutAiQ.text.toString())
+            etCutoutBrowserQ.setText("Solve step by step")
+            btnCutoutBrowserClear.performClick()
+            assertEquals("", etCutoutBrowserQ.text.toString())
+        } finally {
+            stcController.dismissOverlayIfShowing()
+            scope.cancel()
+        }
+
+        // Fix 3: Zero-jitter IME shift when unmaximized vs NO params change when maximized + WebView Copy bar
+        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val fwm = FloatingWindowManager(appContext, wm)
+        try {
+            val browserWin = FloatingMiniApps.openFloatingBrowser(
+                context = appContext,
+                manager = fwm,
+                accentColor = Color.CYAN,
+                initialUrl = "https://www.google.com/search?udm=50"
+            )!!
+            val originalY = 520
+            browserWin.layoutParams.y = originalY
+            val handleImeMethod = FloatingWindowManager::class.java
+                .getDeclaredMethod(
+                    "handleKeyboardVisibilityChanged",
+                    FloatingWindowManager.ManagedWindow::class.java,
+                    Boolean::class.javaPrimitiveType
+                )
+                .apply { isAccessible = true }
+
+            handleImeMethod.invoke(fwm, browserWin, true)
+            assertTrue("Unmaximized window shifts once on keyboard open", browserWin.isKeyboardShifted)
+            assertTrue("Window moved near top", browserWin.layoutParams.y < originalY)
+            handleImeMethod.invoke(fwm, browserWin, false)
+            assertFalse(browserWin.isKeyboardShifted)
+            assertEquals("Original Y restored on keyboard close", originalY, browserWin.layoutParams.y)
+
+            // Maximized: layoutParams.y & height remain locked (zero jitter!)
+            fwm.toggleFullscreen(browserWin)
+            val maxY = browserWin.layoutParams.y
+            val maxH = browserWin.layoutParams.height
+            handleImeMethod.invoke(fwm, browserWin, true)
+            assertFalse("Maximized window must never shift params", browserWin.isKeyboardShifted)
+            assertEquals(maxY, browserWin.layoutParams.y)
+            assertEquals(maxH, browserWin.layoutParams.height)
+
+            // Floating Copy pill appears when text is selected in WebView & copies to clipboard
+            val webView = run {
+                fun findWv(v: View): WebView? {
+                    if (v is WebView) return v
+                    if (v is android.view.ViewGroup) {
+                        for (i in 0 until v.childCount) {
+                            findWv(v.getChildAt(i))?.let { return it }
+                        }
+                    }
+                    return null
+                }
+                findWv(browserWin.contentHost)!!
+            }
+            assertTrue("WebView must remain long-clickable for selection", webView.isLongClickable)
+            val copyPill = browserWin.contentHost.findViewWithTag<TextView>("fw_webview_copy_pill")
+            assertNotNull(copyPill)
+            assertEquals(View.GONE, copyPill.visibility)
+
+            val selBridge = Shadows.shadowOf(webView).getJavascriptInterface("SmartDotSelectionBridge")!!
+            selBridge.javaClass.getMethod("onSelectionChanged", String::class.java)
+                .invoke(selBridge, "AI answer snippet")
+            ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+            assertEquals(View.VISIBLE, copyPill.visibility)
+            copyPill.performClick()
+            assertEquals(View.GONE, copyPill.visibility)
+            assertEquals("AI answer snippet", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        } finally {
+            fwm.closeAllWindows()
+        }
+
+        // Fix 5 & Fix 7: Draggable Music Mini-Pill + Screen-Off/On WakeLock & Accelerometer re-registration
+        val sensorMgr = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
+        Shadows.shadowOf(sensorMgr).addSensor(accel)
+        prefs.edit().putBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, true).commit()
+        val svcCtrl = Robolectric.buildService(FloatingService::class.java).create()
+        val service = svcCtrl.get()
+        try {
+            // Verify wakeLock & SENSOR_DELAY_GAME accelerometer registration on screen off/on
+            val wl = FloatingService::class.java.getDeclaredField("shakeWakeLock")
+                .apply { isAccessible = true }
+                .get(service) as? android.os.PowerManager.WakeLock
+            assertNotNull(wl)
+            assertTrue(wl!!.isHeld)
+
+            val screenReceiver = FloatingService::class.java.getDeclaredField("screenStateReceiver")
+                .apply { isAccessible = true }
+                .get(service) as android.content.BroadcastReceiver
+            val shakeDetector = FloatingService::class.java.getDeclaredField("shakeDetector")
+                .apply { isAccessible = true }
+                .get(service) as android.hardware.SensorEventListener
+            assertTrue("ShakeDetector must be registered initially", Shadows.shadowOf(sensorMgr).hasListener(shakeDetector))
+            screenReceiver.onReceive(appContext, Intent(Intent.ACTION_SCREEN_OFF))
+            assertTrue("ShakeDetector must remain registered on SCREEN_OFF", Shadows.shadowOf(sensorMgr).hasListener(shakeDetector))
+            screenReceiver.onReceive(appContext, Intent(Intent.ACTION_SCREEN_ON))
+            assertTrue("ShakeDetector must remain registered on SCREEN_ON", Shadows.shadowOf(sensorMgr).hasListener(shakeDetector))
+            assertEquals(Sensor.TYPE_ACCELEROMETER, sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.type)
+
+            // Verify draggable minimized Music pill updates X/Y on >= 15px drag
+            FloatingService::class.java.getDeclaredMethod(
+                "updateMusicMiniPillAndNotification",
+                Boolean::class.javaPrimitiveType,
+                String::class.java,
+                Boolean::class.javaPrimitiveType
+            ).apply { isAccessible = true }.invoke(service, true, "Test Track", false)
+
+            val pillView = FloatingService::class.java.getDeclaredField("musicMiniPillView")
+                .apply { isAccessible = true }
+                .get(service) as View
+            val pillParams = FloatingService::class.java.getDeclaredField("musicMiniPillParams")
+                .apply { isAccessible = true }
+                .get(service) as WindowManager.LayoutParams
+            val origPillX = pillParams.x
+            val origPillY = pillParams.y
+
+            pillView.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, 50f, 200f, 0))
+            pillView.dispatchTouchEvent(MotionEvent.obtain(10L, 40L, MotionEvent.ACTION_MOVE, 260f, 440f, 0))
+            pillView.dispatchTouchEvent(MotionEvent.obtain(10L, 60L, MotionEvent.ACTION_UP, 260f, 440f, 0))
+            assertTrue("Music pill X must move on drag", pillParams.x > origPillX)
+            assertTrue("Music pill Y must move on drag", pillParams.y > origPillY)
+        } finally {
+            svcCtrl.destroy()
         }
     }
 

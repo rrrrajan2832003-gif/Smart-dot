@@ -96,7 +96,8 @@ class EdgeGestureDetector(
             prefKey = "gesture_swipe_left",
             label = "Swipe Left",
             description = "Swipe inward left >= 80px",
-            part = GesturePart.SWIPE
+            part = GesturePart.SWIPE,
+            defaultActionId = "screen_copy"
         ),
         SWIPE_UP_LEFT(
             prefKey = "gesture_swipe_up_left",

@@ -566,22 +566,29 @@ class ScreenTextCopyController(
 
     private fun copyBitmapAndCloseOverlay(targetBitmap: Bitmap) {
         serviceScope.launch {
-            val uri = try {
+            val fileUri = try {
                 withContext(Dispatchers.IO) {
-                    SelectionToolbarHelper.copyBitmapToClipboard(
+                    SelectionToolbarHelper.writeCutoutToCacheUri(
                         context = context,
                         bitmap = targetBitmap,
-                        clipboardManager = clipboardManager,
-                        fileName = "copied_screen_${System.currentTimeMillis()}.png"
+                        fileName = "copied_screen_${System.currentTimeMillis()}.png",
+                        subDir = "shared_images",
+                        quality = 100
                     )
                 }
             } finally {
                 runCatching { if (!targetBitmap.isRecycled) targetBitmap.recycle() }
             }
             withContext(Dispatchers.Main.immediate) {
+                val copied = fileUri != null && runCatching {
+                    val clip = ClipData.newUri(context.contentResolver, "Copied Image", fileUri)
+                    clipboardManager.setPrimaryClip(clip)
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed setting image URI on clipboard: $fileUri", e)
+                }.isSuccess
                 Toast.makeText(
                     context,
-                    if (uri != null) "Image Copied to Clipboard" else context.getString(R.string.cutout_save_failed),
+                    if (copied) "Image Copied to Clipboard" else context.getString(R.string.cutout_save_failed),
                     Toast.LENGTH_SHORT
                 ).show()
                 dismissOverlayIfShowing()

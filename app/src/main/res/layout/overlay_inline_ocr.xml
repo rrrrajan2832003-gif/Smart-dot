@@ -222,6 +222,16 @@
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@android:drawable/ic_menu_send" />
+
+            <ImageButton
+                android:id="@+id/btn_word_ai_clear"
+                android:layout_width="30dp"
+                android:layout_height="36dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Clear question text"
+                android:padding="8dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_app_close" />
         </LinearLayout>
 
         <LinearLayout
@@ -283,6 +293,16 @@
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@android:drawable/ic_menu_send" />
+
+            <ImageButton
+                android:id="@+id/btn_word_browser_ai_clear"
+                android:layout_width="30dp"
+                android:layout_height="36dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Clear question text"
+                android:padding="8dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_app_close" />
         </LinearLayout>
     </LinearLayout>
 
@@ -426,6 +446,16 @@
                     android:padding="8dp"
                     android:scaleType="centerInside"
                     android:src="@android:drawable/ic_menu_send" />
+
+                <ImageButton
+                    android:id="@+id/btn_cutout_ai_clear"
+                    android:layout_width="30dp"
+                    android:layout_height="36dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Clear question text"
+                    android:padding="8dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_app_close" />
             </LinearLayout>
 
             <ImageButton
@@ -499,6 +529,16 @@
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@android:drawable/ic_menu_send" />
+
+            <ImageButton
+                android:id="@+id/btn_cutout_browser_ai_clear"
+                android:layout_width="30dp"
+                android:layout_height="36dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Clear question text"
+                android:padding="8dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_app_close" />
         </LinearLayout>
     </LinearLayout>
 

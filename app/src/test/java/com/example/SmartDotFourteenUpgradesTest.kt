@@ -395,25 +395,22 @@ class SmartDotFourteenUpgradesTest {
             assertNotNull(grantedRes)
             assertEquals(PermissionRequest.RESOURCE_AUDIO_CAPTURE, grantedRes!!.first())
 
-            var triggerResult: ((String) -> Unit)? = null
-            FloatingMiniApps.customSongSpeechHook = { _, _, onResult, _ ->
-                triggerResult = onResult
-                {}
-            }
-            try {
-                voiceBtn.performClick()
-                val launched = Shadows.shadowOf(appContext).nextStartedActivity
-                assertEquals(null, launched)
-                assertTrue("In-app Floating Song Listener window must open", fwm.hasWindow("floating_song_listener"))
-                triggerResult?.invoke("lofi beats")
-                ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
-                assertTrue(
-                    Shadows.shadowOf(ytWebView).lastLoadedUrl.orEmpty()
-                        .contains("https://m.youtube.com/results?search_query=lofi")
-                )
-            } finally {
-                FloatingMiniApps.customSongSpeechHook = null
-            }
+            Shadows.shadowOf(appContext as android.app.Application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+            voiceBtn.performClick()
+            val launched = Shadows.shadowOf(appContext).nextStartedActivity
+            assertEquals(null, launched)
+            assertTrue("In-app Floating Song Listener window must open", fwm.hasWindow("floating_song_listener"))
+            val songWin = fwm.getWindow("floating_song_listener")!!
+            val songWebView = songWin.contentHost.findViewWithTag<WebView>("fw_song_recognizer_webview")
+            assertNotNull(songWebView)
+            val bridge = Shadows.shadowOf(songWebView).getJavascriptInterface("SmartDotSongBridge")
+                as FloatingMiniApps.SongRecognitionBridge
+            bridge.onSongIdentified("lofi beats")
+            ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+            assertTrue(
+                Shadows.shadowOf(ytWebView).lastLoadedUrl.orEmpty()
+                    .contains("https://m.youtube.com/results?search_query=lofi")
+            )
         } finally {
             fwm.closeAllWindows()
         }

@@ -176,6 +176,8 @@ class FloatingService : Service() {
     private var musicMiniPillParams: WindowManager.LayoutParams? = null
     private var musicMiniTitleView: TextView? = null
     private var musicMiniPlayBtn: TextView? = null
+    private var lastMusicMiniPillX: Int = Int.MIN_VALUE
+    private var lastMusicMiniPillY: Int = Int.MIN_VALUE
     private var lastNotificationTrackTitle: String? = null
     private var lastNotificationPlaying: Boolean = false
 
@@ -216,6 +218,7 @@ class FloatingService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> {
+                    reRegisterShakeAccelerometer()
                     shakeDetector?.suppressFor(3000L)
                 }
                 Intent.ACTION_USER_PRESENT -> {
@@ -225,6 +228,7 @@ class FloatingService : Service() {
                     }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
+                    reRegisterShakeAccelerometer()
                     shakeDetector?.reset()
                     if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) {
                         getOrCreateProToolsManager().showBlackScreenMode(getConfiguredAccentColor())
@@ -1594,7 +1598,8 @@ class FloatingService : Service() {
         isSidebarOrigin: Boolean
     ) {
         ensureCachesInitialized()
-        val actionId = cachedSwipeGestures[direction] ?: "none"
+        val fallback = if (direction == SwipeGestureHelper.SwipeDirection.SWIPE_LEFT) "screen_copy" else "none"
+        val actionId = cachedSwipeGestures[direction] ?: fallback
         if (actionId != "none") {
             executeAction(actionId)
         } else if (isSidebarOrigin && direction == SwipeGestureHelper.SwipeDirection.SWIPE_LEFT) {
@@ -3942,6 +3947,44 @@ class FloatingService : Service() {
     // -------------------------------------------------------------
     // Triple-Shake Phone & Double/Triple Back-Tap Detectors (Zero Vibration, Lock-Screen Safe)
     // -------------------------------------------------------------
+    private fun createShakeDetector(sensitivity: Float): ShakeDetector {
+        return ShakeDetector(
+            thresholdAccel = sensitivity,
+            requiredShakes = 3,
+            isScreenLocked = {
+                if (ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) false else isDeviceLocked()
+            }
+        ) {
+            Handler(Looper.getMainLooper()).post {
+                val allowOff = ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)
+                if (allowOff || !isDeviceLocked()) {
+                    val actionId = ScreenOffGestureHelper.getShakeAction(prefs)
+                    if (actionId == "floating_music" || actionId == "find_song" || actionId == "floating_notes") {
+                        proToolsOverlayManager?.hideBlackScreenMode()
+                    }
+                    executeAction(actionId)
+                }
+            }
+        }
+    }
+
+    private fun reRegisterShakeAccelerometer() {
+        if (!prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)) return
+        val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
+            sensorManager = it
+        } ?: return
+        acquireShakeWakeLock()
+        if (isShakeListenerRegistered) {
+            shakeDetector?.let { manager.unregisterListener(it) }
+            isShakeListenerRegistered = false
+        }
+        val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)
+        val detector = shakeDetector ?: createShakeDetector(sensitivity).also { shakeDetector = it }
+        detector.setThreshold(sensitivity)
+        val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        isShakeListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_GAME)
+    }
+
     private fun syncShakeTorchListener() {
         val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
             sensorManager = it
@@ -3950,28 +3993,11 @@ class FloatingService : Service() {
         val enabled = prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)
         if (enabled) {
             acquireShakeWakeLock()
-            val detector = shakeDetector ?: ShakeDetector(
-                thresholdAccel = sensitivity,
-                requiredShakes = 3,
-                isScreenLocked = {
-                    if (ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) false else isDeviceLocked()
-                }
-            ) {
-                Handler(Looper.getMainLooper()).post {
-                    val allowOff = ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)
-                    if (allowOff || !isDeviceLocked()) {
-                        val actionId = ScreenOffGestureHelper.getShakeAction(prefs)
-                        if (actionId == "floating_music" || actionId == "find_song" || actionId == "floating_notes") {
-                            proToolsOverlayManager?.hideBlackScreenMode()
-                        }
-                        executeAction(actionId)
-                    }
-                }
-            }.also { shakeDetector = it }
+            val detector = shakeDetector ?: createShakeDetector(sensitivity).also { shakeDetector = it }
             detector.setThreshold(sensitivity)
             if (!isShakeListenerRegistered) {
                 val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-                isShakeListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_UI)
+                isShakeListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_GAME)
             }
         } else {
             if (isShakeListenerRegistered) {
@@ -3986,7 +4012,7 @@ class FloatingService : Service() {
     @SuppressLint("WakelockTimeout")
     private fun acquireShakeWakeLock() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        val wl = shakeWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDot::ShakeWakeLock").apply {
+        val wl = shakeWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDot:ShakeWakeLock").apply {
             setReferenceCounted(false)
         }.also { shakeWakeLock = it }
         if (!wl.isHeld) {
@@ -4006,6 +4032,7 @@ class FloatingService : Service() {
     // -------------------------------------------------------------
     // Background Music Mini-Pill & Notification Sync
     // -------------------------------------------------------------
+    @SuppressLint("ClickableViewAccessibility")
     private fun updateMusicMiniPillAndNotification(
         isPlaying: Boolean,
         trackTitle: String?,
@@ -4027,7 +4054,7 @@ class FloatingService : Service() {
 
         val existingPill = musicMiniPillView
         if (existingPill != null) {
-            musicMiniTitleView?.text = trackTitle
+            musicMiniTitleView?.text = "🎵 $trackTitle"
             musicMiniPlayBtn?.text = if (isPlaying) "⏸" else "▶"
             return
         }
@@ -4047,6 +4074,14 @@ class FloatingService : Service() {
             elevation = 10f * density
         }
 
+        val openMusicPlayer: () -> Unit = {
+            FloatingGalleryMusicHelper.openFloatingMusicPlayer(
+                context = this@FloatingService,
+                manager = getOrCreateFloatingWindowManager(),
+                accentColor = getConfiguredAccentColor()
+            )
+        }
+
         val tvTitle = TextView(this).apply {
             tag = "fw_music_mini_title"
             text = "🎵 $trackTitle"
@@ -4058,13 +4093,6 @@ class FloatingService : Service() {
                 (110 * density).toInt(),
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
-            setOnClickListener {
-                FloatingGalleryMusicHelper.openFloatingMusicPlayer(
-                    context = this@FloatingService,
-                    manager = getOrCreateFloatingWindowManager(),
-                    accentColor = getConfiguredAccentColor()
-                )
-            }
         }
         val btnPlayPause = TextView(this).apply {
             tag = "fw_music_mini_play_pause"
@@ -4091,6 +4119,9 @@ class FloatingService : Service() {
         pill.addView(btnPlayPause)
         pill.addView(btnStop)
 
+        val dm = resources.displayMetrics
+        val defaultX = (16 * density).toInt()
+        val defaultY = (140 * density).toInt()
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -4104,9 +4135,58 @@ class FloatingService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (16 * density).toInt()
-            y = (140 * density).toInt()
+            x = if (lastMusicMiniPillX != Int.MIN_VALUE) lastMusicMiniPillX else defaultX
+            y = if (lastMusicMiniPillY != Int.MIN_VALUE) lastMusicMiniPillY else defaultY
         }
+
+        val dragListener = object : View.OnTouchListener {
+            private var startX = 0
+            private var startY = 0
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var moved = false
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startX = lp.x
+                        startY = lp.y
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        moved = false
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (hypot(dx.toDouble(), dy.toDouble()) >= 15.0) {
+                            moved = true
+                        }
+                        if (moved) {
+                            val pillW = pill.width.takeIf { it > 0 } ?: (186 * density).toInt()
+                            val pillH = pill.height.takeIf { it > 0 } ?: (44 * density).toInt()
+                            val maxX = (dm.widthPixels - pillW).coerceAtLeast(0)
+                            val maxY = (dm.heightPixels - pillH).coerceAtLeast(0)
+                            lp.x = (startX + dx.roundToInt()).coerceIn(0, maxX)
+                            lp.y = (startY + dy.roundToInt()).coerceIn(0, maxY)
+                            lastMusicMiniPillX = lp.x
+                            lastMusicMiniPillY = lp.y
+                            runCatching { windowManager.updateViewLayout(pill, lp) }
+                        }
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved) {
+                            openMusicPlayer()
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
+        }
+        pill.setOnTouchListener(dragListener)
+        tvTitle.setOnTouchListener(dragListener)
 
         musicMiniTitleView = tvTitle
         musicMiniPlayBtn = btnPlayPause

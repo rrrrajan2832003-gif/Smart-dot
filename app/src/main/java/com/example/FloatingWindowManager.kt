@@ -88,7 +88,9 @@ class FloatingWindowManager(
         internal var lastAppliedX: Int = layoutParams.x,
         internal var lastAppliedY: Int = layoutParams.y,
         internal var lastAppliedWidth: Int = layoutParams.width,
-        internal var lastAppliedHeight: Int = layoutParams.height
+        internal var lastAppliedHeight: Int = layoutParams.height,
+        internal var isKeyboardShifted: Boolean = false,
+        internal var preKeyboardY: Int = layoutParams.y
     ) {
         private val density = rootView.resources.displayMetrics.density.coerceAtLeast(1f)
 
@@ -602,6 +604,17 @@ class FloatingWindowManager(
         )
         managedRef = managed
 
+        var lastImeVisible = false
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) ||
+                insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0
+            if (imeVisible != lastImeVisible) {
+                lastImeVisible = imeVisible
+                handleKeyboardVisibilityChanged(managed, imeVisible)
+            }
+            insets
+        }
+
         menuBackdrop.setOnClickListener { managed.closeMenu() }
         outsideMenuDismissHandler = { ev ->
             if (menuDrawer.visibility == View.VISIBLE) {
@@ -793,6 +806,45 @@ class FloatingWindowManager(
         }
     }
 
+    fun handleKeyboardVisibilityChanged(managed: ManagedWindow, imeVisible: Boolean) {
+        if (imeVisible) {
+            if (managed.isMaximized) {
+                // Maximized: never mutate WindowManager.LayoutParams (zero jitter/freeze); scroll focused element in WebView.
+                findVisibleWebView(managed.contentHost)?.evaluateJavascript(
+                    "(function(){try{var el=document.activeElement;if(el&&el!==document.body&&typeof el.scrollIntoView==='function'){el.scrollIntoView({behavior:'smooth',block:'center'});}}catch(e){}})();",
+                    null
+                )
+            } else if (!managed.isKeyboardShifted) {
+                managed.preKeyboardY = managed.layoutParams.y
+                managed.isKeyboardShifted = true
+                val targetY = getSystemBarInsets(managed.rootView).top + (8 * density).toInt()
+                if (managed.layoutParams.y != targetY) {
+                    managed.layoutParams.y = targetY
+                    updateWindowLayoutIfChanged(managed, minDeltaPx = 0)
+                }
+            }
+        } else {
+            if (managed.isKeyboardShifted) {
+                managed.isKeyboardShifted = false
+                if (!managed.isMaximized) {
+                    managed.layoutParams.y = managed.preKeyboardY
+                    updateWindowLayoutIfChanged(managed, minDeltaPx = 0)
+                }
+            }
+        }
+    }
+
+    private fun findVisibleWebView(view: View): WebView? {
+        if (view.visibility != View.VISIBLE) return null
+        if (view is WebView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findVisibleWebView(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
     fun getSystemBarInsets(anchor: View? = null): Rect {
         var left = 0
         var top = 0
@@ -842,6 +894,7 @@ class FloatingWindowManager(
         val metrics = context.resources.displayMetrics
         val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
+        managed.isKeyboardShifted = false
         if (!managed.isMaximized) {
             managed.savedBounds.x = lp.x
             managed.savedBounds.y = lp.y
@@ -868,6 +921,7 @@ class FloatingWindowManager(
         val metrics = context.resources.displayMetrics
         val insets = getSystemBarInsets(managed.rootView)
         val lp = managed.layoutParams
+        managed.isKeyboardShifted = false
         val statusBarH = insets.top
         val navBarH = insets.bottom
         val scrH = (metrics.heightPixels - statusBarH - navBarH).coerceAtLeast(320)
@@ -984,7 +1038,7 @@ class FloatingWindowManager(
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - rawX0
                         val dy = event.rawY - rawY0
-                        if (abs(dx) > 8 * density || abs(dy) > 8 * density) {
+                        if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) >= 15.0) {
                             moved = true
                         }
                         if (moved) {

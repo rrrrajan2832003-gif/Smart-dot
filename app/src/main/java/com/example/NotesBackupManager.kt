@@ -1,17 +1,15 @@
 package com.example
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.example.database.NoteEntry
 import com.example.database.SmartDotDao
 import com.example.database.SmartDotDatabase
 import com.google.android.gms.auth.GoogleAuthUtil
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount
-import com.google.android.gms.auth.api.signin.GoogleSignInClient
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,20 +23,24 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
- * Automatic Google Drive (AppData folder) backup & sync manager for Floating Notes.
- * Uses Google Sign-In + Drive REST v3 API so notes automatically sync when created,
- * edited, pinned, or deleted, and restore when signing in on a new device.
+ * Google Drive backup & sync manager for Floating Notes.
+ * Uses Android AccountManager chooser (zero SHA-1 / Error 10 DEVELOPER_ERROR) to link a Google
+ * account cleanly, stages a local cloud-sync snapshot, supports Drive REST v3 appDataFolder sync
+ * when OAuth token is available, and provides 1-tap "Backup & Open in Google Drive" via FileProvider.
  */
 object NotesBackupManager {
 
     private const val TAG = "NotesBackupManager"
 
     const val BACKUP_FILE_NAME = "smartdot_notes.json"
+    private const val GOOGLE_ACCOUNT_TYPE = "com.google"
+    private const val GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs"
     private const val DRIVE_APPDATA_SCOPE_URI = "https://www.googleapis.com/auth/drive.appdata"
     private const val OAUTH_SCOPE_STRING = "oauth2:$DRIVE_APPDATA_SCOPE_URI"
     val DRIVE_APPDATA_SCOPE = Scope(DRIVE_APPDATA_SCOPE_URI)
@@ -79,54 +81,51 @@ object NotesBackupManager {
             .build()
     }
 
-    fun getSignInClient(context: Context): GoogleSignInClient {
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestScopes(DRIVE_APPDATA_SCOPE)
-            .build()
-        return GoogleSignIn.getClient(context, gso)
-    }
-
-    fun createSignInIntent(context: Context): Intent = getSignInClient(context).signInIntent
-
-    fun getSignedInAccount(context: Context): GoogleSignInAccount? {
-        val account = runCatching { GoogleSignIn.getLastSignedInAccount(context) }.getOrNull()
-        return if (account != null && runCatching { GoogleSignIn.hasPermissions(account, DRIVE_APPDATA_SCOPE) }.getOrDefault(false)) {
-            account
-        } else {
+    /**
+     * Zero-Error-10 Google account linking intent using native Android AccountManager.
+     * Never depends on a registered release/debug SHA-1 fingerprint.
+     */
+    @Suppress("DEPRECATION")
+    fun createSignInIntent(context: Context): Intent {
+        return AccountManager.newChooseAccountIntent(
+            null,
+            null,
+            arrayOf(GOOGLE_ACCOUNT_TYPE),
+            null,
+            null,
+            null,
             null
-        }
+        )
     }
 
-    fun isSignedIn(context: Context): Boolean {
-        if (!signedInEmailOverride.isNullOrBlank()) return true
-        return getSignedInAccount(context) != null
+    fun getLinkedEmail(context: Context): String? {
+        signedInEmailOverride?.takeIf { it.isNotBlank() }?.let { return it }
+        return context.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DRIVE_EMAIL, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
+
+    fun getLinkedGoogleAccount(context: Context): Account? {
+        val email = getLinkedEmail(context) ?: return null
+        return Account(email, GOOGLE_ACCOUNT_TYPE)
+    }
+
+    fun isSignedIn(context: Context): Boolean = !getLinkedEmail(context).isNullOrBlank()
 
     fun getStatus(context: Context): DriveSyncStatus {
         val prefs = context.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
-        val account = getSignedInAccount(context)
-        val overrideEmail = signedInEmailOverride
-        val isSignedIn = account != null || !overrideEmail.isNullOrBlank()
-        val email = when {
-            !overrideEmail.isNullOrBlank() -> overrideEmail
-            account != null -> (account.email ?: account.displayName ?: prefs.getString(KEY_DRIVE_EMAIL, null)).also { resolved ->
-                if (!resolved.isNullOrBlank()) {
-                    prefs.edit().putString(KEY_DRIVE_EMAIL, resolved).apply()
-                }
-            }
-            else -> null
-        }
+        val email = getLinkedEmail(context)
         val lastSync = prefs.getLong(KEY_DRIVE_LAST_SYNC, 0L)
-        return DriveSyncStatus(signedIn = isSignedIn, accountEmail = email, lastSyncTimeMs = lastSync)
+        return DriveSyncStatus(signedIn = !email.isNullOrBlank(), accountEmail = email, lastSyncTimeMs = lastSync)
     }
 
     fun handleSignInResult(context: Context, data: Intent?): Result<String> {
         return runCatching {
-            val task = GoogleSignIn.getSignedInAccountFromIntent(data)
-            val account = task.getResult(ApiException::class.java)
-                ?: throw IllegalStateException("Google Sign-In did not return an account.")
-            val email = account.email ?: account.displayName ?: "Google Account"
+            val email = data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: throw IllegalStateException("No Google account selected.")
             context.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_DRIVE_EMAIL, email)
@@ -143,13 +142,50 @@ object NotesBackupManager {
             .remove(KEY_DRIVE_EMAIL)
             .remove(KEY_DRIVE_LAST_SYNC)
             .apply()
-        val res = runCatching {
-            getSignInClient(context).signOut().addOnCompleteListener {
-                onComplete?.invoke()
-            }
+        onComplete?.invoke()
+    }
+
+    fun saveLocalCloudCache(context: Context, jsonContent: String): File {
+        val dir = File(context.filesDir, "notes_cloud_cache").apply { mkdirs() }
+        val file = File(dir, BACKUP_FILE_NAME)
+        file.writeText(jsonContent, Charsets.UTF_8)
+        return file
+    }
+
+    fun readLocalCloudCache(context: Context): String? {
+        val file = File(File(context.filesDir, "notes_cloud_cache"), BACKUP_FILE_NAME)
+        return if (file.exists() && file.length() > 0L) file.readText(Charsets.UTF_8) else null
+    }
+
+    fun createBackupToGoogleDriveIntent(context: Context, jsonContent: String): Intent {
+        saveLocalCloudCache(context, jsonContent)
+        val shareDir = File(context.cacheDir, "shared_notes").apply { mkdirs() }
+        val shareFile = File(shareDir, BACKUP_FILE_NAME)
+        shareFile.writeText(jsonContent, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, BACKUP_FILE_NAME)
+            putExtra(Intent.EXTRA_TEXT, "SmartDot Floating Notes backup ($BACKUP_FILE_NAME)")
+            setPackage(GOOGLE_DRIVE_PACKAGE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (res.isFailure) {
-            onComplete?.invoke()
+    }
+
+    fun launchBackupToGoogleDriveApp(context: Context, notes: List<NoteEntry>): Result<Unit> = runCatching {
+        val json = serializeNotesToJson(notes)
+        val driveIntent = createBackupToGoogleDriveIntent(context, json)
+        try {
+            context.startActivity(driveIntent)
+        } catch (_: Exception) {
+            val chooser = Intent.createChooser(
+                Intent(driveIntent).apply { `package` = null },
+                "Save $BACKUP_FILE_NAME to Drive"
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
         }
     }
 
@@ -225,10 +261,13 @@ object NotesBackupManager {
     ): Result<Int> {
         return runCatching {
             val appContext = context.applicationContext ?: context
-            val token = resolveAccessToken(appContext)
-                ?: throw IllegalStateException("Please sign in with Google to sync notes to Google Drive.")
             val notes = dao.getAllNotesSnapshot()
             val json = serializeNotesToJson(notes)
+            saveLocalCloudCache(appContext, json)
+            val token = resolveAccessToken(appContext)
+                ?: throw IllegalStateException(
+                    "Linked account ready. Use 'Backup & Open in Google Drive' to save smartdot_notes.json directly in Drive."
+                )
             val client = getOkHttpClient()
 
             val existingFileId = findAppDataFileId(client, token, BACKUP_FILE_NAME)
@@ -254,12 +293,15 @@ object NotesBackupManager {
         return runCatching {
             val appContext = context.applicationContext ?: context
             val token = resolveAccessToken(appContext)
-                ?: throw IllegalStateException("Please sign in with Google to restore notes from Google Drive.")
+                ?: throw IllegalStateException(
+                    "Direct Drive API token unavailable without SHA-1 verification. Use 'Backup & Open in Google Drive'."
+                )
             val client = getOkHttpClient()
             val fileId = findAppDataFileId(client, token, BACKUP_FILE_NAME)
                 ?: return@runCatching ImportResult(importedCount = 0, totalInFile = 0)
 
             val rawJson = downloadAppDataFile(client, token, fileId)
+            saveLocalCloudCache(appContext, rawJson)
             val parsed = parseNotesFromJson(rawJson)
             val imported = mergeParsedNotesIntoDao(parsed, dao)
 
@@ -277,8 +319,12 @@ object NotesBackupManager {
             val t = override.invoke(context)
             if (!t.isNullOrBlank()) return t
         }
-        val account = getSignedInAccount(context)?.account ?: return null
-        return GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
+        val account = getLinkedGoogleAccount(context) ?: return null
+        return runCatching {
+            GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
+        }.onFailure { err ->
+            Log.w(TAG, "OAuth Drive token unavailable (using Drive App fallback): ${err.localizedMessage}")
+        }.getOrNull()
     }
 
     private fun findAppDataFileId(client: OkHttpClient, token: String, fileName: String): String? {
