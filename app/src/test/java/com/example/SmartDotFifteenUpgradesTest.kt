@@ -127,7 +127,8 @@ class SmartDotFifteenUpgradesTest {
     @Test
     fun `Upgrade 3 - Floating Notes has Pin sorting, Room v2 to v3 migration, Google Drive Sync card, and Floating Notes menu`() {
         composeRule.onNodeWithTag("notes_backup_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_google_drive_signin").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_drive_select_file").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_drive_restore_file").performScrollTo().assertIsDisplayed()
 
         // Test JSON serialization/parsing round-trip
         val sample = listOf(

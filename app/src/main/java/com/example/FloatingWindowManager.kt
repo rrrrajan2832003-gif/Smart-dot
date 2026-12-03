@@ -274,7 +274,7 @@ class FloatingWindowManager(
                 if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE || ev.actionMasked == MotionEvent.ACTION_DOWN) {
                     outsideMenuDismissHandler?.invoke(ev)
                 }
-                if (ev.actionMasked == MotionEvent.ACTION_DOWN && requiresTextInput) {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                     managedRef?.let { ensureInputFocusFlags(it) }
                 }
             }

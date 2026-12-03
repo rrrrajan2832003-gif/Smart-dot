@@ -403,17 +403,79 @@ class SmartDotTwentyUpgradesTest {
     }
 
     @Test
-    fun `Req 5 - Zero Error 10 AccountManager linking, Drive App Intent export, and Drive AppData sync`() {
-        // Confirm local export/old buttons remain absent while Link Google Account & Backup & Open in Google Drive are displayed
+    fun `Req 5 - Persistent Google Drive SAF Backup and Sync (CREATE_DOCUMENT, auto-sync, OPEN_DOCUMENT restore)`() {
         composeRule.onNodeWithTag("notes_backup_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_google_drive_signin").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_drive_send_intent").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_drive_select_file").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_drive_restore_file").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("tv_drive_sync_status").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("btn_drive_send_intent").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_export_json").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_restore_docs").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithTag("btn_notes_import_file").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithTag("btn_notes_share_backup").fetchSemanticsNodes().isEmpty())
 
-        // Zero-Error-10 AccountManager chooser & email link result
+        // Verify SAF Intents are configured for Google Drive smartdot_notes.json
+        val createIntent = NotesBackupManager.createDriveCreateDocumentIntent()
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, createIntent.action)
+        assertEquals("application/json", createIntent.type)
+        assertEquals(NotesBackupManager.BACKUP_FILE_NAME, createIntent.getStringExtra(Intent.EXTRA_TITLE))
+
+        val openIntent = NotesBackupManager.createDriveOpenDocumentIntent()
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, openIntent.action)
+        assertEquals("*/*", openIntent.type)
+
+        // Simulate persistent SAF document URI stored in temp file via FileProvider content URI
+        val safDbName = "drive_saf_test_${System.currentTimeMillis()}.db"
+        val safDb = Room.databaseBuilder(appContext, SmartDotDatabase::class.java, safDbName)
+            .allowMainThreadQueries()
+            .build()
+        val safFile = java.io.File(appContext.cacheDir, "shared_notes/${NotesBackupManager.BACKUP_FILE_NAME}").apply {
+            parentFile?.mkdirs()
+            writeText("", Charsets.UTF_8)
+        }
+        val safUri = androidx.core.content.FileProvider.getUriForFile(
+            appContext,
+            "${appContext.packageName}.fileprovider",
+            safFile
+        )
+        try {
+            val dao = safDb.smartDotDao()
+            val id1 = runBlocking {
+                dao.insertNoteReturningId(NoteEntry(title = "Trip", content = "Book flight tickets", timestamp = 1000L, pinned = true))
+            }
+            val createRes = runBlocking { NotesBackupManager.handleCreateDocumentResult(appContext, safUri, dao) }
+            assertTrue("SAF initial save must succeed", createRes.isSuccess)
+            assertEquals(1, createRes.getOrThrow().second)
+            assertEquals(safUri.toString(), NotesBackupManager.getLinkedBackupUri(appContext)?.toString())
+            assertTrue(safFile.readText(Charsets.UTF_8).contains("Book flight tickets"))
+
+            // Edit / add note & call syncToDrive -> writes updated JSON directly to linked SAF URI
+            runBlocking {
+                dao.insertNoteReturningId(NoteEntry(title = "Work", content = "Review PR", timestamp = 2000L, pinned = false))
+            }
+            val syncSafRes = runBlocking { NotesBackupManager.syncToDrive(appContext, dao) }
+            assertTrue(syncSafRes.isSuccess)
+            assertEquals(2, syncSafRes.getOrThrow())
+            assertTrue(safFile.readText(Charsets.UTF_8).contains("Review PR"))
+
+            // Wipe local notes and restore from SAF URI -> recovers all 2 notes cleanly
+            runBlocking {
+                dao.deleteNoteById(id1)
+                dao.getAllNotesSnapshot().forEach { dao.deleteNoteById(it.id) }
+            }
+            assertEquals(0, runBlocking { dao.getAllNotesSnapshot() }.size)
+            val restoreSafRes = runBlocking { NotesBackupManager.restoreFromDocumentUri(appContext, safUri, dao) }
+            assertTrue(restoreSafRes.isSuccess)
+            assertEquals(2, restoreSafRes.getOrThrow().first.importedCount)
+            assertEquals(2, runBlocking { dao.getAllNotesSnapshot() }.size)
+
+            NotesBackupManager.signOut(appContext)
+            assertFalse(NotesBackupManager.hasLinkedBackupFile(appContext))
+        } finally {
+            safFile.delete()
+            safDb.close()
+            appContext.deleteDatabase(safDbName)
+        }
+
+        // Also verify AccountManager fallback + Drive AppData REST API when no SAF URI is linked
         val accountPickerIntent = NotesBackupManager.createSignInIntent(appContext)
         assertNotNull(accountPickerIntent)
         assertTrue(accountPickerIntent.getStringArrayExtra("allowableAccountTypes")?.contains("com.google") == true)
@@ -424,15 +486,6 @@ class SmartDotTwentyUpgradesTest {
         assertTrue(linkResult.isSuccess)
         assertEquals("smartdot.user@gmail.com", linkResult.getOrNull())
         assertTrue(NotesBackupManager.isSignedIn(appContext))
-
-        // Direct "Backup & Open in Google Drive" intent builds FileProvider JSON URI targeting Google Drive
-        val sendIntent = NotesBackupManager.createBackupToGoogleDriveIntent(appContext, """{"version":1,"notes":[]}""")
-        assertEquals(Intent.ACTION_SEND, sendIntent.action)
-        assertEquals("com.google.android.apps.docs", sendIntent.`package`)
-        val streamUri = sendIntent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        assertNotNull(streamUri)
-        assertTrue(streamUri.toString().startsWith("content://"))
-        assertTrue(streamUri.toString().contains("smartdot_notes.json"))
 
         // Mock Google Drive REST v3 appDataFolder endpoints
         var storedJsonOnDrive = ""
@@ -639,26 +692,35 @@ class SmartDotTwentyUpgradesTest {
             val etWordBrowserQ = overlayRoot.findViewById<EditText>(R.id.et_word_browser_ai_question)
             val btnWordClear = overlayRoot.findViewById<ImageButton>(R.id.btn_word_ai_clear)
             val btnWordBrowserClear = overlayRoot.findViewById<ImageButton>(R.id.btn_word_browser_ai_clear)
-            val etCutoutAiQ = overlayRoot.findViewById<EditText>(R.id.et_cutout_ai_question)
-            val etCutoutBrowserQ = overlayRoot.findViewById<EditText>(R.id.et_cutout_browser_ai_question)
             val btnCutoutClear = overlayRoot.findViewById<ImageButton>(R.id.btn_cutout_ai_clear)
             val btnCutoutBrowserClear = overlayRoot.findViewById<ImageButton>(R.id.btn_cutout_browser_ai_clear)
             assertNotNull(btnWordClear)
             assertNotNull(btnWordBrowserClear)
             assertNotNull(btnCutoutClear)
             assertNotNull(btnCutoutBrowserClear)
-            etWordAiQ.setText("Explain this")
-            btnWordClear.performClick()
-            assertEquals("", etWordAiQ.text.toString())
+            // Verify standalone cutout 3rd-row close icon and empty strip are GONE when Box 1 is off
+            assertEquals(View.GONE, overlayRoot.findViewById<View>(R.id.btn_cutout_close).visibility)
+            assertEquals(View.GONE, overlayRoot.findViewById<View>(R.id.inline_cutout_bottom_strip).visibility)
+
+            // Verify OCR underscore/dot preservation on split ML Kit elements like "pp_hnj."
+            val coalesced = ScreenOcrHelper.coalesceLineElementsToTokens(
+                lineText = "Check pp_hnj. now",
+                lineBox = Rect(10, 10, 400, 60),
+                elementPairs = listOf(
+                    "Check" to Rect(10, 10, 100, 60),
+                    "pp" to Rect(110, 10, 150, 60),
+                    "_" to Rect(150, 45, 165, 60),
+                    "hnj" to Rect(165, 10, 220, 60),
+                    "." to Rect(220, 45, 232, 60),
+                    "now" to Rect(250, 10, 340, 60)
+                )
+            )
+            assertEquals(listOf("Check", "pp_hnj.", "now"), coalesced.map { it.text })
+
+            // Verify X button inside question box closes the overlay completely
             etWordBrowserQ.setText("Summarize")
             btnWordBrowserClear.performClick()
-            assertEquals("", etWordBrowserQ.text.toString())
-            etCutoutAiQ.setText("Identify")
-            btnCutoutClear.performClick()
-            assertEquals("", etCutoutAiQ.text.toString())
-            etCutoutBrowserQ.setText("Solve step by step")
-            btnCutoutBrowserClear.performClick()
-            assertEquals("", etCutoutBrowserQ.text.toString())
+            assertFalse("Tapping X inside Question Box must close overlay", stcController.isOverlayShowing())
         } finally {
             stcController.dismissOverlayIfShowing()
             scope.cancel()
@@ -714,18 +776,21 @@ class SmartDotTwentyUpgradesTest {
                 findWv(browserWin.contentHost)!!
             }
             assertTrue("WebView must remain long-clickable for selection", webView.isLongClickable)
+            assertTrue(FloatingMiniApps.WEB_SELECTION_COPY_LISTENER_JS.contains("user-select: text !important"))
+            assertTrue(FloatingMiniApps.WEB_SELECTION_COPY_LISTENER_JS.contains("AndroidBridge.onTextSelected"))
             val copyPill = browserWin.contentHost.findViewWithTag<TextView>("fw_webview_copy_pill")
             assertNotNull(copyPill)
             assertEquals(View.GONE, copyPill.visibility)
 
-            val selBridge = Shadows.shadowOf(webView).getJavascriptInterface("SmartDotSelectionBridge")!!
-            selBridge.javaClass.getMethod("onSelectionChanged", String::class.java)
-                .invoke(selBridge, "AI answer snippet")
+            val androidBridge = Shadows.shadowOf(webView).getJavascriptInterface("AndroidBridge")!!
+            androidBridge.javaClass.getMethod("onTextSelected", String::class.java)
+                .invoke(androidBridge, "AI answer snippet")
             ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
             assertEquals(View.VISIBLE, copyPill.visibility)
             copyPill.performClick()
             assertEquals(View.GONE, copyPill.visibility)
             assertEquals("AI answer snippet", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+            assertEquals("Copied", ShadowToast.getTextOfLatestToast())
         } finally {
             fwm.closeAllWindows()
         }

@@ -193,7 +193,7 @@ object FloatingMiniApps {
         })();
     """.trimIndent()
 
-    internal const val SONG_RECOGNIZER_URL = "https://www.aha-music.com/identify-songs-music-recognition-online"
+    internal const val SONG_RECOGNIZER_URL = "https://www.google.com/search?q=what+song+is+this"
 
     private var activeYouTubeQueryLoader: ((query: String, autoPlay: Boolean) -> Unit)? = null
 
@@ -483,6 +483,14 @@ object FloatingMiniApps {
         webView.isLongClickable = true
         webView.isHapticFeedbackEnabled = true
         webView.setOnLongClickListener(null)
+        webView.setOnTouchListener { v, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                v.isFocusable = true
+                v.isFocusableInTouchMode = true
+                if (!v.hasFocus()) v.requestFocus()
+            }
+            false
+        }
         runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
@@ -585,6 +593,14 @@ object FloatingMiniApps {
         webView.isLongClickable = true
         webView.isHapticFeedbackEnabled = true
         webView.setOnLongClickListener(null)
+        webView.setOnTouchListener { v, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                v.isFocusable = true
+                v.isFocusableInTouchMode = true
+                if (!v.hasFocus()) v.requestFocus()
+            }
+            false
+        }
         runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
@@ -1124,9 +1140,9 @@ object FloatingMiniApps {
             var currentSelectedWebText = ""
             val copySelectionPill = TextView(context).apply {
                 tag = "fw_webview_copy_pill"
-                text = "📋 Copy"
+                text = "Copy"
                 contentDescription = "Copy selected text"
-                textSize = 12f
+                textSize = 12.5f
                 setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                 setTextColor(Color.BLACK)
                 gravity = Gravity.CENTER
@@ -1894,7 +1910,7 @@ object FloatingMiniApps {
                 if (clipText.isNotEmpty()) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
-                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                 }
                 handleWebSelectionChanged("")
                 tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
@@ -2283,9 +2299,9 @@ object FloatingMiniApps {
             var socialSelectedText = ""
             val socialCopyPill = TextView(context).apply {
                 tag = "fw_webview_copy_pill"
-                text = "📋 Copy"
+                text = "Copy"
                 contentDescription = "Copy selected text"
-                textSize = 12f
+                textSize = 12.5f
                 setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                 setTextColor(Color.BLACK)
                 gravity = Gravity.CENTER
@@ -2314,18 +2330,26 @@ object FloatingMiniApps {
                 if (appId == "whatsapp") {
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
                 }
-                addJavascriptInterface(
-                    SelectionCopyBridge(mainHandler) { sel ->
-                        socialSelectedText = sel.trim()
-                        if (socialSelectedText.isNotEmpty()) {
-                            socialCopyPill.visibility = View.VISIBLE
-                            socialCopyPill.bringToFront()
-                        } else {
-                            socialCopyPill.visibility = View.GONE
-                        }
-                    },
-                    "SmartDotSelectionBridge"
-                )
+                setOnTouchListener { v, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        manager.ensureInputFocusFlags(managed)
+                        v.isFocusable = true
+                        v.isFocusableInTouchMode = true
+                        v.requestFocus()
+                    }
+                    false
+                }
+                val socialSelectionCb: (String) -> Unit = { sel ->
+                    socialSelectedText = sel.trim()
+                    if (socialSelectedText.isNotEmpty()) {
+                        socialCopyPill.visibility = View.VISIBLE
+                        socialCopyPill.bringToFront()
+                    } else {
+                        socialCopyPill.visibility = View.GONE
+                    }
+                }
+                addJavascriptInterface(SelectionCopyBridge(mainHandler, socialSelectionCb), "SmartDotSelectionBridge")
+                addJavascriptInterface(AndroidWebSelectionBridge(mainHandler, socialSelectionCb), "AndroidBridge")
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
@@ -2373,7 +2397,7 @@ object FloatingMiniApps {
                 if (clipText.isNotEmpty()) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
-                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                 }
                 socialSelectedText = ""
                 socialCopyPill.visibility = View.GONE
@@ -2821,6 +2845,15 @@ object FloatingMiniApps {
 
     internal val WEB_SELECTION_COPY_LISTENER_JS = """
         (function() {
+            try {
+                if (!document.getElementById('smartdot-user-select-css')) {
+                    var style = document.createElement('style');
+                    style.id = 'smartdot-user-select-css';
+                    style.textContent = '* { -webkit-user-select: text !important; user-select: text !important; -webkit-touch-callout: default !important; } ::selection { background: #38BDF8 !important; color: #000000 !important; }';
+                    var targetHead = document.head || document.documentElement;
+                    if (targetHead) targetHead.appendChild(style);
+                }
+            } catch (_) {}
             if (window.__smartDotSelListenerInstalled) return;
             window.__smartDotSelListenerInstalled = true;
             var lastText = '';
@@ -2830,7 +2863,9 @@ object FloatingMiniApps {
                     var clean = sel ? sel.trim() : '';
                     if (clean !== lastText) {
                         lastText = clean;
-                        if (window.SmartDotSelectionBridge) {
+                        if (window.AndroidBridge && window.AndroidBridge.onTextSelected) {
+                            window.AndroidBridge.onTextSelected(clean);
+                        } else if (window.SmartDotSelectionBridge && window.SmartDotSelectionBridge.onSelectionChanged) {
                             window.SmartDotSelectionBridge.onSelectionChanged(clean);
                         }
                     }
@@ -2856,6 +2891,17 @@ object FloatingMiniApps {
         fun onSelectionChanged(selectedText: String?) {
             val text = selectedText?.trim().orEmpty()
             mainHandler.post { selectionCallback(text) }
+        }
+    }
+
+    private class AndroidWebSelectionBridge(
+        private val mainHandler: Handler,
+        private val selectionCallback: (String) -> Unit
+    ) {
+        @JavascriptInterface
+        fun onTextSelected(text: String?) {
+            val clean = text?.trim().orEmpty()
+            mainHandler.post { selectionCallback(clean) }
         }
     }
 
@@ -2908,9 +2954,18 @@ object FloatingMiniApps {
             } else {
                 configureWebViewCommon(context, this, desktopMode = desktopMode)
             }
+            setOnTouchListener { v, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    v.isFocusable = true
+                    v.isFocusableInTouchMode = true
+                    v.requestFocus()
+                }
+                false
+            }
             addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
             if (onSelectionChanged != null) {
                 addJavascriptInterface(SelectionCopyBridge(mainHandler, onSelectionChanged), "SmartDotSelectionBridge")
+                addJavascriptInterface(AndroidWebSelectionBridge(mainHandler, onSelectionChanged), "AndroidBridge")
                 val existingUrl = url
                 if (!existingUrl.isNullOrBlank() && existingUrl != "about:blank") {
                     evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
@@ -2982,6 +3037,9 @@ object FloatingMiniApps {
                     runCatching { CookieManager.getInstance().flush() }
                     view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
                     view?.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
+                    view?.postDelayed({
+                        view.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
+                    }, 700L)
                     if (isAdBlockEnabled() && view != null && url?.contains("youtube.com", ignoreCase = true) == true) {
                         view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
                     }
@@ -3276,12 +3334,11 @@ object FloatingMiniApps {
 
     internal val SONG_RECOGNIZER_JS = """
         (function() {
-            if (window.__smartDotSongObserverInstalled) return;
-            window.__smartDotSongObserverInstalled = true;
-            var autoTapped = false;
             var ignoredTerms = [
                 'aha music', 'identify songs', 'song identifier', 'browser', 'extension',
-                'microphone', 'listening', 'start', 'privacy', 'cookie', 'download', 'chrome'
+                'microphone', 'listening', 'start', 'privacy', 'cookie', 'download', 'chrome',
+                'what song is this', 'search a song', 'play, sing, or hum', 'sing, or hum',
+                'try again', 'hum to search', 'google', 'skip to main', 'sign in', 'filters'
             ];
             function isIgnoredText(t) {
                 var low = t.toLowerCase();
@@ -3291,27 +3348,70 @@ object FloatingMiniApps {
                 }
                 return false;
             }
+            window.__smartDotForceTapListen = function() {
+                var selectors = [
+                    'button[aria-label*="Search a song" i]',
+                    '[role="button"][aria-label*="Search a song" i]',
+                    'button[aria-label*="song" i]',
+                    'button[aria-label*="microphone" i]',
+                    '[role="button"][aria-label*="microphone" i]',
+                    'button[aria-label*="Listen" i]',
+                    'button[aria-label*="identify" i]',
+                    'button[aria-label*="record" i]',
+                    'button[class*="record" i]',
+                    'button[id*="record" i]',
+                    'button[class*="listen" i]',
+                    '.record-btn',
+                    '#recordBtn'
+                ];
+                for (var s = 0; s < selectors.length; s++) {
+                    var el = document.querySelector(selectors[s]);
+                    if (el) {
+                        try { el.click(); } catch (_) {}
+                        if (window.SmartDotSongBridge) {
+                            window.SmartDotSongBridge.onListeningState('Listening to music audio...');
+                        }
+                        return true;
+                    }
+                }
+                var allButtons = document.querySelectorAll('button, [role="button"], a[role="button"]');
+                for (var b = 0; b < allButtons.length; b++) {
+                    var label = ((allButtons[b].textContent || '') + ' ' + (allButtons[b].getAttribute('aria-label') || '')).toLowerCase();
+                    if (label.indexOf('search a song') !== -1 ||
+                        label.indexOf('hum a song') !== -1 ||
+                        label.indexOf('try again') !== -1 ||
+                        label.indexOf('listen now') !== -1) {
+                        try { allButtons[b].click(); } catch (_) {}
+                        if (window.SmartDotSongBridge) {
+                            window.SmartDotSongBridge.onListeningState('Listening to music audio...');
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (window.__smartDotSongObserverInstalled) {
+                window.__smartDotForceTapListen();
+                return;
+            }
+            window.__smartDotSongObserverInstalled = true;
+            var autoTapped = false;
             function tryTapListen() {
                 if (autoTapped) return;
-                var btns = document.querySelectorAll(
-                    'button[class*="record" i], button[id*="record" i], button[class*="listen" i], [aria-label*="identify" i], [aria-label*="record" i], .record-btn, #recordBtn'
-                );
-                if (btns.length > 0) {
+                if (window.__smartDotForceTapListen()) {
                     autoTapped = true;
-                    try { btns[0].click(); } catch (_) {}
-                    if (window.SmartDotSongBridge) {
-                        window.SmartDotSongBridge.onListeningState('Listening to music audio...');
-                    }
                 }
             }
             function scanSongResult() {
                 var nodes = document.querySelectorAll(
-                    '.song-title, .track-title, .result-title, [class*="song-name"], [class*="track-name"], [class*="result"] h1, [class*="result"] h2, [class*="result"] h3'
+                    '.song-title, .track-title, .result-title, [class*="song-name"], [class*="track-name"], ' +
+                    '[data-attrid="title"] span, [data-attrid*="song"] .PZPZlf, .SPZz6b h2, [data-entityname], ' +
+                    '[class*="result"] h1, [class*="result"] h2, [class*="result"] h3'
                 );
                 for (var i = 0; i < nodes.length; i++) {
                     var txt = (nodes[i].textContent || '').trim();
                     if (txt && !isIgnoredText(txt)) {
-                        var artistEl = document.querySelector('.song-artist, .artist-name, [class*="artist"]');
+                        var artistEl = document.querySelector('.song-artist, .artist-name, [class*="artist"], [data-attrid*="artist"] .LrzXr');
                         var artist = artistEl ? (artistEl.textContent || '').trim() : '';
                         var full = (artist && !isIgnoredText(artist) && txt.indexOf(artist) === -1)
                             ? (txt + ' ' + artist) : txt;
@@ -3323,7 +3423,7 @@ object FloatingMiniApps {
                 }
                 return false;
             }
-            setTimeout(tryTapListen, 450);
+            setTimeout(tryTapListen, 350);
             try {
                 var mo = new MutationObserver(function() {
                     tryTapListen();
@@ -3509,7 +3609,17 @@ object FloatingMiniApps {
             val songWebView = KeepAliveWebView(context).apply {
                 tag = "fw_song_recognizer_webview"
                 configureWebViewCommon(context, this, desktopMode = false)
+                settings.userAgentString = MOBILE_USER_AGENT
                 settings.mediaPlaybackRequiresUserGesture = false
+                setOnTouchListener { v, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        manager.ensureInputFocusFlags(managed)
+                        v.isFocusable = true
+                        v.isFocusableInTouchMode = true
+                        v.requestFocus()
+                    }
+                    false
+                }
                 addJavascriptInterface(
                     SongRecognitionBridge(
                         mainHandler = animHandler,
@@ -3522,6 +3632,9 @@ object FloatingMiniApps {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         view?.evaluateJavascript(SONG_RECOGNIZER_JS, null)
+                        view?.postDelayed({
+                            if (!isClosed) view.evaluateJavascript(SONG_RECOGNIZER_JS, null)
+                        }, 600L)
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -3572,7 +3685,7 @@ object FloatingMiniApps {
             }
             val btnRetry = Button(context).apply {
                 tag = "fw_song_retry"
-                text = "Listen Again"
+                text = "Listen Now"
                 textSize = 11.5f
                 setTextColor(Color.parseColor("#0F172A"))
                 background = GradientDrawable().apply {
@@ -3603,7 +3716,7 @@ object FloatingMiniApps {
             rootCol.addView(songWebView)
             rootCol.addView(btnRow)
 
-            fun startAudioRecognitionWebView() {
+            fun startAudioRecognitionWebView(forceReload: Boolean = false) {
                 if (isClosed) return
                 val hasMic = ContextCompat.checkSelfPermission(
                     context,
@@ -3617,20 +3730,25 @@ object FloatingMiniApps {
                         permissions = arrayOf(Manifest.permission.RECORD_AUDIO)
                     ) { granted ->
                         if (!isClosed && granted) {
-                            animHandler.post { startAudioRecognitionWebView() }
+                            animHandler.post { startAudioRecognitionWebView(forceReload = true) }
                         }
                     }
                     return
                 }
                 tvStatus.text = "Listening for nearby music..."
                 tvPartial.text = "Hold device near the playing song"
-                songWebView.loadUrl(SONG_RECOGNIZER_URL)
+                val curUrl = songWebView.url
+                if (!forceReload && !curUrl.isNullOrBlank() && curUrl != "about:blank") {
+                    songWebView.evaluateJavascript(SONG_RECOGNIZER_JS, null)
+                } else {
+                    songWebView.loadUrl(SONG_RECOGNIZER_URL)
+                }
             }
 
-            btnRetry.setOnClickListener { startAudioRecognitionWebView() }
+            btnRetry.setOnClickListener { startAudioRecognitionWebView(forceReload = false) }
             btnCancel.setOnClickListener { manager.closeWindow("floating_song_listener") }
 
-            startAudioRecognitionWebView()
+            startAudioRecognitionWebView(forceReload = true)
 
             val cleanup: () -> Unit = {
                 isClosed = true
@@ -4105,19 +4223,19 @@ object FloatingMiniApps {
                     },
                     FloatingWindowManager.WindowMenuItem(
                         id = "drive_sync",
-                        label = if (driveStatus.signedIn) {
-                            "☁️ Sync Drive Now (${driveStatus.accountEmail?.substringBefore('@') ?: "Connected"})"
+                        label = if (driveStatus.isFileLinked) {
+                            "☁️ Sync Now (${driveStatus.linkedFileName ?: NotesBackupManager.BACKUP_FILE_NAME})"
                         } else {
-                            "☁️ Sign in for Drive Auto-Sync"
+                            "☁️ Select / Save File in Google Drive"
                         },
                         tag = "fw_notes_menu_drive_sync",
-                        textColor = if (driveStatus.signedIn) Color.parseColor("#34D399") else Color.parseColor("#38BDF8")
+                        textColor = if (driveStatus.isFileLinked) Color.parseColor("#34D399") else Color.parseColor("#38BDF8")
                     ) {
                         val currentStatus = NotesBackupManager.getStatus(context)
-                        if (!currentStatus.signedIn) {
+                        if (!currentStatus.isFileLinked && !currentStatus.signedIn) {
                             Toast.makeText(
                                 context,
-                                "Open SmartDot Home and sign in with Google to auto-sync notes to Drive.",
+                                "Select smartdot_notes.json in Google Drive from SmartDot Home to enable automatic live sync.",
                                 Toast.LENGTH_LONG
                             ).show()
                             runCatching {
@@ -4131,13 +4249,13 @@ object FloatingMiniApps {
                             windowScope.launch {
                                 val syncRes = withContext(Dispatchers.IO) {
                                     val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                    NotesBackupManager.restoreAndMergeFromDrive(context, dao)
                                     NotesBackupManager.syncToDrive(context, dao)
                                 }
                                 syncRes.onSuccess { count ->
+                                    val fname = NotesBackupManager.getLinkedFileName(context)
                                     Toast.makeText(
                                         context,
-                                        "Synced $count note(s) with Google Drive",
+                                        "Linked & Synced: $fname ($count notes)",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }.onFailure { err ->
@@ -4151,18 +4269,22 @@ object FloatingMiniApps {
                         }
                     },
                     FloatingWindowManager.WindowMenuItem(
-                        id = "drive_send_intent",
-                        label = "📤 Backup & Open in Google Drive",
-                        tag = "fw_notes_menu_drive_intent",
+                        id = "drive_restore_saf",
+                        label = "📥 Restore from Google Drive",
+                        tag = "fw_notes_menu_drive_restore",
                         textColor = accentColor
                     ) {
-                        windowScope.launch {
-                            val notes = withContext(Dispatchers.IO) {
-                                SmartDotDatabase.getDatabase(context).smartDotDao().getAllNotesSnapshot()
-                            }
-                            NotesBackupManager.launchBackupToGoogleDriveApp(context, notes).onFailure { err ->
-                                Toast.makeText(context, "Could not open Google Drive: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
-                            }
+                        Toast.makeText(
+                            context,
+                            "Choose your backup file in Google Drive from SmartDot Home.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        runCatching {
+                            context.startActivity(
+                                Intent(context, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
                         }
                     }
                 )

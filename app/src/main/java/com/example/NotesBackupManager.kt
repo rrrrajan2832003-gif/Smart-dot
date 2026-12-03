@@ -4,6 +4,10 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.database.NoteEntry
@@ -48,6 +52,10 @@ object NotesBackupManager {
     const val PREF_DRIVE_NAME = "smartdot_notes_drive_prefs"
     const val KEY_DRIVE_EMAIL = "drive_account_email"
     const val KEY_DRIVE_LAST_SYNC = "drive_last_sync_ms"
+    const val KEY_DRIVE_BACKUP_URI = "drive_backup_uri"
+    const val KEY_DRIVE_FILE_NAME = "drive_backup_file_name"
+    const val KEY_DRIVE_LAST_SYNC_COUNT = "drive_last_sync_count"
+    private const val GOOGLE_DRIVE_ROOT_INITIAL_URI = "content://com.google.android.apps.docs.storage/document/acc%3D0"
 
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -70,8 +78,13 @@ object NotesBackupManager {
     data class DriveSyncStatus(
         val signedIn: Boolean,
         val accountEmail: String?,
-        val lastSyncTimeMs: Long
-    )
+        val lastSyncTimeMs: Long,
+        val linkedUri: String? = null,
+        val linkedFileName: String? = null,
+        val lastSyncedCount: Int = 0
+    ) {
+        val isFileLinked: Boolean get() = !linkedUri.isNullOrBlank()
+    }
 
     private fun getOkHttpClient(): OkHttpClient {
         return httpClientOverride ?: OkHttpClient.Builder()
@@ -113,11 +126,176 @@ object NotesBackupManager {
 
     fun isSignedIn(context: Context): Boolean = !getLinkedEmail(context).isNullOrBlank()
 
+    fun getLinkedBackupUri(context: Context): Uri? {
+        val raw = context.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DRIVE_BACKUP_URI, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return runCatching { Uri.parse(raw) }.getOrNull()
+    }
+
+    fun getLinkedFileName(context: Context): String {
+        return context.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DRIVE_FILE_NAME, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: BACKUP_FILE_NAME
+    }
+
+    fun hasLinkedBackupFile(context: Context): Boolean = getLinkedBackupUri(context) != null
+
     fun getStatus(context: Context): DriveSyncStatus {
         val prefs = context.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
         val email = getLinkedEmail(context)
         val lastSync = prefs.getLong(KEY_DRIVE_LAST_SYNC, 0L)
-        return DriveSyncStatus(signedIn = !email.isNullOrBlank(), accountEmail = email, lastSyncTimeMs = lastSync)
+        val uriStr = prefs.getString(KEY_DRIVE_BACKUP_URI, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val fileName = prefs.getString(KEY_DRIVE_FILE_NAME, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val lastCount = prefs.getInt(KEY_DRIVE_LAST_SYNC_COUNT, 0)
+        return DriveSyncStatus(
+            signedIn = !email.isNullOrBlank(),
+            accountEmail = email,
+            lastSyncTimeMs = lastSync,
+            linkedUri = uriStr,
+            linkedFileName = fileName ?: if (uriStr != null) BACKUP_FILE_NAME else null,
+            lastSyncedCount = lastCount
+        )
+    }
+
+    fun createDriveCreateDocumentIntent(): Intent {
+        return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, BACKUP_FILE_NAME)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(GOOGLE_DRIVE_ROOT_INITIAL_URI))
+            }
+        }
+    }
+
+    fun createDriveOpenDocumentIntent(): Intent {
+        return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/json", "text/plain", "application/octet-stream")
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(GOOGLE_DRIVE_ROOT_INITIAL_URI))
+            }
+        }
+    }
+
+    fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
+        val queried = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx)?.trim() else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        if (!queried.isNullOrBlank()) return queried
+        val fromSeg = uri.lastPathSegment?.substringAfterLast('/')?.trim()
+        return if (!fromSeg.isNullOrBlank()) fromSeg else BACKUP_FILE_NAME
+    }
+
+    fun saveLinkedDocumentUri(context: Context, uri: Uri): String {
+        val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, takeFlags)
+        }
+        val displayName = resolveDocumentDisplayName(context, uri)
+        context.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DRIVE_BACKUP_URI, uri.toString())
+            .putString(KEY_DRIVE_FILE_NAME, displayName)
+            .apply()
+        return displayName
+    }
+
+    fun writeJsonToDocumentUri(context: Context, uri: Uri, jsonContent: String) {
+        val outStream = runCatching {
+            context.contentResolver.openOutputStream(uri, "wt")
+        }.getOrNull() ?: context.contentResolver.openOutputStream(uri, "w")
+            ?: throw IOException("Unable to open selected Drive document for writing.")
+        outStream.use { stream ->
+            stream.write(jsonContent.toByteArray(Charsets.UTF_8))
+            stream.flush()
+        }
+    }
+
+    fun readTextFromDocumentUri(context: Context, uri: Uri): String {
+        val inStream = context.contentResolver.openInputStream(uri)
+            ?: throw IOException("Unable to open selected Drive document for reading.")
+        return inStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    suspend fun handleCreateDocumentResult(
+        context: Context,
+        uri: Uri,
+        dao: SmartDotDao
+    ): Result<Pair<String, Int>> {
+        return runCatching {
+            val appContext = context.applicationContext ?: context
+            val displayName = saveLinkedDocumentUri(appContext, uri)
+            val notes = dao.getAllNotesSnapshot()
+            val json = serializeNotesToJson(notes)
+            saveLocalCloudCache(appContext, json)
+            writeJsonToDocumentUri(appContext, uri, json)
+            appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_DRIVE_LAST_SYNC, System.currentTimeMillis())
+                .putInt(KEY_DRIVE_LAST_SYNC_COUNT, notes.size)
+                .apply()
+            displayName to notes.size
+        }
+    }
+
+    suspend fun restoreFromDocumentUri(
+        context: Context,
+        uri: Uri,
+        dao: SmartDotDao
+    ): Result<Pair<ImportResult, String>> {
+        return runCatching {
+            val appContext = context.applicationContext ?: context
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching {
+                appContext.contentResolver.takePersistableUriPermission(uri, takeFlags)
+            }.onFailure {
+                runCatching {
+                    appContext.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            val rawJson = readTextFromDocumentUri(appContext, uri)
+            saveLocalCloudCache(appContext, rawJson)
+            val parsed = parseNotesFromJson(rawJson)
+            val imported = mergeParsedNotesIntoDao(parsed, dao)
+            val displayName = resolveDocumentDisplayName(appContext, uri)
+
+            // If we don't have a linked Drive file yet, or write permission works, link this file too
+            if (!hasLinkedBackupFile(appContext)) {
+                appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_DRIVE_BACKUP_URI, uri.toString())
+                    .putString(KEY_DRIVE_FILE_NAME, displayName)
+                    .putLong(KEY_DRIVE_LAST_SYNC, System.currentTimeMillis())
+                    .putInt(KEY_DRIVE_LAST_SYNC_COUNT, dao.getAllNotesSnapshot().size)
+                    .apply()
+            } else {
+                appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_DRIVE_LAST_SYNC, System.currentTimeMillis())
+                    .apply()
+            }
+            ImportResult(importedCount = imported, totalInFile = parsed.size) to displayName
+        }
     }
 
     fun handleSignInResult(context: Context, data: Intent?): Result<String> {
@@ -141,6 +319,9 @@ object NotesBackupManager {
             .edit()
             .remove(KEY_DRIVE_EMAIL)
             .remove(KEY_DRIVE_LAST_SYNC)
+            .remove(KEY_DRIVE_BACKUP_URI)
+            .remove(KEY_DRIVE_FILE_NAME)
+            .remove(KEY_DRIVE_LAST_SYNC_COUNT)
             .apply()
         onComplete?.invoke()
     }
@@ -242,7 +423,7 @@ object NotesBackupManager {
 
     fun scheduleAutoSync(context: Context, delayMs: Long = 400L) {
         val appContext = context.applicationContext ?: context
-        if (!isSignedIn(appContext)) return
+        if (!hasLinkedBackupFile(appContext) && !isSignedIn(appContext)) return
         autoSyncJob?.cancel()
         autoSyncJob = syncScope.launch {
             if (delayMs > 0L) delay(delayMs)
@@ -264,9 +445,21 @@ object NotesBackupManager {
             val notes = dao.getAllNotesSnapshot()
             val json = serializeNotesToJson(notes)
             saveLocalCloudCache(appContext, json)
+
+            val linkedUri = getLinkedBackupUri(appContext)
+            if (linkedUri != null) {
+                writeJsonToDocumentUri(appContext, linkedUri, json)
+                appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_DRIVE_LAST_SYNC, System.currentTimeMillis())
+                    .putInt(KEY_DRIVE_LAST_SYNC_COUNT, notes.size)
+                    .apply()
+                return@runCatching notes.size
+            }
+
             val token = resolveAccessToken(appContext)
                 ?: throw IllegalStateException(
-                    "Linked account ready. Use 'Backup & Open in Google Drive' to save smartdot_notes.json directly in Drive."
+                    "Select 'Select / Save File in Google Drive' first to link smartdot_notes.json."
                 )
             val client = getOkHttpClient()
 
@@ -280,6 +473,7 @@ object NotesBackupManager {
             appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putLong(KEY_DRIVE_LAST_SYNC, System.currentTimeMillis())
+                .putInt(KEY_DRIVE_LAST_SYNC_COUNT, notes.size)
                 .apply()
 
             notes.size

@@ -152,20 +152,123 @@ class ScreenOcrHelper(
                     if (lineText.isNotEmpty() && lineBox != null && lineBox.width() > 0 && lineBox.height() > 0) {
                         items.add(OcrRawItem(lineText, Rect(lineBox), isLine = true))
                     }
-                    if (line.elements.isNotEmpty()) {
-                        for (element in line.elements) {
-                            val elemText = element.text.trim()
-                            val elemBox = element.boundingBox ?: lineBox
-                            if (elemText.isNotEmpty() && elemBox != null && elemBox.width() > 0 && elemBox.height() > 0) {
-                                items.add(OcrRawItem(elemText, Rect(elemBox), isLine = false))
-                            }
-                        }
-                    } else if (lineText.isNotEmpty() && lineBox != null && lineBox.width() > 0 && lineBox.height() > 0) {
-                        items.add(OcrRawItem(lineText, Rect(lineBox), isLine = false))
+                    if (lineText.isEmpty() || lineBox == null || lineBox.width() <= 0 || lineBox.height() <= 0) {
+                        continue
                     }
+                    val elementPairs = line.elements.mapNotNull { element ->
+                        val elemText = element.text.trim()
+                        val elemBox = element.boundingBox ?: lineBox
+                        if (elemText.isNotEmpty() && elemBox.width() > 0 && elemBox.height() > 0) {
+                            elemText to Rect(elemBox)
+                        } else {
+                            null
+                        }
+                    }
+                    items.addAll(coalesceLineElementsToTokens(lineText, Rect(lineBox), elementPairs))
                 }
             }
             return items
+        }
+
+        /**
+         * Preserves exact raw `line.text` tokens (including `_`, `.`, `-`, Hindi matras) when ML Kit
+         * splits punctuated tokens (like `pp_hnj.`) across multiple `Text.Element`s or omits symbol boxes.
+         */
+        internal fun coalesceLineElementsToTokens(
+            lineText: String,
+            lineBox: Rect,
+            elementPairs: List<Pair<String, Rect>>
+        ): List<OcrRawItem> {
+            val tokens = lineText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return emptyList()
+            if (tokens.size == 1) {
+                val unionRect = Rect()
+                var hasAny = false
+                for ((_, rect) in elementPairs) {
+                    if (!hasAny) {
+                        unionRect.set(rect)
+                        hasAny = true
+                    } else {
+                        unionRect.union(rect)
+                    }
+                }
+                val resolvedRect = if (hasAny && unionRect.width() > 0 && unionRect.height() > 0) {
+                    unionRect
+                } else {
+                    Rect(lineBox)
+                }
+                return listOf(OcrRawItem(tokens[0], resolvedRect, isLine = false))
+            }
+            if (elementPairs.size == tokens.size) {
+                return tokens.mapIndexed { idx, token ->
+                    OcrRawItem(token, Rect(elementPairs[idx].second), isLine = false)
+                }
+            }
+            if (elementPairs.isEmpty()) {
+                val totalChars = tokens.sumOf { it.length }.coerceAtLeast(1)
+                var curLeft = lineBox.left.toFloat()
+                return tokens.mapIndexed { idx, token ->
+                    val frac = token.length.toFloat() / totalChars.toFloat()
+                    val right = if (idx == tokens.lastIndex) {
+                        lineBox.right
+                    } else {
+                        (curLeft + lineBox.width() * frac).roundToInt()
+                            .coerceIn(curLeft.roundToInt() + 1, lineBox.right)
+                    }
+                    val rect = Rect(curLeft.roundToInt(), lineBox.top, right, lineBox.bottom)
+                    curLeft = right.toFloat()
+                    OcrRawItem(token, rect, isLine = false)
+                }
+            }
+
+            val out = ArrayList<OcrRawItem>(tokens.size)
+            var elemIdx = 0
+            for (tIdx in tokens.indices) {
+                val token = tokens[tIdx]
+                val remainingTokensAfter = tokens.size - 1 - tIdx
+                val matchedRect = Rect()
+                var matchedCount = 0
+                var cursor = 0
+
+                while (elemIdx < elementPairs.size &&
+                    (elementPairs.size - elemIdx) > remainingTokensAfter
+                ) {
+                    val elemText = elementPairs[elemIdx].first
+                    val elemRect = elementPairs[elemIdx].second
+                    val foundAt = token.indexOf(elemText, startIndex = cursor)
+                    val matchesInsideToken = foundAt >= 0 && (matchedCount == 0 || cursor < token.length)
+                    if (matchesInsideToken) {
+                        if (matchedCount == 0) {
+                            matchedRect.set(elemRect)
+                        } else {
+                            matchedRect.union(elemRect)
+                        }
+                        cursor = foundAt + elemText.length
+                        matchedCount++
+                        elemIdx++
+                        if (cursor >= token.length) break
+                    } else if (matchedCount == 0 && tIdx == tokens.lastIndex) {
+                        // Consume trailing fragments on final token if they don't align cleanly
+                        matchedRect.set(elemRect)
+                        matchedCount++
+                        elemIdx++
+                    } else {
+                        break
+                    }
+                }
+
+                val resolved = if (matchedCount > 0 && matchedRect.width() > 0 && matchedRect.height() > 0) {
+                    matchedRect
+                } else {
+                    val prevRight = out.lastOrNull()?.rect?.right ?: lineBox.left
+                    val nextLeft = elementPairs.getOrNull(elemIdx)?.second?.left ?: lineBox.right
+                    val l = prevRight.coerceIn(lineBox.left, (lineBox.right - 2).coerceAtLeast(lineBox.left))
+                    val r = nextLeft.coerceIn(l + 1, lineBox.right.coerceAtLeast(l + 1))
+                    Rect(l, lineBox.top, r, lineBox.bottom)
+                }
+                out.add(OcrRawItem(token, resolved, isLine = false))
+            }
+            return out
         }
 
         fun mergeScaleAndBuildNodes(

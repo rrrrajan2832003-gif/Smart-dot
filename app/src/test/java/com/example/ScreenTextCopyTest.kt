@@ -204,13 +204,13 @@ class ScreenTextCopyTest {
         val selView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
         assertEquals(4f * density, selView.getHighlighterStrokeWidthPx(), 0.01f)
 
-        // Verify snug highlight box stays strictly inside original Element bounding box with 2dp inset
+        // Verify expanded highlight box adds 4dp horizontal and 3dp vertical padding around word box
         val firstWordRect = selView.getMappedRectForCopyNode(0)!!
-        val snugRect = selView.getHighlightDrawRect(0)!!
-        assertEquals(firstWordRect.left + 2f * density, snugRect.left, 0.01f)
-        assertEquals(firstWordRect.top + 2f * density, snugRect.top, 0.01f)
-        assertEquals(firstWordRect.right - 2f * density, snugRect.right, 0.01f)
-        assertEquals(firstWordRect.bottom - 2f * density, snugRect.bottom, 0.01f)
+        val expandedRect = selView.getHighlightDrawRect(0)!!
+        assertEquals(firstWordRect.left - 4f * density, expandedRect.left, 0.01f)
+        assertEquals(firstWordRect.top - 3f * density, expandedRect.top, 0.01f)
+        assertEquals(firstWordRect.right + 4f * density, expandedRect.right, 0.01f)
+        assertEquals(firstWordRect.bottom + 3f * density, expandedRect.bottom, 0.01f)
 
         // Drag straight along row 1 only; tight 1.5dp collision must NOT grab row 2 below
         val rowRect = selView.getMappedRectForCopyNode(1)!!
@@ -226,6 +226,12 @@ class ScreenTextCopyTest {
 
         assertEquals(listOf("First", "Row"), selView.getSelectedCopyNodes().map { it.text })
         assertEquals("First Row", selView.getCombinedSelectedCopyText())
+
+        // Both consecutive words on line 1 merge into ONE continuous highlight bar
+        val mergedRects = selView.getMergedHighlightDrawRects()
+        assertEquals(1, mergedRects.size)
+        assertEquals(firstWordRect.left - 4f * density, mergedRects[0].left, 0.01f)
+        assertEquals(rowRect.right + 4f * density, mergedRects[0].right, 0.01f)
 
         controller.dismiss()
     }

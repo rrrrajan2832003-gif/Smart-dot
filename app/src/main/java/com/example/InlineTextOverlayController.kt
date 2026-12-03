@@ -380,6 +380,7 @@ class InlineTextOverlayController(
         val cutoutBar = root.findViewById<LinearLayout>(R.id.inline_cutout_action_bar)
         val cutoutRow1 = root.findViewById<LinearLayout>(R.id.inline_cutout_row1)
         val cutoutRow2 = root.findViewById<LinearLayout>(R.id.inline_cutout_row2)
+        val cutoutBottomStrip = root.findViewById<LinearLayout>(R.id.inline_cutout_bottom_strip)
         val cutoutQuestionRow = root.findViewById<LinearLayout>(R.id.inline_cutout_question_row)
         val etCutoutQuestion = root.findViewById<EditText>(R.id.et_cutout_ai_question)
         val btnCutoutPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_1)
@@ -523,20 +524,16 @@ class InlineTextOverlayController(
         styleClearButton(btnCutoutBrowserAiClear, !etCutoutBrowserAiQuestion.text.isNullOrEmpty())
 
         btnWordClear?.setOnClickListener {
-            etWordQuestion.setText("")
-            etWordQuestion.requestFocus()
+            dismissWithCallback()
         }
         btnWordBrowserAiClear?.setOnClickListener {
-            etWordBrowserAiQuestion.setText("")
-            etWordBrowserAiQuestion.requestFocus()
+            dismissWithCallback()
         }
         btnCutoutClear?.setOnClickListener {
-            etCutoutQuestion.setText("")
-            etCutoutQuestion.requestFocus()
+            dismissWithCallback()
         }
         btnCutoutBrowserAiClear?.setOnClickListener {
-            etCutoutBrowserAiQuestion.setText("")
-            etCutoutBrowserAiQuestion.requestFocus()
+            dismissWithCallback()
         }
 
         fun stylePresetButtons(btn1: ImageButton, btn2: ImageButton, enabled: Boolean) {
@@ -611,6 +608,8 @@ class InlineTextOverlayController(
         wordQuestionRow.visibility = if (mode == OverlayMode.COPY && showBox1) View.VISIBLE else View.GONE
         wordBrowserAiRow.visibility = if (mode == OverlayMode.COPY && showBox2) View.VISIBLE else View.GONE
         cutoutQuestionRow.visibility = if (showBox1) View.VISIBLE else View.GONE
+        btnCutoutClose.visibility = View.GONE
+        cutoutBottomStrip.visibility = if (showBox1) View.VISIBLE else View.GONE
         cutoutBrowserAiRow.visibility = if (showBox2) View.VISIBLE else View.GONE
 
         val wordActionsToRender = if (mode == OverlayMode.COPY) {

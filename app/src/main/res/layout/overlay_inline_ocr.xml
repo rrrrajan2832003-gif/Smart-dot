@@ -228,7 +228,7 @@
                 android:layout_width="30dp"
                 android:layout_height="36dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Clear question text"
+                android:contentDescription="Close overlay"
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_app_close" />
@@ -299,7 +299,7 @@
                 android:layout_width="30dp"
                 android:layout_height="36dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Clear question text"
+                android:contentDescription="Close overlay"
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_app_close" />
@@ -452,7 +452,7 @@
                     android:layout_width="30dp"
                     android:layout_height="36dp"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Clear question text"
+                    android:contentDescription="Close overlay"
                     android:padding="8dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_app_close" />
@@ -467,7 +467,8 @@
                 android:contentDescription="Close Cutout Box"
                 android:padding="9dp"
                 android:scaleType="centerInside"
-                android:src="@drawable/ic_app_close" />
+                android:src="@drawable/ic_app_close"
+                android:visibility="gone" />
         </LinearLayout>
 
         <LinearLayout
@@ -535,7 +536,7 @@
                 android:layout_width="30dp"
                 android:layout_height="36dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Clear question text"
+                android:contentDescription="Close overlay"
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_app_close" />

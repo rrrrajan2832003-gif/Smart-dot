@@ -289,7 +289,10 @@ class InlineTextSelectionView @JvmOverloads constructor(
         activeWordList().firstOrNull { it.node.id == nodeId }?.rect?.let { RectF(it) }
 
     fun getHighlightDrawRect(nodeId: Int): RectF? =
-        getMappedRectForCopyNode(nodeId)?.let { computeSnugHighlightRect(it) }
+        getMappedRectForCopyNode(nodeId)?.let { computeExpandedHighlightRect(it) }
+
+    fun getMergedHighlightDrawRects(): List<RectF> =
+        computeContinuousHighlightRects(activeWordList(), selectedWordIds)
 
     fun getRenderedTranslatedLabelsSnapshot(): List<RenderedTranslatedLabel> =
         renderedTranslatedLabels.toList()
@@ -552,15 +555,60 @@ class InlineTextSelectionView @JvmOverloads constructor(
         return measured
     }
 
-    private fun computeSnugHighlightRect(source: RectF): RectF {
-        val padX = if (source.width() > highlightInsetPad * 3f) highlightInsetPad else 0f
-        val padY = if (source.height() > highlightInsetPad * 3f) highlightInsetPad else 0f
+    private fun computeExpandedHighlightRect(source: RectF): RectF {
+        val padX = 4f * density
+        val padY = 3f * density
         return RectF(
-            source.left + padX,
-            source.top + padY,
-            source.right - padX,
-            source.bottom - padY
+            source.left - padX,
+            source.top - padY,
+            source.right + padX,
+            source.bottom + padY
         )
+    }
+
+    internal fun computeContinuousHighlightRects(
+        mappedNodes: List<MappedCopyNode>,
+        selectedIds: Set<Int>
+    ): List<RectF> {
+        if (selectedIds.isEmpty()) return emptyList()
+        val lineTolerance = 12f * density
+        val maxMergeGapPx = 48f * density
+        val selectedOrdered = mappedNodes
+            .filter { it.node.id in selectedIds }
+            .sortedWith { a, b ->
+                if (abs(a.rect.centerY() - b.rect.centerY()) < lineTolerance) {
+                    a.rect.left.compareTo(b.rect.left)
+                } else {
+                    a.rect.centerY().compareTo(b.rect.centerY())
+                }
+            }
+        if (selectedOrdered.isEmpty()) return emptyList()
+
+        val result = ArrayList<RectF>(selectedOrdered.size)
+        var currentMerged = computeExpandedHighlightRect(selectedOrdered[0].rect)
+        var lastNode = selectedOrdered[0]
+
+        for (idx in 1 until selectedOrdered.size) {
+            val nextNode = selectedOrdered[idx]
+            val nextExpanded = computeExpandedHighlightRect(nextNode.rect)
+            val sameLine = abs(currentMerged.centerY() - nextExpanded.centerY()) < lineTolerance
+            val horizontalGap = nextExpanded.left - currentMerged.right
+            val hasUnselectedWordBetween = sameLine && mappedNodes.any { other ->
+                other.node.id !in selectedIds &&
+                    abs(other.rect.centerY() - nextNode.rect.centerY()) < lineTolerance &&
+                    other.rect.centerX() > lastNode.rect.right &&
+                    other.rect.centerX() < nextNode.rect.left
+            }
+            if (sameLine && !hasUnselectedWordBetween && horizontalGap <= maxMergeGapPx) {
+                currentMerged.union(nextExpanded)
+            } else {
+                result.add(currentMerged)
+                currentMerged = nextExpanded
+            }
+            lastNode = nextNode
+        }
+        result.add(currentMerged)
+        return result
     }
 
     private fun resolveAdaptiveLabelColors(): Pair<Int, Int> {
@@ -655,12 +703,9 @@ class InlineTextSelectionView @JvmOverloads constructor(
                 return
             }
 
-            // Zero unselected borders/outlines — draw only snug 2dp-padded highlights strictly inside matched word boxes
-            for (mapped in mappedCopyNodes) {
-                if (mapped.node.id in selectedWordIds) {
-                    val drawRect = computeSnugHighlightRect(mapped.rect)
-                    canvas.drawRoundRect(drawRect, highlightCornerRadius, highlightCornerRadius, selectedHighlightPaint)
-                }
+            // Zero unselected borders/outlines — draw 4dp/3dp-expanded continuous same-line highlights
+            for (drawRect in computeContinuousHighlightRects(mappedCopyNodes, selectedWordIds)) {
+                canvas.drawRoundRect(drawRect, highlightCornerRadius, highlightCornerRadius, selectedHighlightPaint)
             }
             if (isHighlighterDragging && !highlighterPath.isEmpty) {
                 canvas.drawPath(highlighterPath, highlighterStrokePaint)
@@ -673,12 +718,9 @@ class InlineTextSelectionView @JvmOverloads constructor(
             canvas.drawRoundRect(rendered.rect, pillCornerRadius, pillCornerRadius, translatedLabelBgPaint)
         }
 
-        // 2. Draw snug 2dp-padded highlights under selected translated words for razor-sharp contrast
-        for (mapped in mappedTranslatedWordNodes) {
-            if (mapped.node.id in selectedWordIds) {
-                val drawRect = computeSnugHighlightRect(mapped.rect)
-                canvas.drawRoundRect(drawRect, highlightCornerRadius, highlightCornerRadius, selectedHighlightPaint)
-            }
+        // 2. Draw expanded continuous highlights under selected translated phrases
+        for (drawRect in computeContinuousHighlightRects(mappedTranslatedWordNodes, selectedWordIds)) {
+            canvas.drawRoundRect(drawRect, highlightCornerRadius, highlightCornerRadius, selectedHighlightPaint)
         }
 
         // 3. Draw translated text cleanly on top

@@ -242,7 +242,8 @@ class SmartDotFourFixesTest {
 
             assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_cutout_question_row).visibility)
             assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_cutout_browser_ai_row).visibility)
-            assertEquals(View.VISIBLE, rootHidden.findViewById<View>(R.id.btn_cutout_close).visibility)
+            assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_cutout_bottom_strip).visibility)
+            assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.btn_cutout_close).visibility)
         } finally {
             fwm.closeAllWindows()
             controller.release()
