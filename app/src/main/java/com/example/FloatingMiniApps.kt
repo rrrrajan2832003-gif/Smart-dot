@@ -193,7 +193,7 @@ object FloatingMiniApps {
         })();
     """.trimIndent()
 
-    internal const val SONG_RECOGNIZER_URL = "https://www.google.com/search?q=what+song+is+this"
+    internal const val SONG_RECOGNIZER_URL = "https://www.aha-music.com/identify-songs-music-recognition-online"
 
     private var activeYouTubeQueryLoader: ((query: String, autoPlay: Boolean) -> Unit)? = null
 
@@ -1138,6 +1138,7 @@ object FloatingMiniApps {
                 )
             }
             var currentSelectedWebText = ""
+            lateinit var updateSelectionBarVisuals: (String) -> Unit
             val copySelectionPill = TextView(context).apply {
                 tag = "fw_webview_copy_pill"
                 text = "Copy"
@@ -1170,6 +1171,7 @@ object FloatingMiniApps {
                 } else {
                     copySelectionPill.visibility = View.GONE
                 }
+                updateSelectionBarVisuals(currentSelectedWebText)
             }
             val tabsStrip = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2098,7 +2100,17 @@ object FloatingMiniApps {
                 }
             }
 
+            val selectionBarRefs = buildWebSelectionActionBar(
+                context = context,
+                accentColor = accentColor,
+                selectedTextProvider = { currentSelectedWebText },
+                activeWebViewProvider = { tabs.getOrNull(activeTabIdx)?.webView },
+                onClearSelection = { handleWebSelectionChanged("") }
+            )
+            updateSelectionBarVisuals = selectionBarRefs.updateSelectionState
+
             container.addView(urlBar)
+            container.addView(selectionBarRefs.bar)
             container.addView(progressBar)
             container.addView(tabsScroll)
             container.addView(bookmarksSheet)
@@ -2853,7 +2865,38 @@ object FloatingMiniApps {
                     var targetHead = document.head || document.documentElement;
                     if (targetHead) targetHead.appendChild(style);
                 }
+                if (document.body) {
+                    document.body.onselectstart = null;
+                    document.body.style.webkitUserSelect = 'text';
+                    document.body.style.userSelect = 'text';
+                }
             } catch (_) {}
+            window.__smartDotGetFullAnswer = function() {
+                try {
+                    var selectors = [
+                        '[data-testid*="conversation-turn"]:last-of-type .markdown',
+                        '[data-testid*="conversation-turn"]:last-of-type',
+                        '.markdown:last-of-type',
+                        '.message-content:last-of-type',
+                        'model-response:last-of-type',
+                        '.response-container:last-of-type',
+                        '[data-attrid*="ai"]',
+                        'article:last-of-type',
+                        'main'
+                    ];
+                    for (var i = 0; i < selectors.length; i++) {
+                        var nodes = document.querySelectorAll(selectors[i]);
+                        if (nodes && nodes.length > 0) {
+                            var lastNode = nodes[nodes.length - 1];
+                            var txt = (lastNode.innerText || lastNode.textContent || '').trim();
+                            if (txt.length >= 12) return txt;
+                        }
+                    }
+                    return document.body ? (document.body.innerText || '').trim() : '';
+                } catch (_) {
+                    return '';
+                }
+            };
             if (window.__smartDotSelListenerInstalled) return;
             window.__smartDotSelListenerInstalled = true;
             var lastText = '';
@@ -2865,20 +2908,21 @@ object FloatingMiniApps {
                         lastText = clean;
                         if (window.AndroidBridge && window.AndroidBridge.onTextSelected) {
                             window.AndroidBridge.onTextSelected(clean);
-                        } else if (window.SmartDotSelectionBridge && window.SmartDotSelectionBridge.onSelectionChanged) {
+                        }
+                        if (window.SmartDotSelectionBridge && window.SmartDotSelectionBridge.onSelectionChanged) {
                             window.SmartDotSelectionBridge.onSelectionChanged(clean);
                         }
                     }
                 } catch (_) {}
             }
             document.addEventListener('selectionchange', function() {
-                setTimeout(notifySelection, 40);
+                setTimeout(notifySelection, 30);
             }, true);
             document.addEventListener('touchend', function() {
-                setTimeout(notifySelection, 80);
+                setTimeout(notifySelection, 70);
             }, true);
             document.addEventListener('mouseup', function() {
-                setTimeout(notifySelection, 60);
+                setTimeout(notifySelection, 50);
             }, true);
         })();
     """.trimIndent()
@@ -2903,6 +2947,151 @@ object FloatingMiniApps {
             val clean = text?.trim().orEmpty()
             mainHandler.post { selectionCallback(clean) }
         }
+    }
+
+    private data class SelectionBarRefs(
+        val bar: LinearLayout,
+        val btnCopySelected: TextView,
+        val btnCopyFullAnswer: TextView,
+        val updateSelectionState: (String) -> Unit
+    )
+
+    private fun buildWebSelectionActionBar(
+        context: Context,
+        accentColor: Int,
+        selectedTextProvider: () -> String,
+        activeWebViewProvider: () -> WebView?,
+        onClearSelection: () -> Unit
+    ): SelectionBarRefs {
+        fun decodeJsStringResult(raw: String?): String {
+            if (raw.isNullOrBlank() || raw == "null") return ""
+            return runCatching {
+                val parsed = org.json.JSONTokener(raw).nextValue()
+                parsed?.toString().orEmpty().trim()
+            }.getOrElse {
+                raw.trim().removeSurrounding("\"").trim()
+            }
+        }
+
+        val bar = LinearLayout(context).apply {
+            tag = "fw_webview_selection_bar"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(context, 4f), dp(context, 2f), dp(context, 4f), dp(context, 3f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(context, 3f)
+            }
+        }
+
+        val btnCopySelected = TextView(context).apply {
+            tag = "fw_browser_copy_selected_btn"
+            text = "Copy Selected"
+            contentDescription = "Copy Selected Text"
+            textSize = 11f
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minHeight = dp(context, 28f)
+            setPadding(dp(context, 10f), dp(context, 4f), dp(context, 10f), dp(context, 4f))
+            layoutParams = LinearLayout.LayoutParams(0, dp(context, 28f), 1f).apply {
+                marginEnd = dp(context, 5f)
+            }
+        }
+
+        val btnCopyFullAnswer = TextView(context).apply {
+            tag = "fw_browser_copy_full_answer_btn"
+            text = "Copy Full Answer"
+            contentDescription = "Copy Full Answer"
+            textSize = 11f
+            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            setTextColor(accentColor)
+            gravity = Gravity.CENTER
+            minHeight = dp(context, 28f)
+            setPadding(dp(context, 10f), dp(context, 4f), dp(context, 10f), dp(context, 4f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(context, 8f).toFloat()
+                setColor(Color.parseColor("#1E293B"))
+                setStroke(1, accentColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(context, 28f), 1f)
+        }
+
+        val updateSelectionState: (String) -> Unit = { selected ->
+            val hasSelection = selected.trim().isNotEmpty()
+            btnCopySelected.text = if (hasSelection) "✓ Copy Selected" else "Copy Selected"
+            btnCopySelected.setTextColor(if (hasSelection) Color.BLACK else Color.parseColor("#94A3B8"))
+            btnCopySelected.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(context, 8f).toFloat()
+                setColor(if (hasSelection) accentColor else Color.parseColor("#1E293B"))
+                if (hasSelection) {
+                    setStroke(2, Color.WHITE)
+                } else {
+                    setStroke(1, Color.parseColor("#334155"))
+                }
+            }
+        }
+        updateSelectionState(selectedTextProvider())
+
+        btnCopySelected.setOnClickListener {
+            val cached = selectedTextProvider().trim()
+            if (cached.isNotEmpty()) {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selected Text", cached))
+                Toast.makeText(context, "Copied selected text", Toast.LENGTH_SHORT).show()
+                onClearSelection()
+                activeWebViewProvider()?.evaluateJavascript(
+                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
+                    null
+                )
+            } else {
+                val wv = activeWebViewProvider()
+                if (wv == null) {
+                    Toast.makeText(context, "Long-press text to select first", Toast.LENGTH_SHORT).show()
+                } else {
+                    wv.evaluateJavascript(
+                        "(function(){ return window.getSelection ? window.getSelection().toString() : ''; })()"
+                    ) { res ->
+                        val live = decodeJsStringResult(res)
+                        if (live.isNotEmpty()) {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selected Text", live))
+                            Toast.makeText(context, "Copied selected text", Toast.LENGTH_SHORT).show()
+                            onClearSelection()
+                            wv.evaluateJavascript(
+                                "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
+                                null
+                            )
+                        } else {
+                            Toast.makeText(context, "Long-press text to select first", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+
+        btnCopyFullAnswer.setOnClickListener {
+            val wv = activeWebViewProvider() ?: return@setOnClickListener
+            wv.evaluateJavascript(
+                "(function(){ return window.__smartDotGetFullAnswer ? window.__smartDotGetFullAnswer() : (document.body ? document.body.innerText : ''); })()"
+            ) { res ->
+                val fullText = decodeJsStringResult(res)
+                if (fullText.isNotEmpty()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Full Answer", fullText))
+                    Toast.makeText(context, "Copied full answer", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "No answer text detected yet", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        bar.addView(btnCopySelected)
+        bar.addView(btnCopyFullAnswer)
+        return SelectionBarRefs(bar, btnCopySelected, btnCopyFullAnswer, updateSelectionState)
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
@@ -3338,11 +3527,12 @@ object FloatingMiniApps {
                 'aha music', 'identify songs', 'song identifier', 'browser', 'extension',
                 'microphone', 'listening', 'start', 'privacy', 'cookie', 'download', 'chrome',
                 'what song is this', 'search a song', 'play, sing, or hum', 'sing, or hum',
-                'try again', 'hum to search', 'google', 'skip to main', 'sign in', 'filters'
+                'try again', 'hum to search', 'google', 'skip to main', 'sign in', 'filters',
+                'music recognition', 'click to identify', 'recognize music'
             ];
             function isIgnoredText(t) {
                 var low = t.toLowerCase();
-                if (low.length < 3 || low.length > 110) return true;
+                if (low.length < 2 || low.length > 110) return true;
                 for (var i = 0; i < ignoredTerms.length; i++) {
                     if (low.indexOf(ignoredTerms[i]) !== -1) return true;
                 }
@@ -3350,19 +3540,24 @@ object FloatingMiniApps {
             }
             window.__smartDotForceTapListen = function() {
                 var selectors = [
+                    '#record',
+                    '#recordBtn',
+                    '.record-btn',
+                    'button[id*="record" i]',
+                    'button[class*="record" i]',
+                    'button[class*="mic" i]',
+                    '[role="button"][class*="mic" i]',
+                    'button[aria-label*="identify" i]',
+                    'button[aria-label*="microphone" i]',
                     'button[aria-label*="Search a song" i]',
                     '[role="button"][aria-label*="Search a song" i]',
                     'button[aria-label*="song" i]',
-                    'button[aria-label*="microphone" i]',
                     '[role="button"][aria-label*="microphone" i]',
                     'button[aria-label*="Listen" i]',
-                    'button[aria-label*="identify" i]',
                     'button[aria-label*="record" i]',
-                    'button[class*="record" i]',
-                    'button[id*="record" i]',
                     'button[class*="listen" i]',
-                    '.record-btn',
-                    '#recordBtn'
+                    '[id*="identify" i]',
+                    '[class*="identify" i]'
                 ];
                 for (var s = 0; s < selectors.length; s++) {
                     var el = document.querySelector(selectors[s]);
@@ -3374,13 +3569,16 @@ object FloatingMiniApps {
                         return true;
                     }
                 }
-                var allButtons = document.querySelectorAll('button, [role="button"], a[role="button"]');
+                var allButtons = document.querySelectorAll('button, [role="button"], a[role="button"], div[onclick]');
                 for (var b = 0; b < allButtons.length; b++) {
-                    var label = ((allButtons[b].textContent || '') + ' ' + (allButtons[b].getAttribute('aria-label') || '')).toLowerCase();
-                    if (label.indexOf('search a song') !== -1 ||
+                    var label = ((allButtons[b].textContent || '') + ' ' + (allButtons[b].getAttribute('aria-label') || '') + ' ' + (allButtons[b].id || '') + ' ' + (allButtons[b].className || '')).toLowerCase();
+                    if (label.indexOf('identify') !== -1 ||
+                        label.indexOf('search a song') !== -1 ||
                         label.indexOf('hum a song') !== -1 ||
                         label.indexOf('try again') !== -1 ||
-                        label.indexOf('listen now') !== -1) {
+                        label.indexOf('listen') !== -1 ||
+                        label.indexOf('record') !== -1 ||
+                        label.indexOf('mic') !== -1) {
                         try { allButtons[b].click(); } catch (_) {}
                         if (window.SmartDotSongBridge) {
                             window.SmartDotSongBridge.onListeningState('Listening to music audio...');
@@ -3404,9 +3602,10 @@ object FloatingMiniApps {
             }
             function scanSongResult() {
                 var nodes = document.querySelectorAll(
-                    '.song-title, .track-title, .result-title, [class*="song-name"], [class*="track-name"], ' +
+                    '.song-title, .track-title, .result-title, .song-name, .track-name, ' +
+                    '[class*="song-name"], [class*="track-name"], [class*="songTitle"], [class*="trackTitle"], ' +
                     '[data-attrid="title"] span, [data-attrid*="song"] .PZPZlf, .SPZz6b h2, [data-entityname], ' +
-                    '[class*="result"] h1, [class*="result"] h2, [class*="result"] h3'
+                    '[class*="result"] h1, [class*="result"] h2, [class*="result"] h3, [class*="result"] .title'
                 );
                 for (var i = 0; i < nodes.length; i++) {
                     var txt = (nodes[i].textContent || '').trim();
@@ -3483,7 +3682,7 @@ object FloatingMiniApps {
             requiresTextInput = false
         ) { managed ->
             val compactW = (300 * density).toInt().coerceAtMost((context.resources.displayMetrics.widthPixels * 0.90f).toInt())
-            val compactH = (340 * density).toInt()
+            val compactH = (420 * density).toInt()
             managed.layoutParams.width = compactW
             managed.layoutParams.height = compactH
             managed.savedBounds.width = compactW
@@ -4235,7 +4434,7 @@ object FloatingMiniApps {
                         if (!currentStatus.isFileLinked && !currentStatus.signedIn) {
                             Toast.makeText(
                                 context,
-                                "Select smartdot_notes.json in Google Drive from SmartDot Home to enable automatic live sync.",
+                                "Select ${NotesBackupManager.BACKUP_FILE_NAME} in Google Drive from SmartDot Home to enable automatic live sync.",
                                 Toast.LENGTH_LONG
                             ).show()
                             runCatching {
@@ -5263,16 +5462,77 @@ object FloatingMiniApps {
             iconRes = iconRes,
             requiresTextInput = true
         ) { managed ->
+            val aiMainHandler = Handler(Looper.getMainLooper())
+            var currentAiSelectedText = ""
+            lateinit var updateAiSelectionBarVisuals: (String) -> Unit
+            val aiContainer = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), 0)
+            }
+            val aiCopyPill = TextView(context).apply {
+                tag = "fw_webview_copy_pill"
+                text = "Copy"
+                contentDescription = "Copy selected text"
+                textSize = 12.5f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.BLACK)
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+                elevation = dp(context, 8f).toFloat()
+                setPadding(dp(context, 14f), dp(context, 7f), dp(context, 14f), dp(context, 7f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(context, 18f).toFloat()
+                    setColor(accentColor)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                ).apply {
+                    topMargin = dp(context, 8f)
+                }
+            }
+            val handleAiSelectionChanged: (String) -> Unit = { selected ->
+                currentAiSelectedText = selected.trim()
+                if (currentAiSelectedText.isNotEmpty()) {
+                    aiCopyPill.visibility = View.VISIBLE
+                    aiCopyPill.bringToFront()
+                } else {
+                    aiCopyPill.visibility = View.GONE
+                }
+                updateAiSelectionBarVisuals(currentAiSelectedText)
+            }
+
             var isDesktopMode = false
             val webView = WebView(context).apply {
                 tag = "fw_ai_webview_$aiModeId"
                 configureWebViewCommon(context, this, desktopMode = false)
+                setOnTouchListener { v, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        v.isFocusable = true
+                        v.isFocusableInTouchMode = true
+                        v.requestFocus()
+                    }
+                    false
+                }
                 addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
+                addJavascriptInterface(SelectionCopyBridge(aiMainHandler, handleAiSelectionChanged), "SmartDotSelectionBridge")
+                addJavascriptInterface(AndroidWebSelectionBridge(aiMainHandler, handleAiSelectionChanged), "AndroidBridge")
                 webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        handleAiSelectionChanged("")
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         runCatching { CookieManager.getInstance().flush() }
                         view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
+                        view?.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
+                        view?.postDelayed({
+                            view.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
+                        }, 700L)
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -5291,6 +5551,41 @@ object FloatingMiniApps {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             }
+
+            aiCopyPill.setOnClickListener {
+                val clipText = currentAiSelectedText.trim()
+                if (clipText.isNotEmpty()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                }
+                handleAiSelectionChanged("")
+                webView.evaluateJavascript(
+                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
+                    null
+                )
+            }
+
+            val aiSelectionBarRefs = buildWebSelectionActionBar(
+                context = context,
+                accentColor = accentColor,
+                selectedTextProvider = { currentAiSelectedText },
+                activeWebViewProvider = { webView },
+                onClearSelection = { handleAiSelectionChanged("") }
+            )
+            updateAiSelectionBarVisuals = aiSelectionBarRefs.updateSelectionState
+
+            val aiWebHost = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+                addView(webView)
+                addView(aiCopyPill)
+            }
+            aiContainer.addView(aiSelectionBarRefs.bar)
+            aiContainer.addView(aiWebHost)
 
             lateinit var refreshAiMenu: () -> Unit
             var aiMenuInitialized = false
@@ -5363,7 +5658,7 @@ object FloatingMiniApps {
                     webView.destroy()
                 }
             }
-            webView to cleanup
+            aiContainer to cleanup
         }
     }
 }

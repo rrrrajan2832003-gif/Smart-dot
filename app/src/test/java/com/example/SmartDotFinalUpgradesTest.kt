@@ -40,7 +40,7 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w1080dp-h2400dp-mdpi")
+@Config(sdk = [34], qualifiers = "w1080dp-h2400dp-mdpi")
 class SmartDotFinalUpgradesTest {
 
     @get:Rule
@@ -244,13 +244,13 @@ class SmartDotFinalUpgradesTest {
         assertNotNull(detector)
         assertEquals(12.5f, detector!!.getThreshold(), 0.01f)
 
-        // Update threshold to Hard (24f) and verify syncShakeTorchListener applies it
-        prefs.edit().putFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 24f).commit()
+        // Update threshold to Hard (42f) within 12..45 range and verify syncShakeTorchListener applies it
+        prefs.edit().putFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 42f).commit()
         val syncShake = FloatingService::class.java.getDeclaredMethod("syncShakeTorchListener").apply {
             isAccessible = true
         }
         syncShake.invoke(service)
-        assertEquals(24f, detector.getThreshold(), 0.01f)
+        assertEquals(42f, detector.getThreshold(), 0.01f)
 
         // Verify gentle shake ~15 m/s^2 does NOT trigger at 24f, DOES trigger at 12f
         assertFalse(detector.onAccelerationSample(15f, 0f, 0f, 1000L))

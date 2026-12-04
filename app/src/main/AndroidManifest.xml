@@ -190,6 +190,7 @@
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.example.ACTION_RESTART_SERVICE" />
+                <action android:name="com.example.ACTION_SHAKE_HEARTBEAT" />
             </intent-filter>
         </receiver>
 

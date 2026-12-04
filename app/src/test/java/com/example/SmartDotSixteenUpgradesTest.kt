@@ -519,8 +519,11 @@ class SmartDotSixteenUpgradesTest {
             rvMusic.layout(0, 0, 900, 1000)
 
             val activeRow = rvMusic.findViewWithTag<LinearLayout>("fw_music_row_0")
-            val activeControls = activeRow.findViewWithTag<View>("fw_music_inline_controls")
+            val activeControls = activeRow.findViewWithTag<LinearLayout>("fw_music_inline_controls")
             assertEquals("Active song row must display inline playback controls", View.VISIBLE, activeControls.visibility)
+            val rowSeekBar = activeControls.findViewWithTag<android.widget.SeekBar>("fw_music_row_seekbar")
+            assertNotNull("Compact SeekBar must live inside active row controls", rowSeekBar)
+            assertEquals("SeekBar must appear to the left of prev/play/next buttons", rowSeekBar, activeControls.getChildAt(0))
             assertNotNull(activeControls.findViewWithTag<View>("fw_music_row_prev"))
             assertNotNull(activeControls.findViewWithTag<View>("fw_music_row_play_pause"))
             assertNotNull(activeControls.findViewWithTag<View>("fw_music_row_next"))

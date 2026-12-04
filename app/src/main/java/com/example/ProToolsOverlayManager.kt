@@ -28,8 +28,8 @@ import android.widget.Toast
 import kotlin.math.abs
 
 /**
- * Manages SmartDot's 3 Pro WindowManager tools:
- * 1) True Pure-Black OLED Pocket Mode (edge-to-edge #000000 touch-blocking overlay + tiny dim lock icon)
+ * Manages SmartDot's Pro WindowManager tools:
+ * 1) Transparent Lock-Screen Gesture Canvas (draws glowing O, V, W, M strokes without dimming/blacking screen)
  * 2) Hands-Free Auto-Scroller (floating Play/Pause + 1x/2x/3x speed + Close pill)
  * 3) Auto-Clicker (draggable target crosshair + floating Play/Pause & 100ms–2000ms speed bar)
  */
@@ -40,11 +40,10 @@ class ProToolsOverlayManager(
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // 1. True Pure-Black OLED Pocket Mode + Screen-Off Gesture Canvas (O, V, W, M)
-    private var blackScreenView: View? = null
-    private var blackScreenParams: WindowManager.LayoutParams? = null
-    private var lastUnlockTapAtMs: Long = 0L
-    var onBlackScreenGestureDetected: ((ScreenOffGestureHelper.GestureShape) -> Unit)? = null
+    // 1. Transparent Lock-Screen Gesture Canvas (O, V, W, M) - zero black screen overlay
+    private var lockScreenGestureView: View? = null
+    private var lockScreenGestureParams: WindowManager.LayoutParams? = null
+    var onLockScreenGestureDetected: ((ScreenOffGestureHelper.GestureShape) -> Unit)? = null
 
     // 2. Hands-Free Auto-Scroller
     private var scrollerView: View? = null
@@ -103,7 +102,7 @@ class ProToolsOverlayManager(
 
     private var shieldHidden = false
 
-    fun isBlackScreenActive(): Boolean = blackScreenView != null
+    fun isLockScreenGestureCanvasActive(): Boolean = lockScreenGestureView != null
     fun isAutoScrollerActive(): Boolean = scrollerView != null
     fun isAutoClickerActive(): Boolean = autoClickerTargets.isNotEmpty()
     fun isAutoClickerPlaying(): Boolean = autoClickerPlaying
@@ -111,21 +110,13 @@ class ProToolsOverlayManager(
     fun getAutoClickerTargetCount(): Int = autoClickerTargets.size
     fun getAutoClickerTargets(): List<AutoClickerTarget> = autoClickerTargets.toList()
 
-    fun toggleBlackScreenMode() {
-        if (blackScreenView != null) {
-            hideBlackScreenMode()
-        } else {
-            showBlackScreenMode()
-        }
-    }
-
     @SuppressLint("ClickableViewAccessibility")
     @JvmOverloads
-    fun showBlackScreenMode(accentColor: Int = Color.parseColor("#00E5FF")) {
-        if (blackScreenView != null || shieldHidden) return
+    fun showLockScreenGestureCanvas(accentColor: Int = Color.parseColor("#00E5FF")) {
+        if (lockScreenGestureView != null || shieldHidden) return
         val root = FrameLayout(context).apply {
-            tag = "pro_black_screen_overlay"
-            setBackgroundColor(Color.BLACK)
+            tag = "pro_lock_screen_gesture_overlay"
+            setBackgroundColor(Color.TRANSPARENT)
             isClickable = true
             isFocusable = false
         }
@@ -137,7 +128,7 @@ class ProToolsOverlayManager(
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             strokeWidth = 4.5f * density
-            color = Color.argb(170, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            color = Color.argb(180, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
         }
         val clearStrokeRunnable = Runnable {
             strokePath.reset()
@@ -146,7 +137,7 @@ class ProToolsOverlayManager(
 
         val gestureCanvas = object : View(context) {
             init {
-                tag = "pro_black_screen_gesture_canvas"
+                tag = "pro_lock_screen_gesture_canvas"
                 setWillNotDraw(false)
                 setBackgroundColor(Color.TRANSPARENT)
                 isClickable = true
@@ -180,8 +171,10 @@ class ProToolsOverlayManager(
                     MotionEvent.ACTION_UP -> {
                         strokePath.lineTo(event.x, event.y)
                         strokePoints.add(PointF(event.x, event.y))
-                        val shape = if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(context)) {
-                            ScreenOffGestureHelper.classifyGesture(strokePoints, density)
+                        val prefs = context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+                        val shape = if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) {
+                            val sensitivity = ScreenOffGestureHelper.getGestureSensitivity(prefs)
+                            ScreenOffGestureHelper.classifyGesture(strokePoints, density, sensitivity)
                         } else {
                             null
                         }
@@ -189,10 +182,10 @@ class ProToolsOverlayManager(
                             strokePath.reset()
                             strokePoints.clear()
                             invalidate()
-                        }, 260L)
+                        }, 240L)
                         invalidate()
                         if (shape != null) {
-                            onBlackScreenGestureDetected?.invoke(shape)
+                            onLockScreenGestureDetected?.invoke(shape)
                         }
                         return true
                     }
@@ -214,50 +207,12 @@ class ProToolsOverlayManager(
             )
         )
 
-        val unlockLockIcon = ImageView(context).apply {
-            tag = "pro_black_screen_unlock_badge"
-            setImageResource(android.R.drawable.ic_lock_idle_lock)
-            setColorFilter(Color.parseColor("#94A3B8"), PorterDuff.Mode.SRC_IN)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
-            alpha = 0.20f
-            contentDescription = context.getString(R.string.pocket_mode_unlock_hint)
-            isClickable = true
-            isFocusable = false
-        }
-
-        root.addView(
-            unlockLockIcon,
-            FrameLayout.LayoutParams(
-                dp(48f),
-                dp(48f),
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                bottomMargin = dp(64f)
-            }
-        )
-
-        unlockLockIcon.setOnTouchListener { _, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastUnlockTapAtMs <= 450L) {
-                    lastUnlockTapAtMs = 0L
-                    hideBlackScreenMode()
-                } else {
-                    lastUnlockTapAtMs = now
-                }
-            }
-            true
-        }
-
         @Suppress("DEPRECATION")
         val lpFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_FULLSCREEN or
             WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
 
-        @Suppress("DEPRECATION")
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -265,7 +220,7 @@ class ProToolsOverlayManager(
             0,
             overlayWindowType(),
             lpFlags,
-            PixelFormat.OPAQUE
+            PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -282,20 +237,22 @@ class ProToolsOverlayManager(
 
         runCatching {
             windowManager.addView(root, lp)
-            blackScreenView = root
-            blackScreenParams = lp
+            lockScreenGestureView = root
+            lockScreenGestureParams = lp
         }.onFailure { e ->
-            Log.e(TAG, "Failed adding Pocket Mode black overlay", e)
+            Log.e(TAG, "Failed adding transparent lock-screen gesture canvas", e)
         }
     }
 
-    fun hideBlackScreenMode() {
-        lastUnlockTapAtMs = 0L
-        blackScreenView?.let { v ->
-            runCatching { windowManager.removeView(v) }
+    fun hideLockScreenGestureCanvas() {
+        val v = lockScreenGestureView
+        lockScreenGestureView = null
+        lockScreenGestureParams = null
+        if (v != null) {
+            v.visibility = View.GONE
+            runCatching { windowManager.removeViewImmediate(v) }
+                .onFailure { runCatching { windowManager.removeView(v) } }
         }
-        blackScreenView = null
-        blackScreenParams = null
     }
 
     fun toggleAutoScroller() {
@@ -778,7 +735,7 @@ class ProToolsOverlayManager(
             mainHandler.removeCallbacks(scrollerRunnable)
             mainHandler.removeCallbacks(autoClickerRunnable)
             if (!removedForShield) {
-                blackScreenView?.let {
+                lockScreenGestureView?.let {
                     it.visibility = View.GONE
                     runCatching { windowManager.removeView(it) }
                 }
@@ -798,8 +755,8 @@ class ProToolsOverlayManager(
             }
         } else {
             if (removedForShield) {
-                blackScreenView?.let { v ->
-                    blackScreenParams?.let { lp -> runCatching { windowManager.addView(v, lp) } }
+                lockScreenGestureView?.let { v ->
+                    lockScreenGestureParams?.let { lp -> runCatching { windowManager.addView(v, lp) } }
                 }
                 scrollerView?.let { v ->
                     scrollerParams?.let { lp -> runCatching { windowManager.addView(v, lp) } }
@@ -812,7 +769,7 @@ class ProToolsOverlayManager(
                 }
                 removedForShield = false
             }
-            blackScreenView?.visibility = View.VISIBLE
+            lockScreenGestureView?.visibility = View.VISIBLE
             scrollerView?.visibility = View.VISIBLE
             autoClickerTargets.forEach { it.view.visibility = View.VISIBLE }
             autoClickerBarView?.visibility = View.VISIBLE
@@ -822,7 +779,7 @@ class ProToolsOverlayManager(
     }
 
     fun releaseAll() {
-        hideBlackScreenMode()
+        hideLockScreenGestureCanvas()
         hideAutoScroller()
         hideAutoClicker()
         mainHandler.removeCallbacksAndMessages(null)

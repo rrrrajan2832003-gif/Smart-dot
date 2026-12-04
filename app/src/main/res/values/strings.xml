@@ -57,7 +57,6 @@
     <string name="note_title_hint">Note title (optional)...</string>
     <string name="google_lens_action">Google Lens</string>
     <string name="qr_scanner_title">QR &amp; Barcode Scanner</string>
-    <string name="black_screen_unlock_hint">Pocket Mode Active • Double-tap to unlock</string>
     <string name="auto_scroller_label">Auto-Scroller</string>
     <string name="auto_clicker_label">Auto-Clicker</string>
     <string name="auto_clicker_accessibility_required">Enable Accessibility Service to use Auto-Clicker.</string>
@@ -65,7 +64,6 @@
     <string name="floating_window_title_chatgpt">ChatGPT</string>
     <string name="floating_window_title_ai_mode">Google AI Mode</string>
     <string name="floating_window_title_gemini">Gemini</string>
-    <string name="pocket_mode_unlock_hint">Pocket Mode Active • Double-tap to unlock</string>
     <string name="auto_scroller_accessibility_required">Enable Accessibility Service to use Auto-Scroller.</string>
     <string name="qr_copied_toast">QR text copied to clipboard</string>
     <string name="qr_no_handler_toast">No app found to open this QR content</string>

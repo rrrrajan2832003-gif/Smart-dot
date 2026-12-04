@@ -239,9 +239,8 @@ class FloatingWindowManager(
 
         @Suppress("UNUSED_VARIABLE")
         val unusedFocusArg = requiresTextInput
-        // Always omit FLAG_NOT_FOCUSABLE so Back key events and text inputs work across all floating windows
+        // Always omit FLAG_NOT_FOCUSABLE so Back key events, WebView selection, and text inputs work across all floating windows
         val lpFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
 
         val lp = WindowManager.LayoutParams(

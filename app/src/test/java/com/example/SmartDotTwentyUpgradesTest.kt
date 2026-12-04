@@ -215,6 +215,7 @@ class SmartDotTwentyUpgradesTest {
 
             val songWebView = win.contentHost.findViewWithTag<WebView>("fw_song_recognizer_webview")
             assertNotNull("Find Song must embed real audio recognizer WebView", songWebView)
+            assertTrue(FloatingMiniApps.SONG_RECOGNIZER_URL.startsWith("https://www.aha-music.com/"))
             assertEquals(FloatingMiniApps.SONG_RECOGNIZER_URL, Shadows.shadowOf(songWebView).lastLoadedUrl)
 
             var grantedAudioResources: Array<String>? = null
@@ -342,20 +343,22 @@ class SmartDotTwentyUpgradesTest {
         )
         assertEquals(ScreenOffGestureHelper.GestureShape.M, ScreenOffGestureHelper.classifyGesture(mPoints, 1f))
 
-        // 5) OLED Black Screen mode dispatches detected 'V' gesture when screen-off gestures enabled
+        // 5) Transparent Lock-Screen Gesture Canvas dispatches detected 'V' gesture without any black overlay
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
         ScreenOffGestureHelper.setScreenOffGesturesEnabled(prefs, true)
+        ScreenOffGestureHelper.setGestureSensitivity(prefs, 0.85f)
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val proTools = ProToolsOverlayManager(appContext, wm)
         var detected: ScreenOffGestureHelper.GestureShape? = null
-        proTools.onBlackScreenGestureDetected = { shape -> detected = shape }
+        proTools.onLockScreenGestureDetected = { shape -> detected = shape }
         try {
-            proTools.showBlackScreenMode(Color.CYAN)
-            val blackOverlay = ProToolsOverlayManager::class.java
-                .getDeclaredField("blackScreenView")
+            proTools.showLockScreenGestureCanvas(Color.CYAN)
+            val gestureOverlay = ProToolsOverlayManager::class.java
+                .getDeclaredField("lockScreenGestureView")
                 .apply { isAccessible = true }
                 .get(proTools) as View
-            val canvas = blackOverlay.findViewWithTag<View>("pro_black_screen_gesture_canvas")
+            assertEquals(Color.TRANSPARENT, (gestureOverlay.background as? android.graphics.drawable.ColorDrawable)?.color)
+            val canvas = gestureOverlay.findViewWithTag<View>("pro_lock_screen_gesture_canvas")
             assertNotNull(canvas)
             vPoints.forEachIndexed { idx, pt ->
                 val action = when (idx) {
@@ -369,11 +372,12 @@ class SmartDotTwentyUpgradesTest {
             }
             assertEquals(ScreenOffGestureHelper.GestureShape.V, detected)
         } finally {
-            proTools.hideBlackScreenMode()
+            proTools.hideLockScreenGestureCanvas()
+            assertFalse(proTools.isLockScreenGestureCanvasActive())
             ScreenOffGestureHelper.setScreenOffGesturesEnabled(prefs, false)
         }
 
-        // 6) Verify MainActivity UI controls for Screen-Off gestures & configurable Shake Action
+        // 6) Verify MainActivity UI controls for Screen-Off gestures, Gesture Sensitivity slider & Shake Action
         composeRule.onNodeWithTag("btn_shake_action_dropdown").performScrollTo().performClick()
         composeRule.onNodeWithTag("shake_action_option_find_song").performClick()
         composeRule.onNodeWithTag("switch_shake_screen_off").performScrollTo().performClick()
@@ -382,13 +386,14 @@ class SmartDotTwentyUpgradesTest {
         composeRule.onNodeWithTag("btn_gesture_v_action").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_gesture_w_action").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_gesture_m_action").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("slider_gesture_shape_sensitivity").performScrollTo().assertIsDisplayed()
 
         assertEquals("find_song", ScreenOffGestureHelper.getShakeAction(prefs))
         assertFalse(ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs))
         assertTrue(ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs))
 
-        // 7) Verify FloatingService holds PARTIAL_WAKE_LOCK when shake torch + screen-off shake enabled
-        prefs.edit().putBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, true).apply()
+        // 7) Verify FloatingService holds SmartDot:Shake247 PARTIAL_WAKE_LOCK & schedules 15-min heartbeat
+        prefs.edit().putBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, true).commit()
         ScreenOffGestureHelper.setShakeScreenOffEnabled(prefs, true)
         val controller = Robolectric.buildService(FloatingService::class.java).create()
         val service = controller.get()
@@ -403,19 +408,21 @@ class SmartDotTwentyUpgradesTest {
     }
 
     @Test
-    fun `Req 5 - Persistent Google Drive SAF Backup and Sync (CREATE_DOCUMENT, auto-sync, OPEN_DOCUMENT restore)`() {
+    fun `Req 5 - Persistent Google Drive SAF Backup and Sync (CREATE_DOCUMENT, plain-text sync, OPEN_DOCUMENT restore)`() {
         composeRule.onNodeWithTag("notes_backup_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_drive_select_file").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_drive_link_gmail").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("btn_drive_restore_file").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("tv_drive_sync_status").performScrollTo().assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("btn_drive_send_intent").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_export_json").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_restore_docs").fetchSemanticsNodes().isEmpty())
 
-        // Verify SAF Intents are configured for Google Drive smartdot_notes.json
+        // Verify SAF Intents are configured for clean plain-text smartdot_notes.txt
+        assertEquals("smartdot_notes.txt", NotesBackupManager.BACKUP_FILE_NAME)
         val createIntent = NotesBackupManager.createDriveCreateDocumentIntent()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, createIntent.action)
-        assertEquals("application/json", createIntent.type)
+        assertEquals("text/plain", createIntent.type)
         assertEquals(NotesBackupManager.BACKUP_FILE_NAME, createIntent.getStringExtra(Intent.EXTRA_TITLE))
 
         val openIntent = NotesBackupManager.createDriveOpenDocumentIntent()
@@ -445,16 +452,22 @@ class SmartDotTwentyUpgradesTest {
             assertTrue("SAF initial save must succeed", createRes.isSuccess)
             assertEquals(1, createRes.getOrThrow().second)
             assertEquals(safUri.toString(), NotesBackupManager.getLinkedBackupUri(appContext)?.toString())
-            assertTrue(safFile.readText(Charsets.UTF_8).contains("Book flight tickets"))
+            val firstContent = safFile.readText(Charsets.UTF_8)
+            assertTrue(firstContent.contains("Book flight tickets"))
+            assertFalse("Synced notes file must contain zero raw JSON", firstContent.contains("{"))
 
-            // Edit / add note & call syncToDrive -> writes updated JSON directly to linked SAF URI
+            // Edit / add note & call syncToDrive -> writes clean plain-text separated by ----------------
             runBlocking {
                 dao.insertNoteReturningId(NoteEntry(title = "Work", content = "Review PR", timestamp = 2000L, pinned = false))
             }
             val syncSafRes = runBlocking { NotesBackupManager.syncToDrive(appContext, dao) }
             assertTrue(syncSafRes.isSuccess)
             assertEquals(2, syncSafRes.getOrThrow())
-            assertTrue(safFile.readText(Charsets.UTF_8).contains("Review PR"))
+            val syncedContent = safFile.readText(Charsets.UTF_8)
+            assertTrue(syncedContent.contains("Review PR"))
+            assertTrue(syncedContent.contains("----------------"))
+            assertFalse(syncedContent.contains("\"timestamp\""))
+            assertFalse(syncedContent.contains("\"pinned\""))
 
             // Wipe local notes and restore from SAF URI -> recovers all 2 notes cleanly
             runBlocking {
@@ -488,7 +501,7 @@ class SmartDotTwentyUpgradesTest {
         assertTrue(NotesBackupManager.isSignedIn(appContext))
 
         // Mock Google Drive REST v3 appDataFolder endpoints
-        var storedJsonOnDrive = ""
+        var storedTextOnDrive = ""
         var remoteFileId: String? = null
         val interceptor = Interceptor { chain ->
             val req = chain.request()
@@ -506,20 +519,20 @@ class SmartDotTwentyUpgradesTest {
                     val buf = okio.Buffer()
                     req.body!!.writeTo(buf)
                     val multipart = buf.readUtf8()
-                    val jsonStart = multipart.indexOf("\"version\"")
-                    val rawPayload = "{" + multipart.substring(jsonStart).substringBefore("\r\n--smartdot_drive_boundary")
-                    storedJsonOnDrive = rawPayload
+                    val marker = "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+                    val bodyStart = multipart.indexOf(marker) + marker.length
+                    storedTextOnDrive = multipart.substring(bodyStart).substringBefore("\r\n--smartdot_drive_boundary")
                     remoteFileId = "drive_file_001"
                     200 to """{"id":"$remoteFileId"}"""
                 }
                 req.method == "PATCH" && url.contains("/upload/drive/v3/files/") -> {
                     val buf = okio.Buffer()
                     req.body!!.writeTo(buf)
-                    storedJsonOnDrive = buf.readUtf8()
+                    storedTextOnDrive = buf.readUtf8()
                     200 to """{"id":"$remoteFileId"}"""
                 }
                 req.method == "GET" && url.contains("alt=media") -> {
-                    200 to storedJsonOnDrive
+                    200 to storedTextOnDrive
                 }
                 else -> 404 to "{}"
             }
@@ -548,7 +561,9 @@ class SmartDotTwentyUpgradesTest {
             val syncRes = runBlocking { NotesBackupManager.syncToDrive(appContext, dao) }
             assertTrue("Initial Drive sync upload must succeed", syncRes.isSuccess)
             assertEquals(1, syncRes.getOrThrow())
-            assertTrue(storedJsonOnDrive.contains("Book flight tickets"))
+            assertTrue(storedTextOnDrive.contains("Book flight tickets"))
+            assertFalse("Drive notes file must not contain JSON braces", storedTextOnDrive.contains("{"))
+            assertFalse("Drive notes file must not contain JSON version metadata", storedTextOnDrive.contains("\"version\""))
 
             // Wipe local note & restore from Drive -> recovers 1 note without duplicates
             runBlocking { dao.deleteNoteById(id1) }
@@ -621,7 +636,7 @@ class SmartDotTwentyUpgradesTest {
                 "floating_facebook",
                 "chatgpt",
                 "floating_notes",
-                "black_screen_mode",
+                "find_song",
                 "floating_whatsapp"
             )
 
@@ -629,9 +644,10 @@ class SmartDotTwentyUpgradesTest {
             assertEquals(expectedPage2, pages[1])
 
             val expectedLabelsPage1 = listOf("Home", "Back", "Recents", "Viewer", "Torch", "Text Copy", "Accessibility", "AI Mode", "Browser")
-            val expectedLabelsPage2 = listOf("Music", "Chrome", "YT Float", "Meta AI", "Facebook", "ChatGPT", "Notes Win", "Pocket Mode", "WhatsApp")
+            val expectedLabelsPage2 = listOf("Music", "Chrome", "YT Float", "Meta AI", "Facebook", "ChatGPT", "Notes Win", "Find Song", "WhatsApp")
             assertEquals(expectedLabelsPage1, pages[0].map { resolveShortcutShortLabel(it, prefs) })
             assertEquals(expectedLabelsPage2, pages[1].map { resolveShortcutShortLabel(it, prefs) })
+            assertFalse("Pocket Mode must be completely deleted from ACTION_LIST", ACTION_LIST.any { it.id == "black_screen_mode" })
         } finally {
             controller.destroy()
         }
@@ -778,6 +794,12 @@ class SmartDotTwentyUpgradesTest {
             assertTrue("WebView must remain long-clickable for selection", webView.isLongClickable)
             assertTrue(FloatingMiniApps.WEB_SELECTION_COPY_LISTENER_JS.contains("user-select: text !important"))
             assertTrue(FloatingMiniApps.WEB_SELECTION_COPY_LISTENER_JS.contains("AndroidBridge.onTextSelected"))
+            val selectionBar = browserWin.contentHost.findViewWithTag<View>("fw_webview_selection_bar")
+            val copySelectedBtn = browserWin.contentHost.findViewWithTag<TextView>("fw_browser_copy_selected_btn")
+            val copyFullBtn = browserWin.contentHost.findViewWithTag<TextView>("fw_browser_copy_full_answer_btn")
+            assertNotNull("Persistent selection action bar must exist", selectionBar)
+            assertNotNull(copySelectedBtn)
+            assertNotNull(copyFullBtn)
             val copyPill = browserWin.contentHost.findViewWithTag<TextView>("fw_webview_copy_pill")
             assertNotNull(copyPill)
             assertEquals(View.GONE, copyPill.visibility)
@@ -787,10 +809,11 @@ class SmartDotTwentyUpgradesTest {
                 .invoke(androidBridge, "AI answer snippet")
             ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
             assertEquals(View.VISIBLE, copyPill.visibility)
-            copyPill.performClick()
+            assertTrue(copySelectedBtn.text.toString().contains("Copy Selected"))
+            copySelectedBtn.performClick()
             assertEquals(View.GONE, copyPill.visibility)
             assertEquals("AI answer snippet", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
-            assertEquals("Copied", ShadowToast.getTextOfLatestToast())
+            assertEquals("Copied selected text", ShadowToast.getTextOfLatestToast())
         } finally {
             fwm.closeAllWindows()
         }
@@ -821,6 +844,14 @@ class SmartDotTwentyUpgradesTest {
             assertTrue("ShakeDetector must remain registered on SCREEN_OFF", Shadows.shadowOf(sensorMgr).hasListener(shakeDetector))
             screenReceiver.onReceive(appContext, Intent(Intent.ACTION_SCREEN_ON))
             assertTrue("ShakeDetector must remain registered on SCREEN_ON", Shadows.shadowOf(sensorMgr).hasListener(shakeDetector))
+            screenReceiver.onReceive(appContext, Intent(Intent.ACTION_USER_PRESENT))
+            val proToolsMgr = FloatingService::class.java.getDeclaredField("proToolsOverlayManager")
+                .apply { isAccessible = true }
+                .get(service) as? ProToolsOverlayManager
+            assertFalse(
+                "Lock-screen gesture canvas must NEVER stay visible after unlock",
+                proToolsMgr?.isLockScreenGestureCanvasActive() == true
+            )
             assertEquals(Sensor.TYPE_ACCELEROMETER, sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.type)
 
             // Verify draggable minimized Music pill updates X/Y on >= 15px drag

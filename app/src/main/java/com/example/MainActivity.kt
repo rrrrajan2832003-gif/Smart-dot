@@ -1483,11 +1483,12 @@ fun SmartDotScreen(
 
         // 4. Smart Hardware, Screen-Off Gestures, AI Assistant Key & Persistence Card
         var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
-        var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)) }
+        var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)) }
         var shakeActionId by remember { mutableStateOf(ScreenOffGestureHelper.getShakeAction(prefs)) }
         var shakeActionExpanded by remember { mutableStateOf(false) }
         var shakeScreenOffEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) }
         var screenOffGesturesEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) }
+        var gestureShapeSensitivity by remember { mutableStateOf(ScreenOffGestureHelper.getGestureSensitivity(prefs)) }
         var gestureOAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.O)) }
         var gestureVAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.V)) }
         var gestureWAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.W)) }
@@ -1558,8 +1559,8 @@ fun SmartDotScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val shakeSensitivityLabel = when {
-                    shakeSensitivity <= 18f -> "Gentle (${shakeSensitivity.roundToInt()})"
-                    shakeSensitivity >= 28f -> "Hard (${shakeSensitivity.roundToInt()})"
+                    shakeSensitivity <= 20f -> "Gentle (${shakeSensitivity.roundToInt()})"
+                    shakeSensitivity >= 35f -> "Hard (${shakeSensitivity.roundToInt()})"
                     else -> "Balanced (${shakeSensitivity.roundToInt()})"
                 }
                 Row(
@@ -1580,12 +1581,12 @@ fun SmartDotScreen(
                 }
                 Slider(
                     value = shakeSensitivity,
-                    onValueChange = { shakeSensitivity = it.coerceIn(12f, 36f) },
+                    onValueChange = { shakeSensitivity = it.coerceIn(12f, 45f) },
                     onValueChangeFinished = {
                         prefs.edit().putFloat(FloatingService.PREF_SHAKE_SENSITIVITY, shakeSensitivity).apply()
                         updateServiceStyle()
                     },
-                    valueRange = 12f..36f,
+                    valueRange = 12f..45f,
                     modifier = Modifier.testTag("slider_shake_sensitivity"),
                     colors = SliderDefaults.colors(
                         thumbColor = accentParseColor,
@@ -1598,7 +1599,7 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(text = "Gentle (12)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                    Text(text = "Hard (36)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                    Text(text = "Hard (45)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -1708,7 +1709,7 @@ fun SmartDotScreen(
                             color = Color(0xFFF8FAFC)
                         )
                         Text(
-                            text = "Draw O, V, W, or M on the OLED black lock overlay to run quick actions",
+                            text = "Draw O, V, W, or M on the transparent lock-screen canvas (zero black flash)",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF94A3B8)
                         )
@@ -1789,6 +1790,61 @@ fun SmartDotScreen(
                             }
                         }
                     }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val gestureSensPct = ((gestureShapeSensitivity - ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY) /
+                    (ScreenOffGestureHelper.MAX_GESTURE_SENSITIVITY - ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY) * 100f)
+                    .roundToInt()
+                    .coerceIn(0, 100)
+                val gestureSensLabel = when {
+                    gestureShapeSensitivity <= 0.72f -> "Low ($gestureSensPct%)"
+                    gestureShapeSensitivity >= 0.84f -> "High ($gestureSensPct%)"
+                    else -> "Balanced ($gestureSensPct%)"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Gesture Shape Sensitivity",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Text(
+                        text = gestureSensLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = accentParseColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = gestureShapeSensitivity,
+                    onValueChange = {
+                        gestureShapeSensitivity = it.coerceIn(
+                            ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY,
+                            ScreenOffGestureHelper.MAX_GESTURE_SENSITIVITY
+                        )
+                    },
+                    onValueChangeFinished = {
+                        ScreenOffGestureHelper.setGestureSensitivity(prefs, gestureShapeSensitivity)
+                        updateServiceStyle()
+                    },
+                    valueRange = ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY..ScreenOffGestureHelper.MAX_GESTURE_SENSITIVITY,
+                    modifier = Modifier.testTag("slider_gesture_shape_sensitivity"),
+                    colors = SliderDefaults.colors(
+                        thumbColor = accentParseColor,
+                        activeTrackColor = accentParseColor,
+                        inactiveTrackColor = Color(0xFF475569)
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(text = "Low (Strict)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                    Text(text = "High (Forgiving)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                 }
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
@@ -2007,6 +2063,39 @@ fun SmartDotScreen(
             }
         }
 
+        val linkGmailAccountLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                NotesBackupManager.handleSignInResult(context, result.data)
+                    .onSuccess { email ->
+                        driveStatus = NotesBackupManager.getStatus(context)
+                        val msg = "Linked Gmail: $email — syncing notes..."
+                        driveStatusMessage = msg
+                        isDriveBusy = true
+                        backupScope.launch {
+                            val syncRes = withContext(Dispatchers.IO) {
+                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                                NotesBackupManager.syncToDrive(context, dao)
+                            }
+                            isDriveBusy = false
+                            driveStatus = NotesBackupManager.getStatus(context)
+                            syncRes.onSuccess { count ->
+                                val syncedMsg = "Synced $count notes to Drive ($email)"
+                                driveStatusMessage = syncedMsg
+                                Toast.makeText(context, syncedMsg, Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                val fallbackMsg = "Gmail linked ($email). Select a Drive file for instant auto-save."
+                                driveStatusMessage = fallbackMsg
+                                Toast.makeText(context, err.localizedMessage ?: fallbackMsg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }.onFailure { err ->
+                        Toast.makeText(context, "Account selection cancelled: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    }
+            }
+        }
+
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2022,15 +2111,18 @@ fun SmartDotScreen(
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF8FAFC)
                 )
-                val infoText = driveStatusMessage ?: if (driveStatus.isFileLinked) {
-                    "Linked & Synced: ${driveStatus.linkedFileName ?: NotesBackupManager.BACKUP_FILE_NAME} (${driveStatus.lastSyncedCount} notes)"
-                } else {
-                    "Select ${NotesBackupManager.BACKUP_FILE_NAME} in Google Drive for automatic background sync, or restore an existing backup."
+                val infoText = driveStatusMessage ?: when {
+                    driveStatus.isFileLinked ->
+                        "Linked & Synced: ${driveStatus.linkedFileName ?: NotesBackupManager.BACKUP_FILE_NAME} (${driveStatus.lastSyncedCount} notes)"
+                    driveStatus.signedIn ->
+                        "Linked Gmail: ${driveStatus.accountEmail} (${driveStatus.lastSyncedCount} notes synced)"
+                    else ->
+                        "Select ${NotesBackupManager.BACKUP_FILE_NAME} in Google Drive or link Gmail for automatic plain-text sync."
                 }
                 Text(
                     text = infoText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (driveStatus.isFileLinked || driveStatusMessage != null) Color(0xFF34D399) else Color(0xFF94A3B8),
+                    color = if (driveStatus.isFileLinked || driveStatus.signedIn || driveStatusMessage != null) Color(0xFF34D399) else Color(0xFF94A3B8),
                     modifier = Modifier
                         .padding(top = 4.dp, bottom = 12.dp)
                         .testTag("tv_drive_sync_status")
@@ -2053,6 +2145,32 @@ fun SmartDotScreen(
                         .testTag("btn_drive_select_file")
                 ) {
                     Text("Select / Save File in Google Drive", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            linkGmailAccountLauncher.launch(NotesBackupManager.createSignInIntent(context))
+                        }.onFailure { err ->
+                            Toast.makeText(context, "Unable to open Gmail account picker: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    enabled = !isDriveBusy,
+                    border = BorderStroke(1.dp, accentParseColor),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentParseColor),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("btn_drive_link_gmail")
+                ) {
+                    Text(
+                        text = if (driveStatus.signedIn) "Gmail Linked: ${driveStatus.accountEmail}" else "Link Gmail Account (Auto-Sync)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
                 }
 
                 if (driveStatus.isFileLinked || driveStatus.signedIn) {
@@ -2885,7 +3003,7 @@ private data class MeshSize(val w: Int, val h: Int, val r: Int, val c: Int)
 // Package Level Utilities for Customizable Floating Assistant
 // -------------------------------------------------------------
 private fun getShortcutsList(prefs: android.content.SharedPreferences): List<String> {
-    val defaultString = "home,back,recent_apps,floating_viewer,flashlight,screen_copy,accessibility_settings,google_ai_mode,floating_browser,floating_music,chrome,floating_youtube,floating_meta_ai,floating_facebook,chatgpt,floating_notes,black_screen_mode,floating_whatsapp"
+    val defaultString = "home,back,recent_apps,floating_viewer,flashlight,screen_copy,accessibility_settings,google_ai_mode,floating_browser,floating_music,chrome,floating_youtube,floating_meta_ai,floating_facebook,chatgpt,floating_notes,find_song,floating_whatsapp"
     val saved = prefs.getString("shortcuts_list", defaultString) ?: defaultString
     if (saved.isEmpty()) return emptyList()
     return saved.split(",")
@@ -2923,7 +3041,7 @@ private fun getShortcutAction(index: Int, prefs: android.content.SharedPreferenc
         "accessibility_settings", "google_ai_mode", "floating_browser",
         "floating_music", "chrome", "floating_youtube",
         "floating_meta_ai", "floating_facebook", "chatgpt",
-        "floating_notes", "black_screen_mode", "floating_whatsapp"
+        "floating_notes", "find_song", "floating_whatsapp"
     )
     return prefs.getString("shortcut_$index", defaults.getOrElse(index) { "settings" }) ?: "settings"
 }

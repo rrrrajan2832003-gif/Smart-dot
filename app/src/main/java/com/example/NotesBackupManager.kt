@@ -42,7 +42,8 @@ object NotesBackupManager {
 
     private const val TAG = "NotesBackupManager"
 
-    const val BACKUP_FILE_NAME = "smartdot_notes.json"
+    const val BACKUP_FILE_NAME = "smartdot_notes.txt"
+    private const val NOTE_SEPARATOR = "\n----------------\n"
     private const val GOOGLE_ACCOUNT_TYPE = "com.google"
     private const val GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs"
     private const val DRIVE_APPDATA_SCOPE_URI = "https://www.googleapis.com/auth/drive.appdata"
@@ -57,7 +58,7 @@ object NotesBackupManager {
     const val KEY_DRIVE_LAST_SYNC_COUNT = "drive_last_sync_count"
     private const val GOOGLE_DRIVE_ROOT_INITIAL_URI = "content://com.google.android.apps.docs.storage/document/acc%3D0"
 
-    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val TEXT_MEDIA_TYPE = "text/plain; charset=utf-8".toMediaType()
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var autoSyncJob: Job? = null
 
@@ -165,7 +166,7 @@ object NotesBackupManager {
     fun createDriveCreateDocumentIntent(): Intent {
         return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
+            type = "text/plain"
             putExtra(Intent.EXTRA_TITLE, BACKUP_FILE_NAME)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(GOOGLE_DRIVE_ROOT_INITIAL_URI))
@@ -243,9 +244,9 @@ object NotesBackupManager {
             val appContext = context.applicationContext ?: context
             val displayName = saveLinkedDocumentUri(appContext, uri)
             val notes = dao.getAllNotesSnapshot()
-            val json = serializeNotesToJson(notes)
-            saveLocalCloudCache(appContext, json)
-            writeJsonToDocumentUri(appContext, uri, json)
+            val plainText = formatNotesToPlainText(notes)
+            saveLocalCloudCache(appContext, plainText)
+            writeJsonToDocumentUri(appContext, uri, plainText)
             appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putLong(KEY_DRIVE_LAST_SYNC, System.currentTimeMillis())
@@ -338,14 +339,14 @@ object NotesBackupManager {
         return if (file.exists() && file.length() > 0L) file.readText(Charsets.UTF_8) else null
     }
 
-    fun createBackupToGoogleDriveIntent(context: Context, jsonContent: String): Intent {
-        saveLocalCloudCache(context, jsonContent)
+    fun createBackupToGoogleDriveIntent(context: Context, contentText: String): Intent {
+        saveLocalCloudCache(context, contentText)
         val shareDir = File(context.cacheDir, "shared_notes").apply { mkdirs() }
         val shareFile = File(shareDir, BACKUP_FILE_NAME)
-        shareFile.writeText(jsonContent, Charsets.UTF_8)
+        shareFile.writeText(contentText, Charsets.UTF_8)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
         return Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
+            type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, BACKUP_FILE_NAME)
             putExtra(Intent.EXTRA_TEXT, "SmartDot Floating Notes backup ($BACKUP_FILE_NAME)")
@@ -355,8 +356,8 @@ object NotesBackupManager {
     }
 
     fun launchBackupToGoogleDriveApp(context: Context, notes: List<NoteEntry>): Result<Unit> = runCatching {
-        val json = serializeNotesToJson(notes)
-        val driveIntent = createBackupToGoogleDriveIntent(context, json)
+        val plainText = formatNotesToPlainText(notes)
+        val driveIntent = createBackupToGoogleDriveIntent(context, plainText)
         try {
             context.startActivity(driveIntent)
         } catch (_: Exception) {
@@ -368,6 +369,42 @@ object NotesBackupManager {
             }
             context.startActivity(chooser)
         }
+    }
+
+    fun formatNotesToPlainText(notes: List<NoteEntry>): String {
+        val blocks = notes.mapNotNull { note ->
+            val content = note.content.trim()
+            val title = note.title.trim()
+            when {
+                content.isEmpty() && title.isEmpty() -> null
+                title.isNotEmpty() && content.isNotEmpty() -> "$title\n$content"
+                title.isNotEmpty() -> title
+                else -> content
+            }
+        }
+        return blocks.joinToString(NOTE_SEPARATOR)
+    }
+
+    fun parseNotesFromPlainText(rawText: String): List<NoteEntry> {
+        val normalized = rawText.replace("\r\n", "\n").trim()
+        if (normalized.isEmpty()) return emptyList()
+        val blocks = normalized.split(Regex("\\n\\s*-{8,}\\s*\\n|\\A\\s*-{8,}\\s*\\n|\\n\\s*-{8,}\\s*\\z"))
+        val now = System.currentTimeMillis()
+        val out = ArrayList<NoteEntry>(blocks.size)
+        blocks.forEachIndexed { idx, block ->
+            val clean = block.trim()
+            if (clean.isNotEmpty() && !clean.all { it == '-' }) {
+                out.add(
+                    NoteEntry(
+                        title = "",
+                        content = clean,
+                        timestamp = now - idx,
+                        pinned = false
+                    )
+                )
+            }
+        }
+        return out
     }
 
     fun serializeNotesToJson(notes: List<NoteEntry>): String {
@@ -393,32 +430,40 @@ object NotesBackupManager {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) return emptyList()
 
-        val array = if (trimmed.startsWith("[")) {
-            JSONArray(trimmed)
-        } else {
-            val root = JSONObject(trimmed)
-            root.optJSONArray("notes") ?: JSONArray()
+        if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) {
+            return parseNotesFromPlainText(trimmed)
         }
 
-        val now = System.currentTimeMillis()
-        val out = ArrayList<NoteEntry>(array.length())
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val content = obj.optString("content", "").trim()
-            if (content.isEmpty()) continue
-            val title = obj.optString("title", "").trim()
-            val timestamp = obj.optLong("timestamp", now).let { if (it > 0L) it else now }
-            val pinned = obj.optBoolean("pinned", false)
-            out.add(
-                NoteEntry(
-                    title = title,
-                    content = content,
-                    timestamp = timestamp,
-                    pinned = pinned
+        val parsedJson = runCatching {
+            val array = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+            } else {
+                val root = JSONObject(trimmed)
+                root.optJSONArray("notes") ?: JSONArray()
+            }
+
+            val now = System.currentTimeMillis()
+            val out = ArrayList<NoteEntry>(array.length())
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val content = obj.optString("content", "").trim()
+                if (content.isEmpty()) continue
+                val title = obj.optString("title", "").trim()
+                val timestamp = obj.optLong("timestamp", now).let { if (it > 0L) it else now }
+                val pinned = obj.optBoolean("pinned", false)
+                out.add(
+                    NoteEntry(
+                        title = title,
+                        content = content,
+                        timestamp = timestamp,
+                        pinned = pinned
+                    )
                 )
-            )
-        }
-        return out
+            }
+            out
+        }.getOrNull()
+
+        return parsedJson ?: parseNotesFromPlainText(trimmed)
     }
 
     fun scheduleAutoSync(context: Context, delayMs: Long = 400L) {
@@ -443,12 +488,12 @@ object NotesBackupManager {
         return runCatching {
             val appContext = context.applicationContext ?: context
             val notes = dao.getAllNotesSnapshot()
-            val json = serializeNotesToJson(notes)
-            saveLocalCloudCache(appContext, json)
+            val plainText = formatNotesToPlainText(notes)
+            saveLocalCloudCache(appContext, plainText)
 
             val linkedUri = getLinkedBackupUri(appContext)
             if (linkedUri != null) {
-                writeJsonToDocumentUri(appContext, linkedUri, json)
+                writeJsonToDocumentUri(appContext, linkedUri, plainText)
                 appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .putLong(KEY_DRIVE_LAST_SYNC, System.currentTimeMillis())
@@ -459,15 +504,15 @@ object NotesBackupManager {
 
             val token = resolveAccessToken(appContext)
                 ?: throw IllegalStateException(
-                    "Select 'Select / Save File in Google Drive' first to link smartdot_notes.json."
+                    "Select 'Select / Save File in Google Drive' first to link $BACKUP_FILE_NAME."
                 )
             val client = getOkHttpClient()
 
             val existingFileId = findAppDataFileId(client, token, BACKUP_FILE_NAME)
             if (existingFileId != null) {
-                updateAppDataFile(client, token, existingFileId, json)
+                updateAppDataFile(client, token, existingFileId, plainText)
             } else {
-                uploadNewAppDataFile(client, token, BACKUP_FILE_NAME, json)
+                uploadNewAppDataFile(client, token, BACKUP_FILE_NAME, plainText)
             }
 
             appContext.getSharedPreferences(PREF_DRIVE_NAME, Context.MODE_PRIVATE)
@@ -544,11 +589,12 @@ object NotesBackupManager {
         client: OkHttpClient,
         token: String,
         fileName: String,
-        jsonContent: String
+        contentText: String
     ): String {
         val boundary = "smartdot_drive_boundary_${System.currentTimeMillis()}"
         val metadata = JSONObject().apply {
             put("name", fileName)
+            put("mimeType", "text/plain")
             put("parents", JSONArray().put("appDataFolder"))
         }.toString()
 
@@ -557,8 +603,8 @@ object NotesBackupManager {
             append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
             append(metadata).append("\r\n")
             append("--").append(boundary).append("\r\n")
-            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-            append(jsonContent).append("\r\n")
+            append("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
+            append(contentText).append("\r\n")
             append("--").append(boundary).append("--")
         }
 
@@ -582,12 +628,12 @@ object NotesBackupManager {
         client: OkHttpClient,
         token: String,
         fileId: String,
-        jsonContent: String
+        contentText: String
     ) {
         val request = Request.Builder()
             .url("https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=media")
             .addHeader("Authorization", "Bearer $token")
-            .patch(jsonContent.toRequestBody(JSON_MEDIA_TYPE))
+            .patch(contentText.toRequestBody(TEXT_MEDIA_TYPE))
             .build()
 
         client.newCall(request).execute().use { response ->

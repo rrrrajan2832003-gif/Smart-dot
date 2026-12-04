@@ -216,22 +216,30 @@ class FloatingService : Service() {
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val kg = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> {
-                    reRegisterShakeAccelerometer()
+                    reRegisterShakeSensor()
                     shakeDetector?.suppressFor(3000L)
+                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs) &&
+                        runCatching { kg?.isKeyguardLocked == true }.getOrDefault(false)
+                    ) {
+                        getOrCreateProToolsManager().showLockScreenGestureCanvas(getConfiguredAccentColor())
+                    } else {
+                        proToolsOverlayManager?.hideLockScreenGestureCanvas()
+                    }
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     shakeDetector?.suppressFor(3000L)
-                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) {
-                        proToolsOverlayManager?.hideBlackScreenMode()
-                    }
+                    proToolsOverlayManager?.hideLockScreenGestureCanvas()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    reRegisterShakeAccelerometer()
+                    reRegisterShakeSensor()
                     shakeDetector?.reset()
-                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) {
-                        getOrCreateProToolsManager().showBlackScreenMode(getConfiguredAccentColor())
+                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs) &&
+                        runCatching { kg?.isKeyguardLocked == true }.getOrDefault(false)
+                    ) {
+                        getOrCreateProToolsManager().showLockScreenGestureCanvas(getConfiguredAccentColor())
                     }
                 }
             }
@@ -409,6 +417,13 @@ class FloatingService : Service() {
         } else if (intent?.action == ACTION_MUSIC_STOP) {
             FloatingGalleryMusicHelper.stopBackgroundPlayback()
             removeMusicMiniPill()
+        } else if (intent?.action == BootReceiver.ACTION_SHAKE_HEARTBEAT) {
+            if (prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)) {
+                reRegisterShakeSensor()
+                scheduleShakeHeartbeatAlarm(this)
+            } else {
+                cancelShakeHeartbeatAlarm(this)
+            }
         }
 
         if (isScreenRecordResult) {
@@ -761,7 +776,7 @@ class FloatingService : Service() {
     }
 
     private fun computeShortcutsPages(prefs: SharedPreferences): List<List<String>> {
-        val defaultString = "home,back,recent_apps,floating_viewer,flashlight,screen_copy,accessibility_settings,google_ai_mode,floating_browser,floating_music,chrome,floating_youtube,floating_meta_ai,floating_facebook,chatgpt,floating_notes,black_screen_mode,floating_whatsapp"
+        val defaultString = "home,back,recent_apps,floating_viewer,flashlight,screen_copy,accessibility_settings,google_ai_mode,floating_browser,floating_music,chrome,floating_youtube,floating_meta_ai,floating_facebook,chatgpt,floating_notes,find_song,floating_whatsapp"
         val legacy = prefs.getString("shortcuts_list", defaultString) ?: defaultString
 
         val cols = prefs.getInt("menu_grid_cols", 3).coerceIn(1, 5)
@@ -1559,7 +1574,6 @@ class FloatingService : Service() {
             "gemini" -> R.drawable.ic_toolbar_gemini
             "chatgpt" -> R.drawable.ic_toolbar_chatgpt
             "google_lens" -> R.drawable.ic_toolbar_lens
-            "black_screen_mode" -> android.R.drawable.ic_lock_idle_lock
             "auto_scroller" -> android.R.drawable.arrow_down_float
             "auto_clicker" -> android.R.drawable.ic_menu_mylocation
             "power_menu" -> android.R.drawable.ic_lock_power_off
@@ -1776,7 +1790,7 @@ class FloatingService : Service() {
         return (proToolsOverlayManager ?: ProToolsOverlayManager(this, windowManager).also {
             proToolsOverlayManager = it
         }).also { mgr ->
-            mgr.onBlackScreenGestureDetected = { shape ->
+            mgr.onLockScreenGestureDetected = { shape ->
                 handleScreenOffGesture(shape)
             }
         }
@@ -1789,7 +1803,7 @@ class FloatingService : Service() {
         val actionId = ScreenOffGestureHelper.getGestureAction(prefs, shape)
         if (actionId == "none" || actionId.isBlank()) return
         if (actionId == "floating_notes" || actionId == "floating_music" || actionId == "find_song") {
-            proToolsOverlayManager?.hideBlackScreenMode()
+            proToolsOverlayManager?.hideLockScreenGestureCanvas()
         }
         executeAction(actionId)
     }
@@ -2283,15 +2297,6 @@ class FloatingService : Service() {
                 "display_over_apps" -> {
                     activePopupWindow?.dismiss()
                     startActivity(SelectionToolbarHelper.createDisplayOverAppsIntent(this))
-                }
-                "black_screen_mode" -> {
-                    activePopupWindow?.dismiss()
-                    val mgr = getOrCreateProToolsManager()
-                    if (mgr.isBlackScreenActive()) {
-                        mgr.hideBlackScreenMode()
-                    } else {
-                        mgr.showBlackScreenMode(getConfiguredAccentColor())
-                    }
                 }
                 "auto_scroller" -> {
                     activePopupWindow?.dismiss()
@@ -3960,7 +3965,7 @@ class FloatingService : Service() {
                 if (allowOff || !isDeviceLocked()) {
                     val actionId = ScreenOffGestureHelper.getShakeAction(prefs)
                     if (actionId == "floating_music" || actionId == "find_song" || actionId == "floating_notes") {
-                        proToolsOverlayManager?.hideBlackScreenMode()
+                        proToolsOverlayManager?.hideLockScreenGestureCanvas()
                     }
                     executeAction(actionId)
                 }
@@ -3968,7 +3973,10 @@ class FloatingService : Service() {
         }
     }
 
-    private fun reRegisterShakeAccelerometer() {
+    internal fun reRegisterShakeSensor() {
+        if (!::prefs.isInitialized) {
+            prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        }
         if (!prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)) return
         val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
             sensorManager = it
@@ -3978,7 +3986,7 @@ class FloatingService : Service() {
             shakeDetector?.let { manager.unregisterListener(it) }
             isShakeListenerRegistered = false
         }
-        val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)
+        val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)
         val detector = shakeDetector ?: createShakeDetector(sensitivity).also { shakeDetector = it }
         detector.setThreshold(sensitivity)
         val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
@@ -3989,7 +3997,7 @@ class FloatingService : Service() {
         val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
             sensorManager = it
         } ?: return
-        val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 16f).coerceIn(12f, 36f)
+        val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)
         val enabled = prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)
         if (enabled) {
             acquireShakeWakeLock()
@@ -3999,6 +4007,7 @@ class FloatingService : Service() {
                 val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
                 isShakeListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_GAME)
             }
+            scheduleShakeHeartbeatAlarm(this)
         } else {
             if (isShakeListenerRegistered) {
                 shakeDetector?.let { manager.unregisterListener(it) }
@@ -4006,13 +4015,14 @@ class FloatingService : Service() {
                 isShakeListenerRegistered = false
             }
             releaseShakeWakeLock()
+            cancelShakeHeartbeatAlarm(this)
         }
     }
 
     @SuppressLint("WakelockTimeout")
     private fun acquireShakeWakeLock() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        val wl = shakeWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDot:ShakeWakeLock").apply {
+        val wl = shakeWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDot:Shake247").apply {
             setReferenceCounted(false)
         }.also { shakeWakeLock = it }
         if (!wl.isHeld) {
@@ -4027,6 +4037,39 @@ class FloatingService : Service() {
             }
         }
         shakeWakeLock = null
+    }
+
+    private fun scheduleShakeHeartbeatAlarm(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val heartbeatIntent = Intent(context, BootReceiver::class.java).apply {
+            action = BootReceiver.ACTION_SHAKE_HEARTBEAT
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            1003,
+            heartbeatIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val triggerAt = SystemClock.elapsedRealtime() + 900_000L
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+        } else {
+            alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+        }
+    }
+
+    private fun cancelShakeHeartbeatAlarm(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val heartbeatIntent = Intent(context, BootReceiver::class.java).apply {
+            action = BootReceiver.ACTION_SHAKE_HEARTBEAT
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            1003,
+            heartbeatIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        runCatching { alarmManager.cancel(pendingIntent) }
     }
 
     // -------------------------------------------------------------
@@ -4887,6 +4930,7 @@ class FloatingService : Service() {
             shakeDetector?.let { sensorManager?.unregisterListener(it) }
             isShakeListenerRegistered = false
         }
+        cancelShakeHeartbeatAlarm(this)
         releaseShakeWakeLock()
         AudioRecorderHelper.stopRecording(this, showToasts = false)
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = null

@@ -150,7 +150,6 @@ val ACTION_LIST = listOf(
     AvailableAction("google_lens", "Google Lens", "System Shortcuts", "Capture screen and open directly in Google Lens"),
     AvailableAction("accessibility_settings", "Accessibility Settings", "System Shortcuts", "Open SmartDot Accessibility toggle page in 1 tap"),
     AvailableAction("display_over_apps", "Display Over Apps", "System Shortcuts", "Open Display over other apps permission for SmartDot in 1 tap"),
-    AvailableAction("black_screen_mode", "Black Screen Pocket Mode", "System Shortcuts", "Turn screen OLED black while keeping audio playing (double-tap unlock)"),
     AvailableAction("auto_scroller", "Hands-Free Auto-Scroller", "System Shortcuts", "Smooth automatic screen scroller with Play/Pause and 1x-3x speed"),
     AvailableAction("auto_clicker", "Auto-Clicker", "System Shortcuts", "Draggable tap target ring with Play/Pause & 100ms-2000ms interval"),
     AvailableAction("notifications", "Notifications", "System Shortcuts", "Expand status bar notification panel"),
@@ -242,7 +241,6 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "google_lens" -> "Lens"
         "accessibility_settings" -> "Accessibility"
         "display_over_apps" -> "Overlay Perm"
-        "black_screen_mode" -> "Pocket Mode"
         "auto_scroller" -> "Auto Scroll"
         "auto_clicker" -> "Auto Click"
         "power_menu" -> "Power"

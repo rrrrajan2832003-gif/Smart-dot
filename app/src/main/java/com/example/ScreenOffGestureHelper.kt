@@ -16,6 +16,10 @@ import kotlin.math.min
 object ScreenOffGestureHelper {
 
     const val PREF_SCREEN_OFF_GESTURES_ENABLED = "screen_off_gestures_enabled"
+    const val PREF_GESTURE_SHAPE_SENSITIVITY = "screen_off_gesture_shape_sensitivity"
+    const val MIN_GESTURE_SENSITIVITY = 0.65f
+    const val MAX_GESTURE_SENSITIVITY = 0.90f
+    const val DEFAULT_GESTURE_SENSITIVITY = 0.78f
     const val PREF_SHAKE_ACTION = "shake_configured_action"
     const val PREF_SHAKE_SCREEN_OFF_ENABLED = "shake_screen_off_enabled"
 
@@ -65,6 +69,19 @@ object ScreenOffGestureHelper {
         prefs.edit().putBoolean(PREF_SCREEN_OFF_GESTURES_ENABLED, enabled).apply()
     }
 
+    fun getGestureSensitivity(prefs: SharedPreferences): Float =
+        prefs.getFloat(PREF_GESTURE_SHAPE_SENSITIVITY, DEFAULT_GESTURE_SENSITIVITY)
+            .coerceIn(MIN_GESTURE_SENSITIVITY, MAX_GESTURE_SENSITIVITY)
+
+    fun setGestureSensitivity(prefs: SharedPreferences, sensitivity: Float) {
+        prefs.edit()
+            .putFloat(
+                PREF_GESTURE_SHAPE_SENSITIVITY,
+                sensitivity.coerceIn(MIN_GESTURE_SENSITIVITY, MAX_GESTURE_SENSITIVITY)
+            )
+            .apply()
+    }
+
     fun getGestureAction(prefs: SharedPreferences, shape: GestureShape): String {
         return prefs.getString(shape.prefKey, shape.defaultActionId)
             ?.takeIf { it.isNotBlank() }
@@ -97,11 +114,19 @@ object ScreenOffGestureHelper {
 
     /**
      * Geometric recognizer for drawn single-stroke `O`, `V`, `W`, `M` gestures.
-     * Scale-invariant after minimum stroke size threshold. Returns null on simple taps or straight swipes.
+     * [sensitivity] in `0.65f..0.90f` controls matching tolerance (higher = more forgiving).
      */
-    fun classifyGesture(points: List<PointF>, density: Float = 1f): GestureShape? {
+    fun classifyGesture(
+        points: List<PointF>,
+        density: Float = 1f,
+        sensitivity: Float = DEFAULT_GESTURE_SENSITIVITY
+    ): GestureShape? {
         if (points.size < 6) return null
         val safeDensity = density.coerceAtLeast(1f)
+        val clampedSens = sensitivity.coerceIn(MIN_GESTURE_SENSITIVITY, MAX_GESTURE_SENSITIVITY)
+        // Normalized 0.0 (Low/Strict 0.65) .. 1.0 (High/Forgiving 0.90)
+        val flex = ((clampedSens - MIN_GESTURE_SENSITIVITY) /
+            (MAX_GESTURE_SENSITIVITY - MIN_GESTURE_SENSITIVITY)).coerceIn(0f, 1f)
 
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
@@ -123,8 +148,9 @@ object ScreenOffGestureHelper {
         val w = (maxX - minX).coerceAtLeast(1f)
         val h = (maxY - minY).coerceAtLeast(1f)
         val diag = hypot(w, h)
-        val minBoxPx = 40f * safeDensity
-        if (max(w, h) < minBoxPx || totalLen < 80f * safeDensity) {
+        val minBoxPx = (48f - 16f * flex) * safeDensity
+        val minLenPx = (96f - 30f * flex) * safeDensity
+        if (max(w, h) < minBoxPx || totalLen < minLenPx) {
             return null
         }
 
@@ -143,30 +169,35 @@ object ScreenOffGestureHelper {
         }
         val absSweepDeg = Math.toDegrees(abs(sweepRad).toDouble()).toFloat()
         val endGap = hypot(points.last().x - points.first().x, points.last().y - points.first().y)
-        if (w >= minBoxPx * 0.65f &&
-            h >= minBoxPx * 0.65f &&
-            endGap <= max(48f * safeDensity, diag * 0.45f) &&
-            absSweepDeg >= 210f
+        val minSweepDeg = 245f - 60f * flex
+        val maxEndGapRatio = 0.36f + 0.22f * flex
+        if (w >= minBoxPx * 0.60f &&
+            h >= minBoxPx * 0.60f &&
+            endGap <= max((38f + 22f * flex) * safeDensity, diag * maxEndGapRatio) &&
+            absSweepDeg >= minSweepDeg
         ) {
             return GestureShape.O
         }
 
         // Require meaningful height and width for V / W / M zig-zag strokes
-        if (h < minBoxPx * 0.7f || w < minBoxPx * 0.5f) return null
+        if (h < minBoxPx * 0.65f || w < minBoxPx * 0.45f) return null
 
         // 2. Normalize stroke into [0..1] x [0..1] & extract significant vertical direction reversals
         val resampled = resamplePoints(points, 36).map { p ->
             PointF((p.x - minX) / w, (p.y - minY) / h)
         }
 
-        val keyPoints = extractVerticalTurningPoints(resampled, minSwingY = 0.24f)
+        val minSwingY = 0.28f - 0.10f * flex
+        val keyPoints = extractVerticalTurningPoints(resampled, minSwingY = minSwingY)
         if (keyPoints.size < 3) return null
 
         val legCount = keyPoints.size - 1
-        val startTop = keyPoints.first().y < 0.45f
-        val endTop = keyPoints.last().y < 0.45f
-        val startBottom = keyPoints.first().y > 0.55f
-        val endBottom = keyPoints.last().y > 0.55f
+        val topMaxY = 0.40f + 0.12f * flex
+        val bottomMinY = 0.60f - 0.12f * flex
+        val startTop = keyPoints.first().y < topMaxY
+        val endTop = keyPoints.last().y < topMaxY
+        val startBottom = keyPoints.first().y > bottomMinY
+        val endBottom = keyPoints.last().y > bottomMinY
 
         var peaks = 0
         var valleys = 0

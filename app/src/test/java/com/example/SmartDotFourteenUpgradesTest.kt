@@ -220,12 +220,22 @@ class SmartDotFourteenUpgradesTest {
             val menuDrawer = musicWin.rootView.findViewWithTag<LinearLayout>("fw_menu_drawer_floating_music")
             val hideCallSwitch = menuDrawer.findViewWithTag<Switch>("fw_music_hide_call_rec_toggle")
             assertNotNull("Hide Call Recordings toggle must live inside menu drawer", hideCallSwitch)
-            val searchBox = menuDrawer.findViewWithTag<EditText>("fw_music_search_input")
-            assertNotNull("Music search input must live inside menu drawer", searchBox)
+            val searchMenuItem = menuDrawer.findViewWithTag<View>("fw_music_menu_search")
+            assertNotNull("🔍 Search menu item must live inside menu drawer", searchMenuItem)
 
             hideCallSwitch.isChecked = false
             assertEquals(3, rvMusic.adapter!!.itemCount)
 
+            val searchBar = musicWin.rootView.findViewWithTag<View>("fw_music_search_bar")
+            assertEquals(View.GONE, searchBar.visibility)
+            menuDrawer.visibility = View.VISIBLE
+            searchMenuItem.performClick()
+            ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+            assertEquals("Menu drawer must immediately close on Search tap", View.GONE, menuDrawer.visibility)
+            assertEquals("Search bar must appear on Search tap", View.VISIBLE, searchBar.visibility)
+
+            val searchBox = musicWin.rootView.findViewWithTag<EditText>("fw_music_search_input")
+            assertNotNull(searchBox)
             searchBox.setText("Favorite")
             assertEquals(1, rvMusic.adapter!!.itemCount)
 

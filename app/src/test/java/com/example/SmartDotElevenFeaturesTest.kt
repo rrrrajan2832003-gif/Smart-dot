@@ -400,18 +400,17 @@ class SmartDotElevenFeaturesTest {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val proTools = ProToolsOverlayManager(appContext, wm)
 
-        // 1) True Pure-Black OLED Pocket Mode with dim lock icon (0.20f)
-        proTools.toggleBlackScreenMode()
-        assertTrue(proTools.isBlackScreenActive())
-        val blackScreenField = ProToolsOverlayManager::class.java
-            .getDeclaredField("blackScreenView")
+        // 1) Transparent Lock-Screen Gesture Canvas (zero Pocket Mode black screen)
+        proTools.showLockScreenGestureCanvas(Color.CYAN)
+        assertTrue(proTools.isLockScreenGestureCanvasActive())
+        val gestureOverlayField = ProToolsOverlayManager::class.java
+            .getDeclaredField("lockScreenGestureView")
             .apply { isAccessible = true }
-        val blackRoot = blackScreenField.get(proTools) as FrameLayout
-        val unlockIcon = blackRoot.findViewWithTag<ImageView>("pro_black_screen_unlock_badge")
-        assertNotNull(unlockIcon)
-        assertEquals(0.20f, unlockIcon.alpha, 0.01f)
-        proTools.toggleBlackScreenMode()
-        assertFalse(proTools.isBlackScreenActive())
+        val gestureRoot = gestureOverlayField.get(proTools) as FrameLayout
+        assertEquals(Color.TRANSPARENT, (gestureRoot.background as? android.graphics.drawable.ColorDrawable)?.color)
+        assertNotNull(gestureRoot.findViewWithTag<View>("pro_lock_screen_gesture_canvas"))
+        proTools.hideLockScreenGestureCanvas()
+        assertFalse(proTools.isLockScreenGestureCanvasActive())
 
         // 2) Hands-Free Auto-Scroller
         proTools.toggleAutoScroller()

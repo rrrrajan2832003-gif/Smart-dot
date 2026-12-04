@@ -26,6 +26,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -1107,11 +1108,15 @@ object FloatingGalleryMusicHelper {
                 }
             }
 
+            var activeRowSeekBar: SeekBar? = null
+            var isUserSeekingRow = false
+
             class MusicTrackViewHolder(
                 val row: LinearLayout,
                 val tvTitle: TextView,
                 val tvMeta: TextView,
                 val inlineControls: LinearLayout,
+                val rowSeekBar: SeekBar,
                 val btnPrev: TextView,
                 val btnPlayPause: TextView,
                 val btnNext: TextView
@@ -1169,13 +1174,28 @@ object FloatingGalleryMusicHelper {
                     textCol.addView(tvMeta)
                     row.addView(textCol)
 
-                    // Compact right-side inline mini controls (⏮ ▶/⏸ ⏭) on active song row
+                    // Compact right-side inline mini controls ([SeekBar] ⏮ ▶/⏸ ⏭) on active song row
                     val inlineControls = LinearLayout(context).apply {
                         tag = "fw_music_inline_controls"
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                         visibility = View.GONE
                         setPadding(dp(context, 4f), 0, 0, 0)
+                    }
+                    val rowSeekBar = SeekBar(context).apply {
+                        tag = "fw_music_row_seekbar"
+                        max = 1000
+                        progress = 0
+                        contentDescription = "Song progress seekbar"
+                        progressDrawable?.setColorFilter(accentColor, android.graphics.PorterDuff.Mode.SRC_IN)
+                        thumb?.setColorFilter(accentColor, android.graphics.PorterDuff.Mode.SRC_IN)
+                        setPadding(dp(context, 4f), 0, dp(context, 4f), 0)
+                        layoutParams = LinearLayout.LayoutParams(
+                            dp(context, 65f),
+                            dp(context, 14f)
+                        ).apply {
+                            marginEnd = dp(context, 4f)
+                        }
                     }
                     fun makeInlineBtn(label: String, btnTag: String, desc: String, primary: Boolean = false): TextView {
                         return TextView(context).apply {
@@ -1204,12 +1224,13 @@ object FloatingGalleryMusicHelper {
                     val btnPrev = makeInlineBtn("⏮", "fw_music_row_prev", "Previous song")
                     val btnPlayPause = makeInlineBtn("▶", "fw_music_row_play_pause", "Play or pause song", primary = true)
                     val btnNext = makeInlineBtn("⏭", "fw_music_row_next", "Next song")
+                    inlineControls.addView(rowSeekBar)
                     inlineControls.addView(btnPrev)
                     inlineControls.addView(btnPlayPause)
                     inlineControls.addView(btnNext)
                     row.addView(inlineControls)
 
-                    return MusicTrackViewHolder(row, tvTitle, tvMeta, inlineControls, btnPrev, btnPlayPause, btnNext)
+                    return MusicTrackViewHolder(row, tvTitle, tvMeta, inlineControls, rowSeekBar, btnPrev, btnPlayPause, btnNext)
                 }
 
                 override fun onBindViewHolder(holder: MusicTrackViewHolder, position: Int) {
@@ -1237,6 +1258,47 @@ object FloatingGalleryMusicHelper {
                         }
                     }
 
+                    if (isActiveRow) {
+                        activeRowSeekBar = holder.rowSeekBar
+                        val dur = runCatching { bgMediaPlayer?.duration ?: 0 }.getOrDefault(0)
+                        val pos = runCatching { bgMediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
+                        if (dur > 0 && !isUserSeekingRow) {
+                            holder.rowSeekBar.progress = ((pos.toFloat() / dur.toFloat()) * 1000f).toInt().coerceIn(0, 1000)
+                        } else if (!isUserSeekingRow) {
+                            holder.rowSeekBar.progress = 0
+                        }
+                        holder.rowSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                                if (!fromUser) return
+                                val mp = bgMediaPlayer ?: return
+                                val totalDur = runCatching { mp.duration }.getOrDefault(0)
+                                if (totalDur > 0) {
+                                    val targetMs = ((progress / 1000f) * totalDur).toInt().coerceIn(0, totalDur)
+                                    runCatching { mp.seekTo(targetMs) }
+                                }
+                            }
+
+                            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                                isUserSeekingRow = true
+                            }
+
+                            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                                val mp = bgMediaPlayer
+                                val totalDur = runCatching { mp?.duration ?: 0 }.getOrDefault(0)
+                                if (mp != null && seekBar != null && totalDur > 0) {
+                                    val targetMs = ((seekBar.progress / 1000f) * totalDur).toInt().coerceIn(0, totalDur)
+                                    runCatching { mp.seekTo(targetMs) }
+                                }
+                                isUserSeekingRow = false
+                            }
+                        })
+                    } else {
+                        if (activeRowSeekBar === holder.rowSeekBar) {
+                            activeRowSeekBar = null
+                        }
+                        holder.rowSeekBar.setOnSeekBarChangeListener(null)
+                    }
+
                     holder.btnPrev.setOnClickListener { onPrevAction() }
                     holder.btnPlayPause.setOnClickListener { onPlayPauseAction() }
                     holder.btnNext.setOnClickListener { onNextAction() }
@@ -1248,6 +1310,23 @@ object FloatingGalleryMusicHelper {
                 }
             }
             musicRecyclerView.adapter = musicAdapter
+
+            val seekSyncRunnable = object : Runnable {
+                override fun run() {
+                    if (isReleased) return
+                    val sb = activeRowSeekBar
+                    val mp = bgMediaPlayer
+                    if (sb != null && mp != null && !isUserSeekingRow) {
+                        val dur = runCatching { mp.duration }.getOrDefault(0)
+                        val pos = runCatching { mp.currentPosition }.getOrDefault(0)
+                        if (dur > 0) {
+                            sb.progress = ((pos.toFloat() / dur.toFloat()) * 1000f).toInt().coerceIn(0, 1000)
+                        }
+                    }
+                    mainHandler.postDelayed(this, 450L)
+                }
+            }
+            mainHandler.post(seekSyncRunnable)
 
             fun syncPlayerUi() {
                 styleSleepPills()
@@ -1416,31 +1495,31 @@ object FloatingGalleryMusicHelper {
                 }
             }
 
-            // Build ☰ Hamburger Menu Header containing Search, "Hide Call Recordings" Switch, and Sync Button
-            val menuHeader = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(context, 4f), dp(context, 2f), dp(context, 4f), dp(context, 4f))
-            }
-            val etMenuSearch = EditText(context).apply {
+            // Collapsible Search Bar at top of Floating Music (opened when 🔍 Search is tapped in ☰ Menu)
+            val etSearch = EditText(context).apply {
                 tag = "fw_music_search_input"
                 hint = "Search songs or folders..."
                 setTextColor(Color.WHITE)
                 setHintTextColor(Color.parseColor("#64748B"))
                 textSize = 12f
                 isSingleLine = true
+                isFocusable = true
+                isFocusableInTouchMode = true
                 setPadding(dp(context, 10f), dp(context, 6f), dp(context, 10f), dp(context, 6f))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(context, 8f).toFloat()
                     setColor(Color.parseColor("#1E293B"))
+                    setStroke(1, accentColor)
                 }
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
                 ).apply {
-                    bottomMargin = dp(context, 6f)
+                    marginEnd = dp(context, 6f)
                 }
             }
-            etMenuSearch.addTextChangedListener(object : TextWatcher {
+            etSearch.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                     searchQuery = s?.toString().orEmpty()
@@ -1448,6 +1527,52 @@ object FloatingGalleryMusicHelper {
                 }
                 override fun afterTextChanged(s: Editable?) {}
             })
+            val btnCloseSearch = TextView(context).apply {
+                tag = "fw_music_search_close"
+                text = "✕"
+                contentDescription = "Close search"
+                textSize = 13f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor("#CBD5E1"))
+                gravity = Gravity.CENTER
+                minWidth = dp(context, 30f)
+                minHeight = dp(context, 30f)
+                setPadding(dp(context, 6f), dp(context, 4f), dp(context, 6f), dp(context, 4f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(context, 8f).toFloat()
+                    setColor(Color.parseColor("#1E293B"))
+                }
+            }
+            val searchBarRow = LinearLayout(context).apply {
+                tag = "fw_music_search_bar"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(context, 6f)
+                }
+                addView(etSearch)
+                addView(btnCloseSearch)
+            }
+            btnCloseSearch.setOnClickListener {
+                searchBarRow.visibility = View.GONE
+                if (!etSearch.text.isNullOrEmpty()) {
+                    etSearch.setText("")
+                }
+                runCatching {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(etSearch.windowToken, 0)
+                }
+            }
+
+            // Build ☰ Hamburger Menu Header containing "Hide Call Recordings" Switch and Sync Button
+            val menuHeader = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(context, 4f), dp(context, 2f), dp(context, 4f), dp(context, 4f))
+            }
 
             val callRecRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1498,7 +1623,6 @@ object FloatingGalleryMusicHelper {
                     bottomMargin = dp(context, 4f)
                 }
             }
-            menuHeader.addView(etMenuSearch)
             menuHeader.addView(callRecRow)
             menuHeader.addView(btnSync)
             managed.setMenuHeaderView(menuHeader)
@@ -1527,6 +1651,24 @@ object FloatingGalleryMusicHelper {
 
             managed.setMenuItems(
                 listOf(
+                    FloatingWindowManager.WindowMenuItem(
+                        id = "music_search",
+                        label = "🔍 Search",
+                        tag = "fw_music_menu_search"
+                    ) {
+                        managed.closeMenu()
+                        searchBarRow.visibility = View.VISIBLE
+                        manager.ensureInputFocusFlags(managed)
+                        etSearch.isFocusable = true
+                        etSearch.isFocusableInTouchMode = true
+                        etSearch.requestFocus()
+                        etSearch.post {
+                            runCatching {
+                                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                imm?.showSoftInput(etSearch, InputMethodManager.SHOW_IMPLICIT)
+                            }
+                        }
+                    },
                     FloatingWindowManager.WindowMenuItem(
                         id = "music_play_mode",
                         label = currentPlayMode.label,
@@ -1592,6 +1734,7 @@ object FloatingGalleryMusicHelper {
             }
             refreshAudioLibrary()
 
+            container.addView(searchBarRow)
             container.addView(tvCount)
             container.addView(sleepTimerBar)
             container.addView(btnGrantAudioPerm)
@@ -1601,6 +1744,8 @@ object FloatingGalleryMusicHelper {
                 isReleased = true
                 isMusicWindowOpen = false
                 musicWindowUiSync = null
+                activeRowSeekBar = null
+                mainHandler.removeCallbacks(seekSyncRunnable)
                 musicJob.cancel()
                 // Keep bgMediaPlayer running cleanly in FloatingService for true background playback!
                 onBackgroundPlaybackChanged?.invoke(

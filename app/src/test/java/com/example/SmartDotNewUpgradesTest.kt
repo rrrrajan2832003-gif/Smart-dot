@@ -343,7 +343,8 @@ class SmartDotNewUpgradesTest {
         assertTrue(gestureIds.contains("gemini"))
         assertTrue(gestureIds.contains("google_lens"))
         assertTrue(gestureIds.contains("auto_clicker"))
-        assertTrue(gestureIds.contains("black_screen_mode"))
+        assertTrue(gestureIds.contains("find_song"))
+        assertFalse(gestureIds.contains("black_screen_mode"))
     }
 
     @Test
