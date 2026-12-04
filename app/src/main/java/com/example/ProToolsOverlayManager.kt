@@ -2,13 +2,8 @@ package com.example
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.PointF
-import android.graphics.PorterDuff
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -29,9 +24,8 @@ import kotlin.math.abs
 
 /**
  * Manages SmartDot's Pro WindowManager tools:
- * 1) Transparent Lock-Screen Gesture Canvas (draws glowing O, V, W, M strokes without dimming/blacking screen)
- * 2) Hands-Free Auto-Scroller (floating Play/Pause + 1x/2x/3x speed + Close pill)
- * 3) Auto-Clicker (draggable target crosshair + floating Play/Pause & 100ms–2000ms speed bar)
+ * 1) Hands-Free Auto-Scroller (floating Play/Pause + 1x/2x/3x speed + Close pill)
+ * 2) Auto-Clicker (draggable target crosshair + floating Play/Pause & 100ms–2000ms speed bar)
  */
 class ProToolsOverlayManager(
     private val context: Context,
@@ -40,12 +34,7 @@ class ProToolsOverlayManager(
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // 1. Transparent Lock-Screen Gesture Canvas (O, V, W, M) - zero black screen overlay
-    private var lockScreenGestureView: View? = null
-    private var lockScreenGestureParams: WindowManager.LayoutParams? = null
-    var onLockScreenGestureDetected: ((ScreenOffGestureHelper.GestureShape) -> Unit)? = null
-
-    // 2. Hands-Free Auto-Scroller
+    // 1. Hands-Free Auto-Scroller
     private var scrollerView: View? = null
     private var scrollerParams: WindowManager.LayoutParams? = null
     private var scrollerPlaying = false
@@ -102,158 +91,12 @@ class ProToolsOverlayManager(
 
     private var shieldHidden = false
 
-    fun isLockScreenGestureCanvasActive(): Boolean = lockScreenGestureView != null
     fun isAutoScrollerActive(): Boolean = scrollerView != null
     fun isAutoClickerActive(): Boolean = autoClickerTargets.isNotEmpty()
     fun isAutoClickerPlaying(): Boolean = autoClickerPlaying
     fun getAutoClickerIntervalMs(): Long = autoClickerIntervalsMs[autoClickerIntervalIdx]
     fun getAutoClickerTargetCount(): Int = autoClickerTargets.size
     fun getAutoClickerTargets(): List<AutoClickerTarget> = autoClickerTargets.toList()
-
-    @SuppressLint("ClickableViewAccessibility")
-    @JvmOverloads
-    fun showLockScreenGestureCanvas(accentColor: Int = Color.parseColor("#00E5FF")) {
-        if (lockScreenGestureView != null || shieldHidden) return
-        val root = FrameLayout(context).apply {
-            tag = "pro_lock_screen_gesture_overlay"
-            setBackgroundColor(Color.TRANSPARENT)
-            isClickable = true
-            isFocusable = false
-        }
-
-        val strokePath = Path()
-        val strokePoints = ArrayList<PointF>(64)
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            strokeWidth = 4.5f * density
-            color = Color.argb(180, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
-        }
-        val clearStrokeRunnable = Runnable {
-            strokePath.reset()
-            strokePoints.clear()
-        }
-
-        val gestureCanvas = object : View(context) {
-            init {
-                tag = "pro_lock_screen_gesture_canvas"
-                setWillNotDraw(false)
-                setBackgroundColor(Color.TRANSPARENT)
-                isClickable = true
-            }
-
-            override fun onDraw(canvas: Canvas) {
-                super.onDraw(canvas)
-                if (!strokePath.isEmpty) {
-                    canvas.drawPath(strokePath, strokePaint)
-                }
-            }
-
-            @SuppressLint("ClickableViewAccessibility")
-            override fun onTouchEvent(event: MotionEvent): Boolean {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        mainHandler.removeCallbacks(clearStrokeRunnable)
-                        strokePath.reset()
-                        strokePoints.clear()
-                        strokePath.moveTo(event.x, event.y)
-                        strokePoints.add(PointF(event.x, event.y))
-                        invalidate()
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        strokePath.lineTo(event.x, event.y)
-                        strokePoints.add(PointF(event.x, event.y))
-                        invalidate()
-                        return true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        strokePath.lineTo(event.x, event.y)
-                        strokePoints.add(PointF(event.x, event.y))
-                        val prefs = context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
-                        val shape = if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) {
-                            val sensitivity = ScreenOffGestureHelper.getGestureSensitivity(prefs)
-                            ScreenOffGestureHelper.classifyGesture(strokePoints, density, sensitivity)
-                        } else {
-                            null
-                        }
-                        mainHandler.postDelayed({
-                            strokePath.reset()
-                            strokePoints.clear()
-                            invalidate()
-                        }, 240L)
-                        invalidate()
-                        if (shape != null) {
-                            onLockScreenGestureDetected?.invoke(shape)
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        strokePath.reset()
-                        strokePoints.clear()
-                        invalidate()
-                        return true
-                    }
-                }
-                return super.onTouchEvent(event)
-            }
-        }
-        root.addView(
-            gestureCanvas,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
-
-        @Suppress("DEPRECATION")
-        val lpFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            0,
-            0,
-            overlayWindowType(),
-            lpFlags,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                fitInsetsTypes = 0
-            }
-        }
-
-        runCatching {
-            windowManager.addView(root, lp)
-            lockScreenGestureView = root
-            lockScreenGestureParams = lp
-        }.onFailure { e ->
-            Log.e(TAG, "Failed adding transparent lock-screen gesture canvas", e)
-        }
-    }
-
-    fun hideLockScreenGestureCanvas() {
-        val v = lockScreenGestureView
-        lockScreenGestureView = null
-        lockScreenGestureParams = null
-        if (v != null) {
-            v.visibility = View.GONE
-            runCatching { windowManager.removeViewImmediate(v) }
-                .onFailure { runCatching { windowManager.removeView(v) } }
-        }
-    }
 
     fun toggleAutoScroller() {
         if (scrollerView != null) {
@@ -735,10 +578,6 @@ class ProToolsOverlayManager(
             mainHandler.removeCallbacks(scrollerRunnable)
             mainHandler.removeCallbacks(autoClickerRunnable)
             if (!removedForShield) {
-                lockScreenGestureView?.let {
-                    it.visibility = View.GONE
-                    runCatching { windowManager.removeView(it) }
-                }
                 scrollerView?.let {
                     it.visibility = View.GONE
                     runCatching { windowManager.removeView(it) }
@@ -755,9 +594,6 @@ class ProToolsOverlayManager(
             }
         } else {
             if (removedForShield) {
-                lockScreenGestureView?.let { v ->
-                    lockScreenGestureParams?.let { lp -> runCatching { windowManager.addView(v, lp) } }
-                }
                 scrollerView?.let { v ->
                     scrollerParams?.let { lp -> runCatching { windowManager.addView(v, lp) } }
                 }
@@ -769,7 +605,6 @@ class ProToolsOverlayManager(
                 }
                 removedForShield = false
             }
-            lockScreenGestureView?.visibility = View.VISIBLE
             scrollerView?.visibility = View.VISIBLE
             autoClickerTargets.forEach { it.view.visibility = View.VISIBLE }
             autoClickerBarView?.visibility = View.VISIBLE
@@ -779,7 +614,6 @@ class ProToolsOverlayManager(
     }
 
     fun releaseAll() {
-        hideLockScreenGestureCanvas()
         hideAutoScroller()
         hideAutoClicker()
         mainHandler.removeCallbacksAndMessages(null)

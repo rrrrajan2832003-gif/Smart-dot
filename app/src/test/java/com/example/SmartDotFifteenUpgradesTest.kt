@@ -121,14 +121,14 @@ class SmartDotFifteenUpgradesTest {
         }
 
         // MainActivity renders 0% opacity slider
-        composeRule.onNodeWithTag("slider_sidebar_opacity").performScrollTo().assertIsDisplayed()
+        composeRule.scrollSettingsToTag("slider_sidebar_opacity").assertIsDisplayed()
     }
 
     @Test
     fun `Upgrade 3 - Floating Notes has Pin sorting, Room v2 to v3 migration, Google Drive Sync card, and Floating Notes menu`() {
-        composeRule.onNodeWithTag("notes_backup_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_drive_select_file").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_drive_restore_file").performScrollTo().assertIsDisplayed()
+        composeRule.scrollSettingsToTag("notes_backup_card").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_drive_select_file").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_drive_restore_file").assertIsDisplayed()
 
         // Test JSON serialization/parsing round-trip
         val sample = listOf(
@@ -329,7 +329,7 @@ class SmartDotFifteenUpgradesTest {
     @Test
     fun `Upgrade 9 - Calc History Panel, Shake 12 to 36 Lock-Screen Guard, and Back-Tap Completely Removed`() {
         // MainActivity UI has shake slider and NO 2x/3x back tap toggles
-        composeRule.onNodeWithTag("slider_shake_sensitivity").performScrollTo().assertIsDisplayed()
+        composeRule.scrollSettingsToTag("slider_shake_sensitivity").assertIsDisplayed()
         composeRule.onNodeWithTag("switch_back_tap_double").assertDoesNotExist()
         composeRule.onNodeWithTag("btn_back_tap_double_action").assertDoesNotExist()
         composeRule.onNodeWithTag("switch_back_tap_triple").assertDoesNotExist()

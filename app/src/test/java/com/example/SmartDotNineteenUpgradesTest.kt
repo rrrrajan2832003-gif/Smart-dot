@@ -114,24 +114,19 @@ class SmartDotNineteenUpgradesTest {
         assertEquals("Translate टू हिंदी ----> ", SelectionToolbarHelper.getBox2Preset1Text(prefs))
         assertEquals("मतलब ----> ", SelectionToolbarHelper.getBox2Preset2Text(prefs))
 
-        composeRule.onNodeWithTag("input_quick_prompt_1")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("input_quick_prompt_1")
             .assertTextContains("Translate टू हिंदी ----> ")
-        composeRule.onNodeWithTag("input_quick_prompt_2")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("input_quick_prompt_2")
             .assertTextContains("मतलब ----> ")
-        composeRule.onNodeWithTag("input_box2_preset_1")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("input_box2_preset_1")
             .assertTextContains("Translate टू हिंदी ----> ")
-        composeRule.onNodeWithTag("input_box2_preset_2")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("input_box2_preset_2")
             .assertTextContains("मतलब ----> ")
     }
 
     @Test
     fun `Upgrade 2 - Selection Toolbar Order replaces Up Down arrows with Drag Handles and saves dragged order immediately`() {
-        composeRule.onNodeWithTag("selection_toolbar_order_card")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("selection_toolbar_order_card")
             .assertIsDisplayed()
 
         ToolbarAction.entries.forEach { action ->
@@ -141,8 +136,7 @@ class SmartDotNineteenUpgradesTest {
         }
 
         // Drag first item ("share") downward past multiple items
-        composeRule.onNodeWithTag("drag_handle_toolbar_share")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("drag_handle_toolbar_share")
             .performTouchInput {
                 down(center)
                 moveBy(Offset(0f, 180f))
@@ -158,8 +152,7 @@ class SmartDotNineteenUpgradesTest {
         )
 
         // Reset button restores default order
-        composeRule.onNodeWithTag("btn_reset_toolbar_order")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("btn_reset_toolbar_order")
             .performClick()
         assertEquals(SelectionToolbarHelper.DEFAULT_ORDER, SelectionToolbarHelper.getToolbarOrder(prefs))
     }

@@ -138,11 +138,9 @@ class SmartDotNineUpgradesTest {
         )
 
         // Edit custom prompts in MainActivity Settings UI
-        composeRule.onNodeWithTag("input_quick_prompt_1")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("input_quick_prompt_1")
             .performTextReplacement("Hindi meaning of ")
-        composeRule.onNodeWithTag("input_quick_prompt_2")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("input_quick_prompt_2")
             .performTextReplacement("Synonym of ")
         composeRule.waitForIdle()
 

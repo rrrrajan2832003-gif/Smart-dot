@@ -349,10 +349,10 @@ class SmartDotNewUpgradesTest {
 
     @Test
     fun `Upgrade 8 - Direct WhatsApp Chat builder saves Meta AI shortcut, shows in Gestures, and opens WhatsApp Web URL inside floating window`() {
-        composeRule.onNodeWithTag("custom_wa_builder_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("input_custom_wa_title").performScrollTo().performTextInput("Meta AI")
-        composeRule.onNodeWithTag("input_custom_wa_phone").performScrollTo().performTextInput("+1 313-555-0002")
-        composeRule.onNodeWithTag("btn_save_custom_wa").performScrollTo().performClick()
+        composeRule.scrollSettingsToTag("custom_wa_builder_card").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("input_custom_wa_title").performTextInput("Meta AI")
+        composeRule.scrollSettingsToTag("input_custom_wa_phone").performTextInput("+1 313-555-0002")
+        composeRule.scrollSettingsToTag("btn_save_custom_wa").performClick()
         composeRule.waitForIdle()
 
         val prefs = appContext.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)

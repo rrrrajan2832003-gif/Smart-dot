@@ -205,7 +205,7 @@ class SmartDotSixteenUpgradesTest {
         val prefs = appContext.getSharedPreferences("SmartDotPrefs", Context.MODE_PRIVATE)
         prefs.edit().remove("menu_anim_speed_ms").commit()
         assertEquals(0, prefs.getInt("menu_anim_speed_ms", 0))
-        composeRule.onNodeWithTag("slider_menu_anim_speed").performScrollTo().assertIsDisplayed()
+        composeRule.scrollSettingsToTag("slider_menu_anim_speed").assertIsDisplayed()
     }
 
     @Test

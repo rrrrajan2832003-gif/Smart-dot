@@ -30,6 +30,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -402,23 +404,23 @@ fun SmartDotScreen(
     onSyncOverlayToggles: (Boolean, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
 
-    // Retrieve customizable preferences
+    // Retrieve customizable preferences cleanly once and keep in remember state
     val prefs = remember { context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE) }
     var dotEnabled by remember { mutableStateOf(prefs.getBoolean("floating_dot_enabled", true)) }
     var sidebarEnabled by remember { mutableStateOf(prefs.getBoolean("sidebar_enabled", true)) }
     var dotColor by remember { mutableStateOf(prefs.getString("dot_color", "#00E5FF") ?: "#00E5FF") }
+    val activeAccent = remember(dotColor) {
+        runCatching { Color(android.graphics.Color.parseColor(dotColor)) }
+            .getOrDefault(Color(0xFF00E5FF))
+    }
     var dotSize by remember { mutableStateOf(prefs.getInt("dot_size", 56)) }
     var dotOpacity by remember { mutableStateOf(prefs.getFloat("dot_transparency", 0.9f)) }
-    
+
     var dotStyle by remember { mutableStateOf(prefs.getString("dot_style", "Normal Circle") ?: "Normal Circle") }
     var dotPositionLocked by remember { mutableStateOf(prefs.getBoolean("dot_position_locked", false)) }
     var a11yPaused by remember { mutableStateOf(prefs.getBoolean(SmartDotAccessibilityService.PREF_USER_PAUSED, false)) }
-    
-    var shortcutIconSize by remember { mutableStateOf(prefs.getInt("shortcut_icon_size", 28)) }
-    var shortcutTextSize by remember { mutableStateOf(prefs.getInt("shortcut_text_size", 11)) }
-    var shortcutSpacing by remember { mutableStateOf(prefs.getInt("shortcut_spacing", 4)) }
 
     var menuSizePreset by remember { mutableStateOf(prefs.getString("menu_size_preset", "Small") ?: "Small") }
     var menuWidth by remember { mutableStateOf(prefs.getInt("menu_width_dp", 250)) }
@@ -426,11 +428,186 @@ fun SmartDotScreen(
     var menuGridRows by remember { mutableStateOf(prefs.getInt("menu_grid_rows", 3)) }
     var menuGridCols by remember { mutableStateOf(prefs.getInt("menu_grid_cols", 3)) }
 
+    // Sidebar state hoisted so scrolling off-screen never resets controls
+    var sidebarEdge by remember { mutableStateOf(prefs.getString("sidebar_edge", "Right") ?: "Right") }
+    var sidebarHeight by remember { mutableStateOf(prefs.getInt("sidebar_height", 130)) }
+    var sidebarWidth by remember { mutableStateOf(prefs.getInt("sidebar_width", 14).coerceIn(3, 16)) }
+    var sidebarOpacity by remember { mutableStateOf(prefs.getInt("sidebar_opacity", 70)) }
+    var touchSensitivity by remember { mutableStateOf(prefs.getInt("sidebar_touch_sensitivity", 85)) }
+    var menuAnimSpeedMs by remember { mutableStateOf(prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60)) }
+    var sidebarStyle by remember { mutableStateOf(prefs.getString("sidebar_style", "Capsule") ?: "Capsule") }
+    var sidebarAutoHide by remember { mutableStateOf(prefs.getBoolean("sidebar_autohide", false)) }
+
+    // Popup sizing & labels state
+    val sizePresets = remember { listOf("Small", "Medium", "Large", "Extra Large") }
+    var shortcutIconPreset by remember { mutableStateOf(prefs.getString("shortcut_icon_size_preset", "Extra Large") ?: "Extra Large") }
+    var hideShortcutLabels by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_HIDE_SHORTCUT_LABELS, false)) }
+
+    // Smart Hardware, Shake-to-Torch, AI Key & Persistence state
+    var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
+    var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)) }
+    var shakeActionId by remember { mutableStateOf(ScreenOffGestureHelper.getShakeAction(prefs)) }
+    var shakeActionExpanded by remember { mutableStateOf(false) }
+    var shakeScreenOffEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) }
+    var geminiApiKeyInput by remember { mutableStateOf(prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "") ?: "") }
+
+    // Google Drive SAF Backup state
+    val backupScope = rememberCoroutineScope()
+    var isDriveBusy by remember { mutableStateOf(false) }
+    var driveStatus by remember { mutableStateOf(NotesBackupManager.getStatus(context)) }
+    var driveStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    // Direct WhatsApp / Meta AI Shortcut Builder state + cached shortcuts list
+    var customWaTitleInput by remember { mutableStateOf("") }
+    var customWaPhoneInput by remember { mutableStateOf("") }
+    val customWaShortcuts = remember {
+        mutableStateListOf<CustomWhatsAppShortcut>().apply {
+            addAll(getCustomWhatsAppShortcuts(prefs))
+        }
+    }
+    var shortcutIds by remember { mutableStateOf(getShortcutsList(prefs)) }
+
+    // Selection Toolbar Order & Presets state
+    val toolbarOrderList = remember {
+        mutableStateListOf<SelectionToolbarHelper.ToolbarAction>().apply {
+            addAll(SelectionToolbarHelper.getToolbarOrder(prefs))
+        }
+    }
+    val hiddenToolbarActions = remember {
+        mutableStateListOf<SelectionToolbarHelper.ToolbarAction>().apply {
+            addAll(SelectionToolbarHelper.getHiddenToolbarActions(prefs))
+        }
+    }
+    var draggedAction by remember { mutableStateOf<SelectionToolbarHelper.ToolbarAction?>(null) }
+    var dragOffsetY by remember { mutableStateOf(0f) }
+    val rowHeightsPx = remember { mutableStateMapOf<SelectionToolbarHelper.ToolbarAction, Int>() }
+    val itemSpacingPx = with(LocalDensity.current) { 8.dp.toPx() }
+    val fallbackRowHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
+    var showQuestionBox1 by remember {
+        mutableStateOf(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
+    }
+    var showQuestionBox2 by remember {
+        mutableStateOf(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
+    }
+    var quickPrompt1 by remember { mutableStateOf(SelectionToolbarHelper.getQuickPrompt1(prefs)) }
+    var quickPrompt2 by remember { mutableStateOf(SelectionToolbarHelper.getQuickPrompt2(prefs)) }
+    var box2Preset1 by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset1Text(prefs)) }
+    var box2Preset2 by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset2Text(prefs)) }
+    var box1Preset1Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox1Preset1Icon(prefs)) }
+    var box1Preset2Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox1Preset2Icon(prefs)) }
+    var box2Preset1Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset1Icon(prefs)) }
+    var box2Preset2Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset2Icon(prefs)) }
+
+    val colorsPalette = remember {
+        listOf(
+            Pair("#00E5FF", "Cyan"),
+            Pair("#A855F7", "Purple"),
+            Pair("#10B981", "Emerald"),
+            Pair("#F59E0B", "Amber"),
+            Pair("#EF4444", "Crimson"),
+            Pair("#EC4899", "Pink"),
+            Pair("#84CC16", "Lime"),
+            Pair("#F97316", "Orange"),
+            Pair("#FFFFFF", "White"),
+            Pair("#3B82F6", "Blue")
+        )
+    }
+
     LaunchedEffect(isServiceRunning) {
         dotEnabled = prefs.getBoolean("floating_dot_enabled", true)
         sidebarEnabled = prefs.getBoolean("sidebar_enabled", true)
         dotPositionLocked = prefs.getBoolean("dot_position_locked", false)
         a11yPaused = prefs.getBoolean(SmartDotAccessibilityService.PREF_USER_PAUSED, false)
+    }
+
+    LaunchedEffect(Unit) {
+        val loadedShortcuts = withContext(Dispatchers.IO) { getShortcutsList(prefs) }
+        shortcutIds = loadedShortcuts
+    }
+
+    val createDriveDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pickedUri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && pickedUri != null) {
+            isDriveBusy = true
+            backupScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                    NotesBackupManager.handleCreateDocumentResult(context, pickedUri, dao)
+                }
+                isDriveBusy = false
+                driveStatus = NotesBackupManager.getStatus(context)
+                outcome.onSuccess { (fileName, count) ->
+                    val msg = "Linked & Synced: $fileName ($count notes)"
+                    driveStatusMessage = msg
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    val msg = "Could not save to Google Drive file: ${err.localizedMessage}"
+                    driveStatusMessage = msg
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val restoreDriveDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val pickedUri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && pickedUri != null) {
+            isDriveBusy = true
+            backupScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                    NotesBackupManager.restoreFromDocumentUri(context, pickedUri, dao)
+                }
+                isDriveBusy = false
+                driveStatus = NotesBackupManager.getStatus(context)
+                outcome.onSuccess { (importRes, fileName) ->
+                    val msg = "Restored ${importRes.importedCount} of ${importRes.totalInFile} note(s) from $fileName"
+                    driveStatusMessage = msg
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    val msg = "Restore failed: ${err.localizedMessage}"
+                    driveStatusMessage = msg
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val linkGmailAccountLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            NotesBackupManager.handleSignInResult(context, result.data)
+                .onSuccess { email ->
+                    driveStatus = NotesBackupManager.getStatus(context)
+                    val msg = "Linked Gmail: $email — syncing notes..."
+                    driveStatusMessage = msg
+                    isDriveBusy = true
+                    backupScope.launch {
+                        val syncRes = withContext(Dispatchers.IO) {
+                            val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
+                            NotesBackupManager.syncToDrive(context, dao)
+                        }
+                        isDriveBusy = false
+                        driveStatus = NotesBackupManager.getStatus(context)
+                        syncRes.onSuccess { count ->
+                            val syncedMsg = "Synced $count notes to Drive ($email)"
+                            driveStatusMessage = syncedMsg
+                            Toast.makeText(context, syncedMsg, Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            val fallbackMsg = "Gmail linked ($email). Select a Drive file for instant auto-save."
+                            driveStatusMessage = fallbackMsg
+                            Toast.makeText(context, err.localizedMessage ?: fallbackMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(context, "Account selection cancelled: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
+                }
+        }
     }
 
     fun updateServiceStyle() {
@@ -443,14 +620,17 @@ fun SmartDotScreen(
         }
     }
 
-    Column(
+    LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(16.dp),
+            .testTag("settings_lazy_column"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // System Permissions Requirements Card
+        item(key = "card_permissions") {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -496,10 +676,10 @@ fun SmartDotScreen(
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // Service Controller Interaction Card
+        item(key = "card_service_status") {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -527,7 +707,6 @@ fun SmartDotScreen(
                     modifier = Modifier.padding(bottom = 14.dp)
                 )
 
-                val activeAccent = remember(dotColor) { Color(android.graphics.Color.parseColor(dotColor)) }
                 Surface(
                     color = Color(0xFF0F172A).copy(alpha = 0.55f),
                     shape = RoundedCornerShape(12.dp),
@@ -743,10 +922,10 @@ fun SmartDotScreen(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // 1. Simplified Dot Settings Card
+        item(key = "card_dot_settings") {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -773,19 +952,6 @@ fun SmartDotScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFF94A3B8),
                     modifier = Modifier.padding(bottom = 8.dp)
-                )
-
-                val colorsPalette = listOf(
-                    Pair("#00E5FF", "Cyan"),
-                    Pair("#A855F7", "Purple"),
-                    Pair("#10B981", "Emerald"),
-                    Pair("#F59E0B", "Amber"),
-                    Pair("#EF4444", "Crimson"),
-                    Pair("#EC4899", "Pink"),
-                    Pair("#84CC16", "Lime"),
-                    Pair("#F97316", "Orange"),
-                    Pair("#FFFFFF", "White"),
-                    Pair("#3B82F6", "Blue")
                 )
 
                 Column(
@@ -890,7 +1056,7 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(text = "Dot Size", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                    Text(text = "${dotSize} dp", style = MaterialTheme.typography.bodyMedium, color = Color(android.graphics.Color.parseColor(dotColor)), fontWeight = FontWeight.Bold)
+                    Text(text = "${dotSize} dp", style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
                 }
                 Slider(
                     value = dotSize.toFloat(),
@@ -903,8 +1069,8 @@ fun SmartDotScreen(
                     },
                     valueRange = 32f..96f,
                     colors = SliderDefaults.colors(
-                        thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
-                        activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
+                        thumbColor = activeAccent,
+                        activeTrackColor = activeAccent,
                         inactiveTrackColor = Color(0xFF475569)
                     )
                 )
@@ -916,7 +1082,7 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(text = "Dot Idle Transparency", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                    Text(text = "${(dotOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium, color = Color(android.graphics.Color.parseColor(dotColor)), fontWeight = FontWeight.Bold)
+                    Text(text = "${(dotOpacity * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
                 }
                 Slider(
                     value = dotOpacity,
@@ -929,26 +1095,17 @@ fun SmartDotScreen(
                     },
                     valueRange = 0.25f..1.0f,
                     colors = SliderDefaults.colors(
-                        thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
-                        activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
+                        thumbColor = activeAccent,
+                        activeTrackColor = activeAccent,
                         inactiveTrackColor = Color(0xFF475569)
                     )
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // 2. Sidebar Settings Card
-        var sidebarEdge by remember { mutableStateOf(prefs.getString("sidebar_edge", "Right") ?: "Right") }
-        var sidebarHeight by remember { mutableStateOf(prefs.getInt("sidebar_height", 130)) }
-        var sidebarWidth by remember { mutableStateOf(prefs.getInt("sidebar_width", 14).coerceIn(3, 16)) }
-        var sidebarOpacity by remember { mutableStateOf(prefs.getInt("sidebar_opacity", 70)) }
-        var touchSensitivity by remember { mutableStateOf(prefs.getInt("sidebar_touch_sensitivity", 85)) }
-        var menuAnimSpeedMs by remember { mutableStateOf(prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60)) }
-        var sidebarStyle by remember { mutableStateOf(prefs.getString("sidebar_style", "Capsule") ?: "Capsule") }
-        var sidebarAutoHide by remember { mutableStateOf(prefs.getBoolean("sidebar_autohide", false)) }
-
+        item(key = "card_sidebar_settings") {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1021,7 +1178,7 @@ fun SmartDotScreen(
                                     .weight(1f)
                                     .height(38.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) Color(android.graphics.Color.parseColor(dotColor)) else Color(0xFF334155))
+                                    .background(if (isSelected) activeAccent else Color(0xFF334155))
                                     .clickable {
                                         sidebarEdge = edge
                                         prefs.edit().putString("sidebar_edge", edge).apply()
@@ -1060,7 +1217,7 @@ fun SmartDotScreen(
                                     .weight(1f)
                                     .height(38.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) Color(android.graphics.Color.parseColor(dotColor)) else Color(0xFF334155))
+                                    .background(if (isSelected) activeAccent else Color(0xFF334155))
                                     .clickable {
                                         sidebarStyle = styleOpt
                                         prefs.edit().putString("sidebar_style", styleOpt).apply()
@@ -1084,7 +1241,7 @@ fun SmartDotScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(text = "Sidebar Height", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        Text(text = "${sidebarHeight} dp", style = MaterialTheme.typography.bodyMedium, color = Color(android.graphics.Color.parseColor(dotColor)), fontWeight = FontWeight.Bold)
+                        Text(text = "${sidebarHeight} dp", style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = sidebarHeight.toFloat(),
@@ -1095,8 +1252,8 @@ fun SmartDotScreen(
                         },
                         valueRange = 50f..300f,
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
-                            activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
+                            thumbColor = activeAccent,
+                            activeTrackColor = activeAccent,
                             inactiveTrackColor = Color(0xFF475569)
                         )
                     )
@@ -1108,7 +1265,7 @@ fun SmartDotScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(text = "Sidebar Width", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        Text(text = "${sidebarWidth} dp", style = MaterialTheme.typography.bodyMedium, color = Color(android.graphics.Color.parseColor(dotColor)), fontWeight = FontWeight.Bold)
+                        Text(text = "${sidebarWidth} dp", style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = sidebarWidth.toFloat(),
@@ -1127,8 +1284,8 @@ fun SmartDotScreen(
                         valueRange = 3f..16f,
                         modifier = Modifier.testTag("slider_sidebar_width"),
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
-                            activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
+                            thumbColor = activeAccent,
+                            activeTrackColor = activeAccent,
                             inactiveTrackColor = Color(0xFF475569)
                         )
                     )
@@ -1143,7 +1300,7 @@ fun SmartDotScreen(
                         Text(
                             text = if (sidebarOpacity == 0) "0% (Invisible)" else "${sidebarOpacity}%",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(android.graphics.Color.parseColor(dotColor)),
+                            color = activeAccent,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1157,8 +1314,8 @@ fun SmartDotScreen(
                         valueRange = 0f..100f,
                         modifier = Modifier.testTag("slider_sidebar_opacity"),
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
-                            activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
+                            thumbColor = activeAccent,
+                            activeTrackColor = activeAccent,
                             inactiveTrackColor = Color(0xFF475569)
                         )
                     )
@@ -1176,7 +1333,7 @@ fun SmartDotScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(text = "Touch Sensitivity", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        Text(text = "$sensitivityLabel ($touchSensitivity%)", style = MaterialTheme.typography.bodyMedium, color = Color(android.graphics.Color.parseColor(dotColor)), fontWeight = FontWeight.Bold)
+                        Text(text = "$sensitivityLabel ($touchSensitivity%)", style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = touchSensitivity.toFloat(),
@@ -1192,8 +1349,8 @@ fun SmartDotScreen(
                         valueRange = 0f..100f,
                         modifier = Modifier.testTag("slider_touch_sensitivity"),
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
-                            activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
+                            thumbColor = activeAccent,
+                            activeTrackColor = activeAccent,
                             inactiveTrackColor = Color(0xFF475569)
                         )
                     )
@@ -1217,7 +1374,7 @@ fun SmartDotScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(text = "Menu Animation Speed", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        Text(text = animLabel, style = MaterialTheme.typography.bodyMedium, color = Color(android.graphics.Color.parseColor(dotColor)), fontWeight = FontWeight.Bold)
+                        Text(text = animLabel, style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = menuAnimSpeedMs.toFloat(),
@@ -1229,8 +1386,8 @@ fun SmartDotScreen(
                         valueRange = 0f..60f,
                         modifier = Modifier.testTag("slider_menu_anim_speed"),
                         colors = SliderDefaults.colors(
-                            thumbColor = Color(android.graphics.Color.parseColor(dotColor)),
-                            activeTrackColor = Color(android.graphics.Color.parseColor(dotColor)),
+                            thumbColor = activeAccent,
+                            activeTrackColor = activeAccent,
                             inactiveTrackColor = Color(0xFF475569)
                         )
                     )
@@ -1274,14 +1431,10 @@ fun SmartDotScreen(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // 3. Simplified Popup Sizing Card
-        val sizePresets = listOf("Small", "Medium", "Large", "Extra Large")
-        var shortcutIconPreset by remember { mutableStateOf(prefs.getString("shortcut_icon_size_preset", "Extra Large") ?: "Extra Large") }
-        var hideShortcutLabels by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_HIDE_SHORTCUT_LABELS, false)) }
-
+        item(key = "card_size_controls") {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1323,7 +1476,7 @@ fun SmartDotScreen(
                                 .weight(1f)
                                 .height(38.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) Color(android.graphics.Color.parseColor(dotColor)) else Color(0xFF334155))
+                                .background(if (isSelected) activeAccent else Color(0xFF334155))
                                 .clickable {
                                     menuSizePreset = preset
                                     val sizeDp = when (preset) {
@@ -1380,12 +1533,13 @@ fun SmartDotScreen(
                                 .weight(1f)
                                 .height(38.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) Color(android.graphics.Color.parseColor(dotColor)) else Color(0xFF334155))
+                                .background(if (isSelected) activeAccent else Color(0xFF334155))
                                 .clickable {
                                     menuGridCols = colsCount
                                     prefs.edit().putInt("menu_grid_cols", colsCount).apply()
                                     val currentList = getShortcutsList(prefs)
                                     saveShortcutsList(prefs, currentList)
+                                    shortcutIds = currentList
                                     updateServiceStyle()
                                 }
                                 .testTag("grid_cols_$colsCount")
@@ -1421,7 +1575,7 @@ fun SmartDotScreen(
                                 .weight(1f)
                                 .height(38.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) Color(android.graphics.Color.parseColor(dotColor)) else Color(0xFF334155))
+                                .background(if (isSelected) activeAccent else Color(0xFF334155))
                                 .clickable {
                                     shortcutIconPreset = preset
                                     prefs.edit().putString("shortcut_icon_size_preset", preset).apply()
@@ -1469,7 +1623,7 @@ fun SmartDotScreen(
                         },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.Black,
-                            checkedTrackColor = Color(android.graphics.Color.parseColor(dotColor))
+                            checkedTrackColor = activeAccent
                         ),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -1478,23 +1632,11 @@ fun SmartDotScreen(
                 }
             }
         }
+        }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 4. Smart Hardware, Screen-Off Gestures, AI Assistant Key & Persistence Card
-        var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
-        var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)) }
-        var shakeActionId by remember { mutableStateOf(ScreenOffGestureHelper.getShakeAction(prefs)) }
-        var shakeActionExpanded by remember { mutableStateOf(false) }
-        var shakeScreenOffEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) }
-        var screenOffGesturesEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs)) }
-        var gestureShapeSensitivity by remember { mutableStateOf(ScreenOffGestureHelper.getGestureSensitivity(prefs)) }
-        var gestureOAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.O)) }
-        var gestureVAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.V)) }
-        var gestureWAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.W)) }
-        var gestureMAction by remember { mutableStateOf(ScreenOffGestureHelper.getGestureAction(prefs, ScreenOffGestureHelper.GestureShape.M)) }
-        var geminiApiKeyInput by remember { mutableStateOf(prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "") ?: "") }
-        val accentParseColor = Color(android.graphics.Color.parseColor(dotColor))
+        // 4. Smart Hardware, AI Assistant Key & Persistence Card
+        item(key = "card_smart_features") {
+        val accentParseColor = activeAccent
 
         Card(
             modifier = Modifier
@@ -1693,162 +1835,6 @@ fun SmartDotScreen(
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
 
-                // Screen-Off / Lock-Screen Gestures (O, V, W, M)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Screen-Off / Lock-Screen Gestures (O, V, W, M)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Draw O, V, W, or M on the transparent lock-screen canvas (zero black flash)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
-                    Switch(
-                        checked = screenOffGesturesEnabled,
-                        onCheckedChange = { checked ->
-                            screenOffGesturesEnabled = checked
-                            ScreenOffGestureHelper.setScreenOffGesturesEnabled(prefs, checked)
-                            updateServiceStyle()
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = accentParseColor
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("switch_screen_off_gestures")
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                val gestureConfigs = listOf(
-                    Triple(ScreenOffGestureHelper.GestureShape.O, gestureOAction) { newAct: String -> gestureOAction = newAct },
-                    Triple(ScreenOffGestureHelper.GestureShape.V, gestureVAction) { newAct: String -> gestureVAction = newAct },
-                    Triple(ScreenOffGestureHelper.GestureShape.W, gestureWAction) { newAct: String -> gestureWAction = newAct },
-                    Triple(ScreenOffGestureHelper.GestureShape.M, gestureMAction) { newAct: String -> gestureMAction = newAct }
-                )
-                gestureConfigs.forEach { (shape, currentAct, updateLocalState) ->
-                    var shapeMenuOpen by remember { mutableStateOf(false) }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .defaultMinSize(minHeight = 48.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${shape.title} Gesture",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFCBD5E1)
-                        )
-                        Box {
-                            OutlinedButton(
-                                onClick = { shapeMenuOpen = true },
-                                border = BorderStroke(1.dp, Color(0xFF475569)),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("btn_gesture_${shape.symbol.lowercase()}_action")
-                            ) {
-                                Text(
-                                    text = ScreenOffGestureHelper.resolveLabel(currentAct),
-                                    color = accentParseColor,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = shapeMenuOpen,
-                                onDismissRequest = { shapeMenuOpen = false }
-                            ) {
-                                ScreenOffGestureHelper.GESTURE_AND_SHAKE_OPTIONS.forEach { opt ->
-                                    DropdownMenuItem(
-                                        text = { Text(opt.label) },
-                                        modifier = Modifier.testTag("gesture_${shape.symbol.lowercase()}_opt_${opt.id}"),
-                                        onClick = {
-                                            updateLocalState(opt.id)
-                                            shapeMenuOpen = false
-                                            ScreenOffGestureHelper.setGestureAction(prefs, shape, opt.id)
-                                            updateServiceStyle()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                val gestureSensPct = ((gestureShapeSensitivity - ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY) /
-                    (ScreenOffGestureHelper.MAX_GESTURE_SENSITIVITY - ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY) * 100f)
-                    .roundToInt()
-                    .coerceIn(0, 100)
-                val gestureSensLabel = when {
-                    gestureShapeSensitivity <= 0.72f -> "Low ($gestureSensPct%)"
-                    gestureShapeSensitivity >= 0.84f -> "High ($gestureSensPct%)"
-                    else -> "Balanced ($gestureSensPct%)"
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Gesture Shape Sensitivity",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFF94A3B8)
-                    )
-                    Text(
-                        text = gestureSensLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = accentParseColor,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Slider(
-                    value = gestureShapeSensitivity,
-                    onValueChange = {
-                        gestureShapeSensitivity = it.coerceIn(
-                            ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY,
-                            ScreenOffGestureHelper.MAX_GESTURE_SENSITIVITY
-                        )
-                    },
-                    onValueChangeFinished = {
-                        ScreenOffGestureHelper.setGestureSensitivity(prefs, gestureShapeSensitivity)
-                        updateServiceStyle()
-                    },
-                    valueRange = ScreenOffGestureHelper.MIN_GESTURE_SENSITIVITY..ScreenOffGestureHelper.MAX_GESTURE_SENSITIVITY,
-                    modifier = Modifier.testTag("slider_gesture_shape_sensitivity"),
-                    colors = SliderDefaults.colors(
-                        thumbColor = accentParseColor,
-                        activeTrackColor = accentParseColor,
-                        inactiveTrackColor = Color(0xFF475569)
-                    )
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(text = "Low (Strict)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                    Text(text = "High (Forgiving)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                }
-
-                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
-
                 // AI Assistant Gemini API Key (Optional)
                 Text(
                     text = "AI Assistant Gemini API Key (Optional)",
@@ -2002,100 +1988,10 @@ fun SmartDotScreen(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // 4b. Persistent Google Drive SAF Backup & Sync (Floating Notes)
-        val backupScope = rememberCoroutineScope()
-        var isDriveBusy by remember { mutableStateOf(false) }
-        var driveStatus by remember { mutableStateOf(NotesBackupManager.getStatus(context)) }
-        var driveStatusMessage by remember { mutableStateOf<String?>(null) }
-
-        val createDriveDocumentLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val pickedUri = result.data?.data
-            if (result.resultCode == Activity.RESULT_OK && pickedUri != null) {
-                isDriveBusy = true
-                backupScope.launch {
-                    val outcome = withContext(Dispatchers.IO) {
-                        val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                        NotesBackupManager.handleCreateDocumentResult(context, pickedUri, dao)
-                    }
-                    isDriveBusy = false
-                    driveStatus = NotesBackupManager.getStatus(context)
-                    outcome.onSuccess { (fileName, count) ->
-                        val msg = "Linked & Synced: $fileName ($count notes)"
-                        driveStatusMessage = msg
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }.onFailure { err ->
-                        val msg = "Could not save to Google Drive file: ${err.localizedMessage}"
-                        driveStatusMessage = msg
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
-
-        val restoreDriveDocumentLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val pickedUri = result.data?.data
-            if (result.resultCode == Activity.RESULT_OK && pickedUri != null) {
-                isDriveBusy = true
-                backupScope.launch {
-                    val outcome = withContext(Dispatchers.IO) {
-                        val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                        NotesBackupManager.restoreFromDocumentUri(context, pickedUri, dao)
-                    }
-                    isDriveBusy = false
-                    driveStatus = NotesBackupManager.getStatus(context)
-                    outcome.onSuccess { (importRes, fileName) ->
-                        val msg = "Restored ${importRes.importedCount} of ${importRes.totalInFile} note(s) from $fileName"
-                        driveStatusMessage = msg
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }.onFailure { err ->
-                        val msg = "Restore failed: ${err.localizedMessage}"
-                        driveStatusMessage = msg
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
-
-        val linkGmailAccountLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            if (result.resultCode == Activity.RESULT_OK) {
-                NotesBackupManager.handleSignInResult(context, result.data)
-                    .onSuccess { email ->
-                        driveStatus = NotesBackupManager.getStatus(context)
-                        val msg = "Linked Gmail: $email — syncing notes..."
-                        driveStatusMessage = msg
-                        isDriveBusy = true
-                        backupScope.launch {
-                            val syncRes = withContext(Dispatchers.IO) {
-                                val dao = SmartDotDatabase.getDatabase(context).smartDotDao()
-                                NotesBackupManager.syncToDrive(context, dao)
-                            }
-                            isDriveBusy = false
-                            driveStatus = NotesBackupManager.getStatus(context)
-                            syncRes.onSuccess { count ->
-                                val syncedMsg = "Synced $count notes to Drive ($email)"
-                                driveStatusMessage = syncedMsg
-                                Toast.makeText(context, syncedMsg, Toast.LENGTH_SHORT).show()
-                            }.onFailure { err ->
-                                val fallbackMsg = "Gmail linked ($email). Select a Drive file for instant auto-save."
-                                driveStatusMessage = fallbackMsg
-                                Toast.makeText(context, err.localizedMessage ?: fallbackMsg, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }.onFailure { err ->
-                        Toast.makeText(context, "Account selection cancelled: ${err.localizedMessage}", Toast.LENGTH_SHORT).show()
-                    }
-            }
-        }
-
+        item(key = "card_notes_backup") {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2137,7 +2033,7 @@ fun SmartDotScreen(
                         }
                     },
                     enabled = !isDriveBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = activeAccent, contentColor = Color.Black),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2158,8 +2054,8 @@ fun SmartDotScreen(
                         }
                     },
                     enabled = !isDriveBusy,
-                    border = BorderStroke(1.dp, accentParseColor),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentParseColor),
+                    border = BorderStroke(1.dp, activeAccent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = activeAccent),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2244,8 +2140,8 @@ fun SmartDotScreen(
                         }
                     },
                     enabled = !isDriveBusy,
-                    border = BorderStroke(1.dp, accentParseColor),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentParseColor),
+                    border = BorderStroke(1.dp, activeAccent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = activeAccent),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2256,18 +2152,11 @@ fun SmartDotScreen(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // Direct WhatsApp Chat / Meta AI Shortcut Builder (standalone card; Custom Shortcuts grid removed)
-        var customWaTitleInput by remember { mutableStateOf("") }
-        var customWaPhoneInput by remember { mutableStateOf("") }
-        val customWaShortcuts = remember {
-            mutableStateListOf<CustomWhatsAppShortcut>().apply {
-                addAll(getCustomWhatsAppShortcuts(prefs))
-            }
-        }
-        val builderAccent = Color(android.graphics.Color.parseColor(dotColor))
+        item(key = "card_custom_wa") {
+        val builderAccent = activeAccent
 
         Card(
             modifier = Modifier
@@ -2338,10 +2227,11 @@ fun SmartDotScreen(
                             } else {
                                 customWaShortcuts.clear()
                                 customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
-                                val currentList = getShortcutsList(prefs).toMutableList()
+                                val currentList = shortcutIds.toMutableList()
                                 if (!currentList.contains(saved.id)) {
                                     currentList.add(saved.id)
                                     saveShortcutsList(prefs, currentList)
+                                    shortcutIds = currentList
                                     updateServiceStyle()
                                 }
                                 customWaTitleInput = ""
@@ -2365,7 +2255,7 @@ fun SmartDotScreen(
                 if (customWaShortcuts.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     customWaShortcuts.forEach { item ->
-                        val currentList = getShortcutsList(prefs).toMutableList()
+                        val isInShortcuts = item.id in shortcutIds
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2386,11 +2276,12 @@ fun SmartDotScreen(
                                     color = Color(0xFF94A3B8)
                                 )
                             }
-                            if (!currentList.contains(item.id)) {
+                            if (!isInShortcuts) {
                                 TextButton(
                                     onClick = {
-                                        currentList.add(item.id)
-                                        saveShortcutsList(prefs, currentList)
+                                        val updatedList = shortcutIds + item.id
+                                        saveShortcutsList(prefs, updatedList)
+                                        shortcutIds = updatedList
                                         updateServiceStyle()
                                     },
                                     modifier = Modifier.testTag("btn_add_custom_wa_${item.id}")
@@ -2403,8 +2294,10 @@ fun SmartDotScreen(
                                     deleteCustomWhatsAppShortcut(prefs, item.id)
                                     customWaShortcuts.clear()
                                     customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
-                                    if (currentList.remove(item.id)) {
-                                        saveShortcutsList(prefs, currentList)
+                                    val updatedList = shortcutIds.toMutableList()
+                                    if (updatedList.remove(item.id)) {
+                                        saveShortcutsList(prefs, updatedList)
+                                        shortcutIds = updatedList
                                         updateServiceStyle()
                                     }
                                 },
@@ -2423,20 +2316,10 @@ fun SmartDotScreen(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // SELECTION TOOLBAR ORDER & VISIBILITY CUSTOMIZER (10 Unified Actions for Text Copy & Cutout Box)
-        val toolbarOrderList = remember {
-            mutableStateListOf<SelectionToolbarHelper.ToolbarAction>().apply {
-                addAll(SelectionToolbarHelper.getToolbarOrder(prefs))
-            }
-        }
-        val hiddenToolbarActions = remember {
-            mutableStateListOf<SelectionToolbarHelper.ToolbarAction>().apply {
-                addAll(SelectionToolbarHelper.getHiddenToolbarActions(prefs))
-            }
-        }
+        item(key = "card_selection_toolbar") {
         val toggleToolbarVisibility: (SelectionToolbarHelper.ToolbarAction) -> Unit = { action ->
             if (action in hiddenToolbarActions) {
                 hiddenToolbarActions.remove(action)
@@ -2445,15 +2328,7 @@ fun SmartDotScreen(
             }
             SelectionToolbarHelper.saveHiddenToolbarActions(prefs, hiddenToolbarActions.toSet())
         }
-        var draggedAction by remember { mutableStateOf<SelectionToolbarHelper.ToolbarAction?>(null) }
-        var dragOffsetY by remember { mutableStateOf(0f) }
-        val rowHeightsPx = remember { mutableStateMapOf<SelectionToolbarHelper.ToolbarAction, Int>() }
-        val itemSpacingPx = with(LocalDensity.current) { 8.dp.toPx() }
-        val fallbackRowHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
-        val parsedAccentColor = remember(dotColor) {
-            runCatching { Color(android.graphics.Color.parseColor(dotColor)) }
-                .getOrDefault(Color(0xFF00E5FF))
-        }
+        val parsedAccentColor = activeAccent
 
         Card(
             modifier = Modifier
@@ -2773,31 +2648,6 @@ fun SmartDotScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                var quickPrompt1 by remember {
-                    mutableStateOf(SelectionToolbarHelper.getQuickPrompt1(prefs))
-                }
-                var quickPrompt2 by remember {
-                    mutableStateOf(SelectionToolbarHelper.getQuickPrompt2(prefs))
-                }
-                var box2Preset1 by remember {
-                    mutableStateOf(SelectionToolbarHelper.getBox2Preset1Text(prefs))
-                }
-                var box2Preset2 by remember {
-                    mutableStateOf(SelectionToolbarHelper.getBox2Preset2Text(prefs))
-                }
-                var box1Preset1Icon by remember {
-                    mutableStateOf(SelectionToolbarHelper.getBox1Preset1Icon(prefs))
-                }
-                var box1Preset2Icon by remember {
-                    mutableStateOf(SelectionToolbarHelper.getBox1Preset2Icon(prefs))
-                }
-                var box2Preset1Icon by remember {
-                    mutableStateOf(SelectionToolbarHelper.getBox2Preset1Icon(prefs))
-                }
-                var box2Preset2Icon by remember {
-                    mutableStateOf(SelectionToolbarHelper.getBox2Preset2Icon(prefs))
-                }
-
                 Text(
                     text = "Quick Preset Question Buttons (4 Independent Icons & Prompts)",
                     style = MaterialTheme.typography.labelLarge,
@@ -2990,7 +2840,7 @@ fun SmartDotScreen(
                 }
             }
         }
-
+        }
     }
 }
 

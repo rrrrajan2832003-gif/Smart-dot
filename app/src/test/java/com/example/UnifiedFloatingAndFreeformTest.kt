@@ -43,7 +43,7 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34], qualifiers = "w1080dp-h2400dp-mdpi")
 class UnifiedFloatingAndFreeformTest {
 
     @get:Rule
@@ -144,10 +144,11 @@ class UnifiedFloatingAndFreeformTest {
         dotPopup.dismiss()
         lastDismissField.setLong(service, System.currentTimeMillis() - 500L)
 
-        // Open via Edge Sidebar
+        // Open via Edge Sidebar (default Tap opens menu; Swipe Left defaults to Screen Text Copy)
         val t2 = SystemClock.uptimeMillis()
         sidebarView.dispatchTouchEvent(MotionEvent.obtain(t2, t2, MotionEvent.ACTION_DOWN, 300f, 200f, 0))
-        sidebarView.dispatchTouchEvent(MotionEvent.obtain(t2, t2 + 45, MotionEvent.ACTION_UP, 120f, 200f, 0))
+        sidebarView.dispatchTouchEvent(MotionEvent.obtain(t2, t2 + 45, MotionEvent.ACTION_UP, 300f, 200f, 0))
+        ShadowLooper.idleMainLooper()
         val sidebarPopup = activePopupField.get(service) as PopupWindow
         assertTrue(sidebarPopup.isShowing)
 
@@ -247,13 +248,14 @@ class UnifiedFloatingAndFreeformTest {
             }
         }
 
+        composeTestRule.scrollSettingsToTag("switch_floating_dot")
         composeTestRule.onNodeWithText("Floating Dot").assertExists()
         composeTestRule.onNodeWithText("Edge Sidebar").assertExists()
         composeTestRule.onNodeWithTag("switch_floating_dot").assertIsOn()
         composeTestRule.onNodeWithTag("switch_edge_sidebar").assertIsOn()
 
         // Turn OFF ONLY Floating Dot
-        composeTestRule.onNodeWithTag("switch_floating_dot").performScrollTo().performClick()
+        composeTestRule.scrollSettingsToTag("switch_floating_dot").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("switch_floating_dot").assertIsOff()
         composeTestRule.onNodeWithTag("switch_edge_sidebar").assertIsOn()
@@ -262,7 +264,7 @@ class UnifiedFloatingAndFreeformTest {
         assertEquals(false to true, syncEvents.last())
 
         // Turn OFF Edge Sidebar as well
-        composeTestRule.onNodeWithTag("switch_edge_sidebar").performScrollTo().performClick()
+        composeTestRule.scrollSettingsToTag("switch_edge_sidebar").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("switch_edge_sidebar").assertIsOff()
         assertFalse(prefs.getBoolean("sidebar_enabled", true))

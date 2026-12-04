@@ -400,19 +400,7 @@ class SmartDotElevenFeaturesTest {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val proTools = ProToolsOverlayManager(appContext, wm)
 
-        // 1) Transparent Lock-Screen Gesture Canvas (zero Pocket Mode black screen)
-        proTools.showLockScreenGestureCanvas(Color.CYAN)
-        assertTrue(proTools.isLockScreenGestureCanvasActive())
-        val gestureOverlayField = ProToolsOverlayManager::class.java
-            .getDeclaredField("lockScreenGestureView")
-            .apply { isAccessible = true }
-        val gestureRoot = gestureOverlayField.get(proTools) as FrameLayout
-        assertEquals(Color.TRANSPARENT, (gestureRoot.background as? android.graphics.drawable.ColorDrawable)?.color)
-        assertNotNull(gestureRoot.findViewWithTag<View>("pro_lock_screen_gesture_canvas"))
-        proTools.hideLockScreenGestureCanvas()
-        assertFalse(proTools.isLockScreenGestureCanvasActive())
-
-        // 2) Hands-Free Auto-Scroller
+        // 1) Hands-Free Auto-Scroller
         proTools.toggleAutoScroller()
         assertTrue(proTools.isAutoScrollerActive())
         a11yService.performAutoScrollStep(2)
@@ -614,9 +602,9 @@ class SmartDotElevenFeaturesTest {
     @Test
     fun `MainActivity removes Shizuku ADB card and provides Quick Prompt 1 and 2 editable fields`() {
         composeRule.onNodeWithTag("silent_toggle_setup_card").assertDoesNotExist()
-        composeRule.onNodeWithTag("selection_toolbar_order_card").performScrollTo()
-        composeRule.onNodeWithTag("input_quick_prompt_1").performScrollTo()
-        composeRule.onNodeWithTag("input_quick_prompt_2").performScrollTo()
+        composeRule.scrollSettingsToTag("selection_toolbar_order_card")
+        composeRule.scrollSettingsToTag("input_quick_prompt_1")
+        composeRule.scrollSettingsToTag("input_quick_prompt_2")
     }
 
     // Feature 9: 1-Tap Google Lens Shortcut
@@ -735,8 +723,7 @@ class SmartDotElevenFeaturesTest {
         assertEquals(View.VISIBLE, sidebarView.visibility)
 
         // Toggle Pause Accessibility Switch in MainActivity
-        composeRule.onNodeWithTag("switch_pause_accessibility")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("switch_pause_accessibility")
             .assertIsOff()
             .performClick()
         composeRule.waitForIdle()

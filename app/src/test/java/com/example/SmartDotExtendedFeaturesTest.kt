@@ -41,7 +41,7 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class SmartDotExtendedFeaturesTest {
 
     @get:Rule
@@ -70,31 +70,31 @@ class SmartDotExtendedFeaturesTest {
         composeRule.onNodeWithTag("reset_to_default_button").assertDoesNotExist()
 
         // Adjustable Grid Columns (3, 4, 5)
-        composeRule.onNodeWithTag("grid_cols_4").performScrollTo().performClick()
+        composeRule.scrollSettingsToTag("grid_cols_4").performClick()
         val prefs = appContext.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
         assertEquals(4, prefs.getInt("menu_grid_cols", 3))
 
-        composeRule.onNodeWithTag("grid_cols_5").performScrollTo().performClick()
+        composeRule.scrollSettingsToTag("grid_cols_5").performClick()
         assertEquals(5, prefs.getInt("menu_grid_cols", 3))
 
         // Shake to Toggle Flashlight switch
-        composeRule.onNodeWithTag("switch_shake_torch").performScrollTo().performClick()
+        composeRule.scrollSettingsToTag("switch_shake_torch").performClick()
         assertTrue(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false))
 
         // Gemini API key input & save
-        composeRule.onNodeWithTag("input_gemini_api_key").performScrollTo().performTextInput("AIzaTestFreeKey")
-        composeRule.onNodeWithTag("btn_save_gemini_key").performScrollTo().performClick()
+        composeRule.scrollSettingsToTag("input_gemini_api_key").performTextInput("AIzaTestFreeKey")
+        composeRule.scrollSettingsToTag("btn_save_gemini_key").performClick()
         assertEquals("AIzaTestFreeKey", prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, ""))
 
         // Persistence buttons exist
-        composeRule.onNodeWithTag("btn_ignore_battery_opt").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_realme_autolaunch").performScrollTo().assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_ignore_battery_opt").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_realme_autolaunch").assertIsDisplayed()
     }
 
     @Test
     fun `ShakeDetector triggers strictly on triple shake gt 16f within 800ms with cooldown, unlock suppression, and zero haptics`() {
         var triggerCount = 0
-        val detector = ShakeDetector { triggerCount++ }
+        val detector = ShakeDetector(thresholdAccel = 16f) { triggerCount++ }
 
         // Resting gravity ~9.8 -> no trigger
         assertFalse(detector.onAccelerationSample(0f, 9.8f, 0f, 100L))

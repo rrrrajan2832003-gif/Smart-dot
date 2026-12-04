@@ -111,7 +111,7 @@ object FloatingMiniApps {
     internal const val META_AI_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
     private const val MOBILE_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     private const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
@@ -1137,42 +1137,6 @@ object FloatingMiniApps {
                     1f
                 )
             }
-            var currentSelectedWebText = ""
-            lateinit var updateSelectionBarVisuals: (String) -> Unit
-            val copySelectionPill = TextView(context).apply {
-                tag = "fw_webview_copy_pill"
-                text = "Copy"
-                contentDescription = "Copy selected text"
-                textSize = 12.5f
-                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                setTextColor(Color.BLACK)
-                gravity = Gravity.CENTER
-                visibility = View.GONE
-                elevation = dp(context, 8f).toFloat()
-                setPadding(dp(context, 14f), dp(context, 7f), dp(context, 14f), dp(context, 7f))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(context, 18f).toFloat()
-                    setColor(accentColor)
-                }
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                ).apply {
-                    topMargin = dp(context, 8f)
-                }
-            }
-            val handleWebSelectionChanged: (String) -> Unit = { selected ->
-                currentSelectedWebText = selected.trim()
-                if (currentSelectedWebText.isNotEmpty()) {
-                    copySelectionPill.visibility = View.VISIBLE
-                    copySelectionPill.bringToFront()
-                } else {
-                    copySelectionPill.visibility = View.GONE
-                }
-                updateSelectionBarVisuals(currentSelectedWebText)
-            }
             val tabsStrip = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1563,8 +1527,7 @@ object FloatingMiniApps {
                     },
                     onProgressChanged = { pct ->
                         if (newIdx == activeTabIdx) updateLoadingProgress(pct)
-                    },
-                    onSelectionChanged = handleWebSelectionChanged
+                    }
                 )
                 tabs.add(BrowserTab("Tab ${newIdx + 1}", wv, url))
                 webHost.addView(
@@ -1574,9 +1537,7 @@ object FloatingMiniApps {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
-                copySelectionPill.bringToFront()
                 activeTabIdx = newIdx
-                handleWebSelectionChanged("")
                 tabs.forEachIndexed { j, t ->
                     t.webView.visibility = if (j == activeTabIdx) View.VISIBLE else View.GONE
                 }
@@ -1612,7 +1573,6 @@ object FloatingMiniApps {
                         }
                         setOnClickListener {
                             activeTabIdx = idx
-                            handleWebSelectionChanged("")
                             tabs.forEachIndexed { j, t ->
                                 t.webView.visibility = if (j == activeTabIdx) View.VISIBLE else View.GONE
                             }
@@ -1875,8 +1835,7 @@ object FloatingMiniApps {
                     },
                     onProgressChanged = { pct ->
                         if (activeTabIdx == 0) updateLoadingProgress(pct)
-                    },
-                    onSelectionChanged = handleWebSelectionChanged
+                    }
                 )
             } else {
                 createBrowserWebView(
@@ -1901,25 +1860,11 @@ object FloatingMiniApps {
                     },
                     onProgressChanged = { pct ->
                         if (activeTabIdx == 0) updateLoadingProgress(pct)
-                    },
-                    onSelectionChanged = handleWebSelectionChanged
+                    }
                 )
             }
             firstWebView.visibility = View.VISIBLE
             tabs.add(BrowserTab(if (isMetaAiStart) "Meta AI" else "Tab 1", firstWebView, startUrl))
-            copySelectionPill.setOnClickListener {
-                val clipText = currentSelectedWebText.trim()
-                if (clipText.isNotEmpty()) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
-                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                }
-                handleWebSelectionChanged("")
-                tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
-                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
-                    null
-                )
-            }
             webHost.addView(
                 firstWebView,
                 FrameLayout.LayoutParams(
@@ -1927,8 +1872,6 @@ object FloatingMiniApps {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             )
-            webHost.addView(copySelectionPill)
-            copySelectionPill.bringToFront()
             val targetStartUrl = if (isProxyModeEnabled) wrapUrlWithWebProxy(startUrl) else startUrl
             val alreadyLoadedCached = suppliedCached != null &&
                 !isProxyModeEnabled &&
@@ -2023,8 +1966,7 @@ object FloatingMiniApps {
                             },
                             onProgressChanged = { pct ->
                                 if (tabIdxSnapshot == activeTabIdx) updateLoadingProgress(pct)
-                            },
-                            onSelectionChanged = handleWebSelectionChanged
+                            }
                         )
                         reqWv.visibility = View.VISIBLE
                         activeTab.webView = reqWv
@@ -2035,9 +1977,7 @@ object FloatingMiniApps {
                                 FrameLayout.LayoutParams.MATCH_PARENT
                             )
                         )
-                        copySelectionPill.bringToFront()
                     }
-                    handleWebSelectionChanged("")
                     allowProgressBar = false
                     progressBar.visibility = View.GONE
                     val loadedUrl = reqWv.url?.takeIf { it.isNotBlank() && it != "about:blank" }
@@ -2076,8 +2016,7 @@ object FloatingMiniApps {
                         },
                         onProgressChanged = { pct ->
                             if (tabIdxSnapshot == activeTabIdx) updateLoadingProgress(pct)
-                        },
-                        onSelectionChanged = handleWebSelectionChanged
+                        }
                     )
                     configureMetaAiWebViewSettings(metaWv)
                     metaWv.visibility = View.VISIBLE
@@ -2090,27 +2029,14 @@ object FloatingMiniApps {
                             FrameLayout.LayoutParams.MATCH_PARENT
                         )
                     )
-                    copySelectionPill.bringToFront()
-                    handleWebSelectionChanged("")
                     loadUrlInActiveTab(normalized, showProgress = true)
                     renderTabsStrip()
                 } else {
-                    handleWebSelectionChanged("")
                     loadUrlInActiveTab(normalized, showProgress = !navReq.skipInitialReload)
                 }
             }
 
-            val selectionBarRefs = buildWebSelectionActionBar(
-                context = context,
-                accentColor = accentColor,
-                selectedTextProvider = { currentSelectedWebText },
-                activeWebViewProvider = { tabs.getOrNull(activeTabIdx)?.webView },
-                onClearSelection = { handleWebSelectionChanged("") }
-            )
-            updateSelectionBarVisuals = selectionBarRefs.updateSelectionState
-
             container.addView(urlBar)
-            container.addView(selectionBarRefs.bar)
             container.addView(progressBar)
             container.addView(tabsScroll)
             container.addView(bookmarksSheet)
@@ -2302,39 +2228,6 @@ object FloatingMiniApps {
                 wv.setInitialScale(if (desktop) 65 else 100)
             }
 
-            val socialHost = FrameLayout(context).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            }
-            var socialSelectedText = ""
-            val socialCopyPill = TextView(context).apply {
-                tag = "fw_webview_copy_pill"
-                text = "Copy"
-                contentDescription = "Copy selected text"
-                textSize = 12.5f
-                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                setTextColor(Color.BLACK)
-                gravity = Gravity.CENTER
-                visibility = View.GONE
-                elevation = dp(context, 8f).toFloat()
-                setPadding(dp(context, 14f), dp(context, 7f), dp(context, 14f), dp(context, 7f))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(context, 18f).toFloat()
-                    setColor(accentColor)
-                }
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                ).apply {
-                    topMargin = dp(context, 8f)
-                }
-            }
-            val mainHandler = Handler(Looper.getMainLooper())
-
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_social_webview_$appId"
                 configureWebViewCommon(context, this, desktopMode = isDesktopMode)
@@ -2351,17 +2244,6 @@ object FloatingMiniApps {
                     }
                     false
                 }
-                val socialSelectionCb: (String) -> Unit = { sel ->
-                    socialSelectedText = sel.trim()
-                    if (socialSelectedText.isNotEmpty()) {
-                        socialCopyPill.visibility = View.VISIBLE
-                        socialCopyPill.bringToFront()
-                    } else {
-                        socialCopyPill.visibility = View.GONE
-                    }
-                }
-                addJavascriptInterface(SelectionCopyBridge(mainHandler, socialSelectionCb), "SmartDotSelectionBridge")
-                addJavascriptInterface(AndroidWebSelectionBridge(mainHandler, socialSelectionCb), "AndroidBridge")
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
@@ -2370,7 +2252,6 @@ object FloatingMiniApps {
                             addBrowserHistory(context, view?.title ?: spec.title, url)
                         }
                         runCatching { CookieManager.getInstance().flush() }
-                        view?.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
                         if (pendingMetaAiTrigger && view != null && url?.contains("whatsapp.com", ignoreCase = true) == true) {
                             val js = getWhatsAppMetaAiOpenScript()
                             view.evaluateJavascript(js) { res ->
@@ -2404,22 +2285,6 @@ object FloatingMiniApps {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             }
-            socialCopyPill.setOnClickListener {
-                val clipText = socialSelectedText.trim()
-                if (clipText.isNotEmpty()) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
-                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                }
-                socialSelectedText = ""
-                socialCopyPill.visibility = View.GONE
-                webView.evaluateJavascript(
-                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
-                    null
-                )
-            }
-            socialHost.addView(webView)
-            socialHost.addView(socialCopyPill)
 
             managed.onBackPressed = {
                 if (webView.canGoBack()) {
@@ -2510,7 +2375,7 @@ object FloatingMiniApps {
                     webView.destroy()
                 }
             }
-            socialHost to cleanup
+            webView to cleanup
         }
         if (alreadyOpen && !overrideUrl.isNullOrBlank() && managedWin != null) {
             managedWin.updateTitle(targetTitle)
@@ -2855,245 +2720,6 @@ object FloatingMiniApps {
         fun getClipboardImageBase64(): String = readClipboardImageBase64(context).orEmpty()
     }
 
-    internal val WEB_SELECTION_COPY_LISTENER_JS = """
-        (function() {
-            try {
-                if (!document.getElementById('smartdot-user-select-css')) {
-                    var style = document.createElement('style');
-                    style.id = 'smartdot-user-select-css';
-                    style.textContent = '* { -webkit-user-select: text !important; user-select: text !important; -webkit-touch-callout: default !important; } ::selection { background: #38BDF8 !important; color: #000000 !important; }';
-                    var targetHead = document.head || document.documentElement;
-                    if (targetHead) targetHead.appendChild(style);
-                }
-                if (document.body) {
-                    document.body.onselectstart = null;
-                    document.body.style.webkitUserSelect = 'text';
-                    document.body.style.userSelect = 'text';
-                }
-            } catch (_) {}
-            window.__smartDotGetFullAnswer = function() {
-                try {
-                    var selectors = [
-                        '[data-testid*="conversation-turn"]:last-of-type .markdown',
-                        '[data-testid*="conversation-turn"]:last-of-type',
-                        '.markdown:last-of-type',
-                        '.message-content:last-of-type',
-                        'model-response:last-of-type',
-                        '.response-container:last-of-type',
-                        '[data-attrid*="ai"]',
-                        'article:last-of-type',
-                        'main'
-                    ];
-                    for (var i = 0; i < selectors.length; i++) {
-                        var nodes = document.querySelectorAll(selectors[i]);
-                        if (nodes && nodes.length > 0) {
-                            var lastNode = nodes[nodes.length - 1];
-                            var txt = (lastNode.innerText || lastNode.textContent || '').trim();
-                            if (txt.length >= 12) return txt;
-                        }
-                    }
-                    return document.body ? (document.body.innerText || '').trim() : '';
-                } catch (_) {
-                    return '';
-                }
-            };
-            if (window.__smartDotSelListenerInstalled) return;
-            window.__smartDotSelListenerInstalled = true;
-            var lastText = '';
-            function notifySelection() {
-                try {
-                    var sel = window.getSelection ? window.getSelection().toString() : '';
-                    var clean = sel ? sel.trim() : '';
-                    if (clean !== lastText) {
-                        lastText = clean;
-                        if (window.AndroidBridge && window.AndroidBridge.onTextSelected) {
-                            window.AndroidBridge.onTextSelected(clean);
-                        }
-                        if (window.SmartDotSelectionBridge && window.SmartDotSelectionBridge.onSelectionChanged) {
-                            window.SmartDotSelectionBridge.onSelectionChanged(clean);
-                        }
-                    }
-                } catch (_) {}
-            }
-            document.addEventListener('selectionchange', function() {
-                setTimeout(notifySelection, 30);
-            }, true);
-            document.addEventListener('touchend', function() {
-                setTimeout(notifySelection, 70);
-            }, true);
-            document.addEventListener('mouseup', function() {
-                setTimeout(notifySelection, 50);
-            }, true);
-        })();
-    """.trimIndent()
-
-    private class SelectionCopyBridge(
-        private val mainHandler: Handler,
-        private val selectionCallback: (String) -> Unit
-    ) {
-        @JavascriptInterface
-        fun onSelectionChanged(selectedText: String?) {
-            val text = selectedText?.trim().orEmpty()
-            mainHandler.post { selectionCallback(text) }
-        }
-    }
-
-    private class AndroidWebSelectionBridge(
-        private val mainHandler: Handler,
-        private val selectionCallback: (String) -> Unit
-    ) {
-        @JavascriptInterface
-        fun onTextSelected(text: String?) {
-            val clean = text?.trim().orEmpty()
-            mainHandler.post { selectionCallback(clean) }
-        }
-    }
-
-    private data class SelectionBarRefs(
-        val bar: LinearLayout,
-        val btnCopySelected: TextView,
-        val btnCopyFullAnswer: TextView,
-        val updateSelectionState: (String) -> Unit
-    )
-
-    private fun buildWebSelectionActionBar(
-        context: Context,
-        accentColor: Int,
-        selectedTextProvider: () -> String,
-        activeWebViewProvider: () -> WebView?,
-        onClearSelection: () -> Unit
-    ): SelectionBarRefs {
-        fun decodeJsStringResult(raw: String?): String {
-            if (raw.isNullOrBlank() || raw == "null") return ""
-            return runCatching {
-                val parsed = org.json.JSONTokener(raw).nextValue()
-                parsed?.toString().orEmpty().trim()
-            }.getOrElse {
-                raw.trim().removeSurrounding("\"").trim()
-            }
-        }
-
-        val bar = LinearLayout(context).apply {
-            tag = "fw_webview_selection_bar"
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(context, 4f), dp(context, 2f), dp(context, 4f), dp(context, 3f))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(context, 3f)
-            }
-        }
-
-        val btnCopySelected = TextView(context).apply {
-            tag = "fw_browser_copy_selected_btn"
-            text = "Copy Selected"
-            contentDescription = "Copy Selected Text"
-            textSize = 11f
-            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            minHeight = dp(context, 28f)
-            setPadding(dp(context, 10f), dp(context, 4f), dp(context, 10f), dp(context, 4f))
-            layoutParams = LinearLayout.LayoutParams(0, dp(context, 28f), 1f).apply {
-                marginEnd = dp(context, 5f)
-            }
-        }
-
-        val btnCopyFullAnswer = TextView(context).apply {
-            tag = "fw_browser_copy_full_answer_btn"
-            text = "Copy Full Answer"
-            contentDescription = "Copy Full Answer"
-            textSize = 11f
-            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-            setTextColor(accentColor)
-            gravity = Gravity.CENTER
-            minHeight = dp(context, 28f)
-            setPadding(dp(context, 10f), dp(context, 4f), dp(context, 10f), dp(context, 4f))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(context, 8f).toFloat()
-                setColor(Color.parseColor("#1E293B"))
-                setStroke(1, accentColor)
-            }
-            layoutParams = LinearLayout.LayoutParams(0, dp(context, 28f), 1f)
-        }
-
-        val updateSelectionState: (String) -> Unit = { selected ->
-            val hasSelection = selected.trim().isNotEmpty()
-            btnCopySelected.text = if (hasSelection) "✓ Copy Selected" else "Copy Selected"
-            btnCopySelected.setTextColor(if (hasSelection) Color.BLACK else Color.parseColor("#94A3B8"))
-            btnCopySelected.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(context, 8f).toFloat()
-                setColor(if (hasSelection) accentColor else Color.parseColor("#1E293B"))
-                if (hasSelection) {
-                    setStroke(2, Color.WHITE)
-                } else {
-                    setStroke(1, Color.parseColor("#334155"))
-                }
-            }
-        }
-        updateSelectionState(selectedTextProvider())
-
-        btnCopySelected.setOnClickListener {
-            val cached = selectedTextProvider().trim()
-            if (cached.isNotEmpty()) {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selected Text", cached))
-                Toast.makeText(context, "Copied selected text", Toast.LENGTH_SHORT).show()
-                onClearSelection()
-                activeWebViewProvider()?.evaluateJavascript(
-                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
-                    null
-                )
-            } else {
-                val wv = activeWebViewProvider()
-                if (wv == null) {
-                    Toast.makeText(context, "Long-press text to select first", Toast.LENGTH_SHORT).show()
-                } else {
-                    wv.evaluateJavascript(
-                        "(function(){ return window.getSelection ? window.getSelection().toString() : ''; })()"
-                    ) { res ->
-                        val live = decodeJsStringResult(res)
-                        if (live.isNotEmpty()) {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selected Text", live))
-                            Toast.makeText(context, "Copied selected text", Toast.LENGTH_SHORT).show()
-                            onClearSelection()
-                            wv.evaluateJavascript(
-                                "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
-                                null
-                            )
-                        } else {
-                            Toast.makeText(context, "Long-press text to select first", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            }
-        }
-
-        btnCopyFullAnswer.setOnClickListener {
-            val wv = activeWebViewProvider() ?: return@setOnClickListener
-            wv.evaluateJavascript(
-                "(function(){ return window.__smartDotGetFullAnswer ? window.__smartDotGetFullAnswer() : (document.body ? document.body.innerText : ''); })()"
-            ) { res ->
-                val fullText = decodeJsStringResult(res)
-                if (fullText.isNotEmpty()) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Full Answer", fullText))
-                    Toast.makeText(context, "Copied full answer", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "No answer text detected yet", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
-        bar.addView(btnCopySelected)
-        bar.addView(btnCopyFullAnswer)
-        return SelectionBarRefs(bar, btnCopySelected, btnCopyFullAnswer, updateSelectionState)
-    }
-
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private fun createBrowserWebView(
         context: Context,
@@ -3104,8 +2730,7 @@ object FloatingMiniApps {
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
         onUrlFinished: (String) -> Unit = {},
-        onProgressChanged: (Int) -> Unit = {},
-        onSelectionChanged: ((String) -> Unit)? = null
+        onProgressChanged: (Int) -> Unit = {}
     ): WebView {
         return configureBrowserWebViewInstance(
             context = context,
@@ -3117,8 +2742,7 @@ object FloatingMiniApps {
             isAdBlockEnabled = isAdBlockEnabled,
             onTitleChanged = onTitleChanged,
             onUrlFinished = onUrlFinished,
-            onProgressChanged = onProgressChanged,
-            onSelectionChanged = onSelectionChanged
+            onProgressChanged = onProgressChanged
         )
     }
 
@@ -3133,10 +2757,8 @@ object FloatingMiniApps {
         isAdBlockEnabled: () -> Boolean = { true },
         onTitleChanged: (String) -> Unit,
         onUrlFinished: (String) -> Unit = {},
-        onProgressChanged: (Int) -> Unit = {},
-        onSelectionChanged: ((String) -> Unit)? = null
+        onProgressChanged: (Int) -> Unit = {}
     ): WebView {
-        val mainHandler = Handler(Looper.getMainLooper())
         return webView.apply {
             if (isMetaAiMode && !desktopMode) {
                 configureMetaAiWebViewSettings(this)
@@ -3152,14 +2774,6 @@ object FloatingMiniApps {
                 false
             }
             addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
-            if (onSelectionChanged != null) {
-                addJavascriptInterface(SelectionCopyBridge(mainHandler, onSelectionChanged), "SmartDotSelectionBridge")
-                addJavascriptInterface(AndroidWebSelectionBridge(mainHandler, onSelectionChanged), "AndroidBridge")
-                val existingUrl = url
-                if (!existingUrl.isNullOrBlank() && existingUrl != "about:blank") {
-                    evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
-                }
-            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -3191,7 +2805,6 @@ object FloatingMiniApps {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    onSelectionChanged?.invoke("")
                     onProgressChanged(15)
                 }
 
@@ -3225,10 +2838,6 @@ object FloatingMiniApps {
                     onTitleChanged(view?.title.orEmpty())
                     runCatching { CookieManager.getInstance().flush() }
                     view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
-                    view?.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
-                    view?.postDelayed({
-                        view.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
-                    }, 700L)
                     if (isAdBlockEnabled() && view != null && url?.contains("youtube.com", ignoreCase = true) == true) {
                         view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
                     }
@@ -3336,6 +2945,15 @@ object FloatingMiniApps {
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_youtube_webview"
                 configureWebViewCommon(context, this, desktopMode = false)
+                settings.apply {
+                    userAgentString = MOBILE_USER_AGENT
+                    domStorageEnabled = true
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                }
+                setOnTouchListener(null)
+                isNestedScrollingEnabled = true
+                overScrollMode = View.OVER_SCROLL_NEVER
                 webViewClient = object : WebViewClient() {
                     @Deprecated("Deprecated in Java")
                     override fun shouldInterceptRequest(view: WebView?, url: String?): WebResourceResponse? {
@@ -3489,6 +3107,8 @@ object FloatingMiniApps {
                                     webView.loadUrl("https://www.youtube.com")
                                 } else {
                                     webView.settings.userAgentString = MOBILE_USER_AGENT
+                                    webView.settings.domStorageEnabled = true
+                                    webView.settings.useWideViewPort = true
                                     webView.loadUrl("https://m.youtube.com")
                                 }
                                 refreshYtMenu()
@@ -5462,77 +5082,16 @@ object FloatingMiniApps {
             iconRes = iconRes,
             requiresTextInput = true
         ) { managed ->
-            val aiMainHandler = Handler(Looper.getMainLooper())
-            var currentAiSelectedText = ""
-            lateinit var updateAiSelectionBarVisuals: (String) -> Unit
-            val aiContainer = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), 0)
-            }
-            val aiCopyPill = TextView(context).apply {
-                tag = "fw_webview_copy_pill"
-                text = "Copy"
-                contentDescription = "Copy selected text"
-                textSize = 12.5f
-                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-                setTextColor(Color.BLACK)
-                gravity = Gravity.CENTER
-                visibility = View.GONE
-                elevation = dp(context, 8f).toFloat()
-                setPadding(dp(context, 14f), dp(context, 7f), dp(context, 14f), dp(context, 7f))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(context, 18f).toFloat()
-                    setColor(accentColor)
-                }
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                ).apply {
-                    topMargin = dp(context, 8f)
-                }
-            }
-            val handleAiSelectionChanged: (String) -> Unit = { selected ->
-                currentAiSelectedText = selected.trim()
-                if (currentAiSelectedText.isNotEmpty()) {
-                    aiCopyPill.visibility = View.VISIBLE
-                    aiCopyPill.bringToFront()
-                } else {
-                    aiCopyPill.visibility = View.GONE
-                }
-                updateAiSelectionBarVisuals(currentAiSelectedText)
-            }
-
             var isDesktopMode = false
             val webView = WebView(context).apply {
                 tag = "fw_ai_webview_$aiModeId"
                 configureWebViewCommon(context, this, desktopMode = false)
-                setOnTouchListener { v, ev ->
-                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                        v.isFocusable = true
-                        v.isFocusableInTouchMode = true
-                        v.requestFocus()
-                    }
-                    false
-                }
                 addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
-                addJavascriptInterface(SelectionCopyBridge(aiMainHandler, handleAiSelectionChanged), "SmartDotSelectionBridge")
-                addJavascriptInterface(AndroidWebSelectionBridge(aiMainHandler, handleAiSelectionChanged), "AndroidBridge")
                 webViewClient = object : WebViewClient() {
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        handleAiSelectionChanged("")
-                    }
-
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         runCatching { CookieManager.getInstance().flush() }
                         view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
-                        view?.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
-                        view?.postDelayed({
-                            view.evaluateJavascript(WEB_SELECTION_COPY_LISTENER_JS, null)
-                        }, 700L)
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -5551,41 +5110,6 @@ object FloatingMiniApps {
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
             }
-
-            aiCopyPill.setOnClickListener {
-                val clipText = currentAiSelectedText.trim()
-                if (clipText.isNotEmpty()) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("SmartDot Selection", clipText))
-                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                }
-                handleAiSelectionChanged("")
-                webView.evaluateJavascript(
-                    "try { if (window.getSelection) window.getSelection().removeAllRanges(); } catch (_) {}",
-                    null
-                )
-            }
-
-            val aiSelectionBarRefs = buildWebSelectionActionBar(
-                context = context,
-                accentColor = accentColor,
-                selectedTextProvider = { currentAiSelectedText },
-                activeWebViewProvider = { webView },
-                onClearSelection = { handleAiSelectionChanged("") }
-            )
-            updateAiSelectionBarVisuals = aiSelectionBarRefs.updateSelectionState
-
-            val aiWebHost = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
-                addView(webView)
-                addView(aiCopyPill)
-            }
-            aiContainer.addView(aiSelectionBarRefs.bar)
-            aiContainer.addView(aiWebHost)
 
             lateinit var refreshAiMenu: () -> Unit
             var aiMenuInitialized = false
@@ -5658,7 +5182,7 @@ object FloatingMiniApps {
                     webView.destroy()
                 }
             }
-            aiContainer to cleanup
+            webView to cleanup
         }
     }
 }

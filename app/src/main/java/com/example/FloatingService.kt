@@ -180,6 +180,7 @@ class FloatingService : Service() {
     private var lastMusicMiniPillY: Int = Int.MIN_VALUE
     private var lastNotificationTrackTitle: String? = null
     private var lastNotificationPlaying: Boolean = false
+    @Volatile internal var isMusicPlaying: Boolean = false
 
     // High-speed RAM cache for instant (<10ms) edge gestures, swipe gestures, and shortcuts menu binding
     private val cachedEdgeGestures = ConcurrentHashMap<EdgeGestureDetector.EdgeGesture, String>()
@@ -216,37 +217,24 @@ class FloatingService : Service() {
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val kg = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON -> {
                     reRegisterShakeSensor()
                     shakeDetector?.suppressFor(3000L)
-                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs) &&
-                        runCatching { kg?.isKeyguardLocked == true }.getOrDefault(false)
-                    ) {
-                        getOrCreateProToolsManager().showLockScreenGestureCanvas(getConfiguredAccentColor())
-                    } else {
-                        proToolsOverlayManager?.hideLockScreenGestureCanvas()
-                    }
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     shakeDetector?.suppressFor(3000L)
-                    proToolsOverlayManager?.hideLockScreenGestureCanvas()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     reRegisterShakeSensor()
                     shakeDetector?.reset()
-                    if (ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs) &&
-                        runCatching { kg?.isKeyguardLocked == true }.getOrDefault(false)
-                    ) {
-                        getOrCreateProToolsManager().showLockScreenGestureCanvas(getConfiguredAccentColor())
-                    }
                 }
             }
         }
     }
 
     companion object {
+        const val MUSIC_NOTIF_ID = 1002
         const val ACTION_UPDATE_SETTINGS = "com.example.UPDATE_SETTINGS"
         const val ACTION_SCREEN_RECORD_RESULT = "com.example.ACTION_SCREEN_RECORD_RESULT"
         const val ACTION_MUSIC_PLAY_PAUSE = "com.example.ACTION_MUSIC_PLAY_PAUSE"
@@ -415,8 +403,7 @@ class FloatingService : Service() {
         if (intent?.action == ACTION_MUSIC_PLAY_PAUSE) {
             FloatingGalleryMusicHelper.toggleBackgroundPlayPause()
         } else if (intent?.action == ACTION_MUSIC_STOP) {
-            FloatingGalleryMusicHelper.stopBackgroundPlayback()
-            removeMusicMiniPill()
+            stopMusicPlaybackAndCancelNotification()
         } else if (intent?.action == BootReceiver.ACTION_SHAKE_HEARTBEAT) {
             if (prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)) {
                 reRegisterShakeSensor()
@@ -515,37 +502,14 @@ class FloatingService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
         )
 
-        val builder = NotificationCompat.Builder(this, "smart_dot_channel")
+        return NotificationCompat.Builder(this, "smart_dot_channel")
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle("Floating Shortcuts Active")
+            .setContentText("Tap to configure themes and sidebar utility layers.")
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
-
-        val track = lastNotificationTrackTitle
-        if (!track.isNullOrBlank()) {
-            builder.setContentTitle(if (lastNotificationPlaying) "Playing: $track" else "Paused: $track")
-            builder.setContentText("Tap Mini-Pill to reopen Floating Music")
-            val toggleIntent = Intent(this, FloatingService::class.java).apply { action = ACTION_MUSIC_PLAY_PAUSE }
-            val togglePi = PendingIntent.getService(
-                this, 21, toggleIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val stopIntent = Intent(this, FloatingService::class.java).apply { action = ACTION_MUSIC_STOP }
-            val stopPi = PendingIntent.getService(
-                this, 22, stopIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.addAction(
-                if (lastNotificationPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (lastNotificationPlaying) "Pause" else "Play",
-                togglePi
-            )
-            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi)
-        } else {
-            builder.setContentTitle("Floating Shortcuts Active")
-            builder.setContentText("Tap to configure themes and sidebar utility layers.")
-        }
-        return builder.build()
+            .build()
     }
 
     private fun setupFloatingWidget(): Boolean {
@@ -1787,25 +1751,9 @@ class FloatingService : Service() {
         if (!::windowManager.isInitialized) {
             windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         }
-        return (proToolsOverlayManager ?: ProToolsOverlayManager(this, windowManager).also {
+        return proToolsOverlayManager ?: ProToolsOverlayManager(this, windowManager).also {
             proToolsOverlayManager = it
-        }).also { mgr ->
-            mgr.onLockScreenGestureDetected = { shape ->
-                handleScreenOffGesture(shape)
-            }
         }
-    }
-
-    internal fun handleScreenOffGesture(shape: ScreenOffGestureHelper.GestureShape) {
-        if (!::prefs.isInitialized) {
-            prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
-        }
-        val actionId = ScreenOffGestureHelper.getGestureAction(prefs, shape)
-        if (actionId == "none" || actionId.isBlank()) return
-        if (actionId == "floating_notes" || actionId == "floating_music" || actionId == "find_song") {
-            proToolsOverlayManager?.hideLockScreenGestureCanvas()
-        }
-        executeAction(actionId)
     }
 
     private fun setBankingShieldHidden(hidden: Boolean) {
@@ -3964,9 +3912,6 @@ class FloatingService : Service() {
                 val allowOff = ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)
                 if (allowOff || !isDeviceLocked()) {
                     val actionId = ScreenOffGestureHelper.getShakeAction(prefs)
-                    if (actionId == "floating_music" || actionId == "find_song" || actionId == "floating_notes") {
-                        proToolsOverlayManager?.hideLockScreenGestureCanvas()
-                    }
                     executeAction(actionId)
                 }
             }
@@ -4075,20 +4020,76 @@ class FloatingService : Service() {
     // -------------------------------------------------------------
     // Background Music Mini-Pill & Notification Sync
     // -------------------------------------------------------------
+    internal fun stopMusicPlaybackAndCancelNotification() {
+        isMusicPlaying = false
+        lastNotificationPlaying = false
+        lastNotificationTrackTitle = null
+        FloatingGalleryMusicHelper.stopBackgroundPlayback()
+        removeMusicMiniPill()
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(MUSIC_NOTIF_ID)
+        }
+    }
+
+    internal fun updateMusicNotification(trackTitle: String? = lastNotificationTrackTitle) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (!isMusicPlaying || trackTitle.isNullOrBlank()) {
+            nm?.cancel(MUSIC_NOTIF_ID)
+            return
+        }
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, 20, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val toggleIntent = Intent(this, FloatingService::class.java).apply { action = ACTION_MUSIC_PLAY_PAUSE }
+        val togglePi = PendingIntent.getService(
+            this, 21, toggleIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopMusicIntent = Intent(this, FloatingService::class.java).apply { action = ACTION_MUSIC_STOP }
+        val stopPi = PendingIntent.getService(
+            this, 22, stopMusicIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopMusicPendingIntent = PendingIntent.getService(
+            this, 23, stopMusicIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val musicNotif = NotificationCompat.Builder(this, "smart_dot_channel")
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("Playing: $trackTitle")
+            .setContentText("Tap Mini-Pill to reopen Floating Music")
+            .setContentIntent(pendingIntent)
+            .setDeleteIntent(stopMusicPendingIntent)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .addAction(android.R.drawable.ic_media_pause, "Pause", togglePi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi)
+            .build()
+
+        runCatching {
+            nm?.notify(MUSIC_NOTIF_ID, musicNotif)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun updateMusicMiniPillAndNotification(
         isPlaying: Boolean,
         trackTitle: String?,
         isMusicWindowOpen: Boolean
     ) {
-        lastNotificationPlaying = isPlaying
-        lastNotificationTrackTitle = if (trackTitle.isNullOrBlank()) null else trackTitle
-        runCatching {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.notify(1001, getForegroundNotification())
-        }
+        isMusicPlaying = isPlaying && !trackTitle.isNullOrBlank()
+        lastNotificationPlaying = isMusicPlaying
+        lastNotificationTrackTitle = if (isMusicPlaying) trackTitle else null
+        updateMusicNotification(lastNotificationTrackTitle)
 
-        if (!isPlaying || trackTitle.isNullOrBlank() || isMusicWindowOpen || isShieldHidden) {
+        if (!isMusicPlaying || trackTitle.isNullOrBlank() || isMusicWindowOpen || isShieldHidden) {
             removeMusicMiniPill()
             return
         }
@@ -4154,8 +4155,7 @@ class FloatingService : Service() {
             setTextColor(Color.parseColor("#94A3B8"))
             layoutParams = LinearLayout.LayoutParams((28 * density).toInt(), (32 * density).toInt())
             setOnClickListener {
-                FloatingGalleryMusicHelper.stopBackgroundPlayback()
-                removeMusicMiniPill()
+                stopMusicPlaybackAndCancelNotification()
             }
         }
         pill.addView(tvTitle)
@@ -4934,8 +4934,7 @@ class FloatingService : Service() {
         releaseShakeWakeLock()
         AudioRecorderHelper.stopRecording(this, showToasts = false)
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = null
-        FloatingGalleryMusicHelper.stopBackgroundPlayback()
-        removeMusicMiniPill()
+        stopMusicPlaybackAndCancelNotification()
         removeStopRecordingPill()
         if (screenRecorderManager?.isRecording == true) {
             screenRecorderManager?.stopRecording()

@@ -3,12 +3,13 @@ package com.example
 import android.Manifest
 import android.accounts.AccountManager
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.PointF
 import android.graphics.Rect
 import android.hardware.Sensor
 import android.hardware.SensorManager
@@ -63,8 +64,6 @@ import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.concurrent.TimeUnit
-import kotlin.math.cos
-import kotlin.math.sin
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w1080dp-h2400dp-mdpi")
@@ -317,82 +316,26 @@ class SmartDotTwentyUpgradesTest {
     }
 
     @Test
-    fun `Req 4 - Screen-Off O V W M gesture recognizer, OLED canvas trigger, Shake action dropdown, and wake lock wiring`() {
-        // 1) Classify 'O' circle stroke
-        val oPoints = (0..36).map { i ->
-            val rad = Math.toRadians(i * 10.0)
-            PointF((300 + 120 * cos(rad)).toFloat(), (400 + 120 * sin(rad)).toFloat())
-        }
-        assertEquals(ScreenOffGestureHelper.GestureShape.O, ScreenOffGestureHelper.classifyGesture(oPoints, 1f))
-
-        // 2) Classify 'V' stroke
-        val vPoints = buildPolyline(
-            PointF(150f, 200f), PointF(250f, 450f), PointF(350f, 200f)
-        )
-        assertEquals(ScreenOffGestureHelper.GestureShape.V, ScreenOffGestureHelper.classifyGesture(vPoints, 1f))
-
-        // 3) Classify 'W' stroke
-        val wPoints = buildPolyline(
-            PointF(100f, 200f), PointF(170f, 450f), PointF(240f, 220f), PointF(310f, 450f), PointF(380f, 200f)
-        )
-        assertEquals(ScreenOffGestureHelper.GestureShape.W, ScreenOffGestureHelper.classifyGesture(wPoints, 1f))
-
-        // 4) Classify 'M' stroke
-        val mPoints = buildPolyline(
-            PointF(100f, 450f), PointF(170f, 200f), PointF(240f, 420f), PointF(310f, 200f), PointF(380f, 450f)
-        )
-        assertEquals(ScreenOffGestureHelper.GestureShape.M, ScreenOffGestureHelper.classifyGesture(mPoints, 1f))
-
-        // 5) Transparent Lock-Screen Gesture Canvas dispatches detected 'V' gesture without any black overlay
+    fun `Req 4 - Screen-Off O V W M gestures completely deleted while Shake Action dropdown and wake lock remain intact`() {
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-        ScreenOffGestureHelper.setScreenOffGesturesEnabled(prefs, true)
-        ScreenOffGestureHelper.setGestureSensitivity(prefs, 0.85f)
-        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val proTools = ProToolsOverlayManager(appContext, wm)
-        var detected: ScreenOffGestureHelper.GestureShape? = null
-        proTools.onLockScreenGestureDetected = { shape -> detected = shape }
-        try {
-            proTools.showLockScreenGestureCanvas(Color.CYAN)
-            val gestureOverlay = ProToolsOverlayManager::class.java
-                .getDeclaredField("lockScreenGestureView")
-                .apply { isAccessible = true }
-                .get(proTools) as View
-            assertEquals(Color.TRANSPARENT, (gestureOverlay.background as? android.graphics.drawable.ColorDrawable)?.color)
-            val canvas = gestureOverlay.findViewWithTag<View>("pro_lock_screen_gesture_canvas")
-            assertNotNull(canvas)
-            vPoints.forEachIndexed { idx, pt ->
-                val action = when (idx) {
-                    0 -> MotionEvent.ACTION_DOWN
-                    vPoints.lastIndex -> MotionEvent.ACTION_UP
-                    else -> MotionEvent.ACTION_MOVE
-                }
-                val ev = MotionEvent.obtain(500L, 500L + idx * 10L, action, pt.x, pt.y, 0)
-                canvas.dispatchTouchEvent(ev)
-                ev.recycle()
-            }
-            assertEquals(ScreenOffGestureHelper.GestureShape.V, detected)
-        } finally {
-            proTools.hideLockScreenGestureCanvas()
-            assertFalse(proTools.isLockScreenGestureCanvasActive())
-            ScreenOffGestureHelper.setScreenOffGesturesEnabled(prefs, false)
-        }
 
-        // 6) Verify MainActivity UI controls for Screen-Off gestures, Gesture Sensitivity slider & Shake Action
-        composeRule.onNodeWithTag("btn_shake_action_dropdown").performScrollTo().performClick()
+        // 1) Verify MainActivity UI has LazyColumn, Shake controls, and ZERO Screen-Off (O, V, W, M) controls
+        composeRule.onNodeWithTag("settings_lazy_column").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_shake_action_dropdown").performClick()
         composeRule.onNodeWithTag("shake_action_option_find_song").performClick()
-        composeRule.onNodeWithTag("switch_shake_screen_off").performScrollTo().performClick()
-        composeRule.onNodeWithTag("switch_screen_off_gestures").performScrollTo().performClick()
-        composeRule.onNodeWithTag("btn_gesture_o_action").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_gesture_v_action").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_gesture_w_action").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_gesture_m_action").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("slider_gesture_shape_sensitivity").performScrollTo().assertIsDisplayed()
+        composeRule.scrollSettingsToTag("switch_shake_screen_off").performClick()
+
+        composeRule.onNodeWithTag("switch_screen_off_gestures").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_gesture_o_action").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_gesture_v_action").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_gesture_w_action").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_gesture_m_action").assertDoesNotExist()
+        composeRule.onNodeWithTag("slider_gesture_shape_sensitivity").assertDoesNotExist()
 
         assertEquals("find_song", ScreenOffGestureHelper.getShakeAction(prefs))
         assertFalse(ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs))
-        assertTrue(ScreenOffGestureHelper.isScreenOffGesturesEnabled(prefs))
 
-        // 7) Verify FloatingService holds SmartDot:Shake247 PARTIAL_WAKE_LOCK & schedules 15-min heartbeat
+        // 2) Verify FloatingService holds SmartDot:Shake247 PARTIAL_WAKE_LOCK cleanly
         prefs.edit().putBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, true).commit()
         ScreenOffGestureHelper.setShakeScreenOffEnabled(prefs, true)
         val controller = Robolectric.buildService(FloatingService::class.java).create()
@@ -409,11 +352,11 @@ class SmartDotTwentyUpgradesTest {
 
     @Test
     fun `Req 5 - Persistent Google Drive SAF Backup and Sync (CREATE_DOCUMENT, plain-text sync, OPEN_DOCUMENT restore)`() {
-        composeRule.onNodeWithTag("notes_backup_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_drive_select_file").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_drive_link_gmail").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn_drive_restore_file").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("tv_drive_sync_status").performScrollTo().assertIsDisplayed()
+        composeRule.scrollSettingsToTag("notes_backup_card").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_drive_select_file").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_drive_link_gmail").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("btn_drive_restore_file").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("tv_drive_sync_status").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("btn_drive_send_intent").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_export_json").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithTag("btn_notes_restore_docs").fetchSemanticsNodes().isEmpty())
@@ -778,47 +721,49 @@ class SmartDotTwentyUpgradesTest {
             assertEquals(maxY, browserWin.layoutParams.y)
             assertEquals(maxH, browserWin.layoutParams.height)
 
-            // Floating Copy pill appears when text is selected in WebView & copies to clipboard
-            val webView = run {
-                fun findWv(v: View): WebView? {
-                    if (v is WebView) return v
-                    if (v is android.view.ViewGroup) {
-                        for (i in 0 until v.childCount) {
-                            findWv(v.getChildAt(i))?.let { return it }
-                        }
+            // Reverted Floating Browser & Google AI Mode: NO selection bars / AndroidBridge JS overlay
+            fun findWv(v: View): WebView? {
+                if (v is WebView) return v
+                if (v is android.view.ViewGroup) {
+                    for (i in 0 until v.childCount) {
+                        findWv(v.getChildAt(i))?.let { return it }
                     }
-                    return null
                 }
-                findWv(browserWin.contentHost)!!
+                return null
             }
+            val webView = findWv(browserWin.contentHost)!!
             assertTrue("WebView must remain long-clickable for selection", webView.isLongClickable)
-            assertTrue(FloatingMiniApps.WEB_SELECTION_COPY_LISTENER_JS.contains("user-select: text !important"))
-            assertTrue(FloatingMiniApps.WEB_SELECTION_COPY_LISTENER_JS.contains("AndroidBridge.onTextSelected"))
-            val selectionBar = browserWin.contentHost.findViewWithTag<View>("fw_webview_selection_bar")
-            val copySelectedBtn = browserWin.contentHost.findViewWithTag<TextView>("fw_browser_copy_selected_btn")
-            val copyFullBtn = browserWin.contentHost.findViewWithTag<TextView>("fw_browser_copy_full_answer_btn")
-            assertNotNull("Persistent selection action bar must exist", selectionBar)
-            assertNotNull(copySelectedBtn)
-            assertNotNull(copyFullBtn)
-            val copyPill = browserWin.contentHost.findViewWithTag<TextView>("fw_webview_copy_pill")
-            assertNotNull(copyPill)
-            assertEquals(View.GONE, copyPill.visibility)
+            assertNull("Extra selection bar must be removed from Floating Browser", browserWin.contentHost.findViewWithTag<View>("fw_webview_selection_bar"))
+            assertNull("Extra selection pill must be removed from Floating Browser", browserWin.contentHost.findViewWithTag<View>("fw_webview_copy_pill"))
+            assertNull("Custom AndroidBridge selection hook must be removed", Shadows.shadowOf(webView).getJavascriptInterface("AndroidBridge"))
 
-            val androidBridge = Shadows.shadowOf(webView).getJavascriptInterface("AndroidBridge")!!
-            androidBridge.javaClass.getMethod("onTextSelected", String::class.java)
-                .invoke(androidBridge, "AI answer snippet")
-            ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
-            assertEquals(View.VISIBLE, copyPill.visibility)
-            assertTrue(copySelectedBtn.text.toString().contains("Copy Selected"))
-            copySelectedBtn.performClick()
-            assertEquals(View.GONE, copyPill.visibility)
-            assertEquals("AI answer snippet", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
-            assertEquals("Copied selected text", ShadowToast.getTextOfLatestToast())
+            val aiWin = FloatingMiniApps.openFloatingAiWebWindow(
+                context = appContext,
+                manager = fwm,
+                accentColor = Color.CYAN,
+                aiModeId = "google_ai_mode"
+            )!!
+            assertNull("Extra selection bar must be removed from Floating Google AI Mode", aiWin.contentHost.findViewWithTag<View>("fw_webview_selection_bar"))
+            assertNull("Extra selection pill must be removed from Floating Google AI Mode", aiWin.contentHost.findViewWithTag<View>("fw_webview_copy_pill"))
+
+            // Floating YouTube: m.youtube.com + Chrome 126 Mobile UA + DOM Storage + wide viewport + unblocked nested scrolling
+            val ytWin = FloatingMiniApps.openFloatingYouTube(
+                context = appContext,
+                manager = fwm,
+                accentColor = Color.CYAN
+            )!!
+            val ytWebView = ytWin.contentHost.findViewWithTag<WebView>("fw_youtube_webview")
+            assertNotNull(ytWebView)
+            assertTrue("YouTube must use Android Mobile Chrome 126 UA", ytWebView.settings.userAgentString.contains("Chrome/126.0.0.0 Mobile"))
+            assertTrue(ytWebView.settings.domStorageEnabled)
+            assertTrue(ytWebView.settings.useWideViewPort)
+            assertTrue("YouTube WebView must keep nested scrolling enabled for in-page mini-player swipe", ytWebView.isNestedScrollingEnabled)
+            assertEquals(View.OVER_SCROLL_NEVER, ytWebView.overScrollMode)
         } finally {
             fwm.closeAllWindows()
         }
 
-        // Fix 5 & Fix 7: Draggable Music Mini-Pill + Screen-Off/On WakeLock & Accelerometer re-registration
+        // Fix 5 & Fix 7: Draggable Music Mini-Pill, Swipe-Dismissible Music Notification, & Screen-Off Shake
         val sensorMgr = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val accel = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
         Shadows.shadowOf(sensorMgr).addSensor(accel)
@@ -845,22 +790,23 @@ class SmartDotTwentyUpgradesTest {
             screenReceiver.onReceive(appContext, Intent(Intent.ACTION_SCREEN_ON))
             assertTrue("ShakeDetector must remain registered on SCREEN_ON", Shadows.shadowOf(sensorMgr).hasListener(shakeDetector))
             screenReceiver.onReceive(appContext, Intent(Intent.ACTION_USER_PRESENT))
-            val proToolsMgr = FloatingService::class.java.getDeclaredField("proToolsOverlayManager")
-                .apply { isAccessible = true }
-                .get(service) as? ProToolsOverlayManager
-            assertFalse(
-                "Lock-screen gesture canvas must NEVER stay visible after unlock",
-                proToolsMgr?.isLockScreenGestureCanvasActive() == true
-            )
             assertEquals(Sensor.TYPE_ACCELEROMETER, sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.type)
 
-            // Verify draggable minimized Music pill updates X/Y on >= 15px drag
+            // Verify draggable minimized Music pill updates X/Y on >= 15px drag AND Music Notification dismissal stops playback permanently
             FloatingService::class.java.getDeclaredMethod(
                 "updateMusicMiniPillAndNotification",
                 Boolean::class.javaPrimitiveType,
                 String::class.java,
                 Boolean::class.javaPrimitiveType
             ).apply { isAccessible = true }.invoke(service, true, "Test Track", false)
+
+            assertTrue(service.isMusicPlaying)
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val shadowNm = Shadows.shadowOf(nm)
+            val musicNotif = shadowNm.getNotification(FloatingService.MUSIC_NOTIF_ID)
+            assertNotNull("Music notification must be posted under MUSIC_NOTIF_ID", musicNotif)
+            assertNotNull("Music notification must attach deleteIntent for swipe dismissal", musicNotif!!.deleteIntent)
+            assertEquals(0, musicNotif.flags and Notification.FLAG_ONGOING_EVENT)
 
             val pillView = FloatingService::class.java.getDeclaredField("musicMiniPillView")
                 .apply { isAccessible = true }
@@ -876,22 +822,23 @@ class SmartDotTwentyUpgradesTest {
             pillView.dispatchTouchEvent(MotionEvent.obtain(10L, 60L, MotionEvent.ACTION_UP, 260f, 440f, 0))
             assertTrue("Music pill X must move on drag", pillParams.x > origPillX)
             assertTrue("Music pill Y must move on drag", pillParams.y > origPillY)
+
+            // Simulate user swiping away Music notification -> triggers ACTION_MUSIC_STOP / deleteIntent
+            service.onStartCommand(Intent(appContext, FloatingService::class.java).apply {
+                action = FloatingService.ACTION_MUSIC_STOP
+            }, 0, 1)
+            assertFalse("Dismissing music notification must set isMusicPlaying = false", service.isMusicPlaying)
+            assertNull("Music notification must be cancelled after dismissal", shadowNm.getNotification(FloatingService.MUSIC_NOTIF_ID))
+            assertNull(
+                "Music mini-pill must be removed on notification dismissal",
+                FloatingService::class.java.getDeclaredField("musicMiniPillView").apply { isAccessible = true }.get(service)
+            )
+
+            // Calling updateMusicNotification() while stopped must NEVER resurrect the dismissed notification
+            service.updateMusicNotification("Test Track")
+            assertNull("Music notification must NOT reappear after dismissal", shadowNm.getNotification(FloatingService.MUSIC_NOTIF_ID))
         } finally {
             svcCtrl.destroy()
         }
-    }
-
-    private fun buildPolyline(vararg anchors: PointF): List<PointF> {
-        val out = ArrayList<PointF>()
-        for (i in 0 until anchors.size - 1) {
-            val a = anchors[i]
-            val b = anchors[i + 1]
-            for (step in 0 until 8) {
-                val t = step / 8f
-                out.add(PointF(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
-            }
-        }
-        out.add(anchors.last())
-        return out
     }
 }
