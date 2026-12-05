@@ -142,6 +142,7 @@ val ACTION_LIST = listOf(
     AvailableAction("screenshot", "Screenshot", "System Shortcuts", "Capture system screen shot"),
     AvailableAction("screen_copy", "Screen Text Copy", "System Shortcuts", "Tap any visible text on screen to copy instantly"),
     AvailableAction("screen_translate", "Screen Translate", "System Shortcuts", "Tap any text on screen for instant offline translation"),
+    AvailableAction("paste", "Paste", "System Shortcuts", "Paste latest clipboard content into the currently focused input field"),
     AvailableAction("screen_record", "Screen Record", "System Shortcuts", "Record screen video to Movies/SmartDot"),
     AvailableAction("ask_ai", "AI Assistant (Ask AI)", "System Shortcuts", "Open Ask AI & AI Screen Summary panel"),
     AvailableAction("google_ai_mode", "Google AI Mode", "System Shortcuts", "Launch Google AI Mode inside floating window"),
@@ -257,6 +258,7 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "screenshot" -> "Screenshot"
         "screen_copy" -> "Text Copy"
         "screen_translate" -> "Translate"
+        "paste" -> "Paste"
         "screen_record" -> "Screen Rec"
         "ask_ai" -> "Ask AI"
         "notifications" -> "Notif"

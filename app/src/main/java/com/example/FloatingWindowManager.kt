@@ -310,7 +310,7 @@ class FloatingWindowManager(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 16f * density
-                setColor(Color.parseColor("#0F172A"))
+                setColor(Color.parseColor("#161822"))
                 setStroke((1.5f * density).toInt().coerceAtLeast(1), accentColor)
             }
             elevation = 14f * density
@@ -423,6 +423,8 @@ class FloatingWindowManager(
         val bottomHandleHeightPx = (14 * density).toInt().coerceAtLeast(1)
         val contentHost = FrameLayout(context).apply {
             tag = "fw_content_$windowId"
+            setBackgroundColor(Color.parseColor("#161822"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -660,6 +662,7 @@ class FloatingWindowManager(
 
         val (innerView, cleanup) = contentBuilder(managed)
         managed.onCloseCleanup = cleanup
+        innerView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         contentHost.addView(
             innerView,
             FrameLayout.LayoutParams(
@@ -765,6 +768,7 @@ class FloatingWindowManager(
         })
 
         return try {
+            root.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             windowManager.addView(root, lp)
             root.requestFocus()
             activeWindows[windowId] = managed
@@ -979,9 +983,10 @@ class FloatingWindowManager(
         val bubble = FrameLayout(context).apply {
             tag = "fw_bubble_${managed.windowId}"
             contentDescription = "Restore ${managed.title}"
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#0F172A"))
+                setColor(Color.parseColor("#161822"))
                 setStroke((2f * density).toInt().coerceAtLeast(2), managed.accentColor)
             }
             elevation = 12f * density
@@ -1146,10 +1151,12 @@ class FloatingWindowManager(
                 }
             } else {
                 if (managed.isRemovedForShield) {
+                    managed.rootView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     runCatching { windowManager.addView(managed.rootView, managed.layoutParams) }
                     val bParams = managed.bubbleParams
                     val bubble = managed.bubbleView
                     if (bubble != null && bParams != null) {
+                        bubble.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         runCatching { windowManager.addView(bubble, bParams) }
                     }
                     managed.isRemovedForShield = false

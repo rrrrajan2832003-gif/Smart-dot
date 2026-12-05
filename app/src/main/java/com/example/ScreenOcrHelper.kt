@@ -179,6 +179,49 @@ class ScreenOcrHelper(
             lineBox: Rect,
             elementPairs: List<Pair<String, Rect>>
         ): List<OcrRawItem> {
+            val rawTokens = coalesceWhitespaceTokens(lineText, lineBox, elementPairs)
+            if (rawTokens.isEmpty()) return emptyList()
+
+            val subTokenRegex = Regex("[^_]+")
+            val splitOut = ArrayList<OcrRawItem>(rawTokens.size)
+            for (item in rawTokens) {
+                if (!item.text.contains('_')) {
+                    splitOut.add(item)
+                    continue
+                }
+                val matches = subTokenRegex.findAll(item.text).toList()
+                if (matches.isEmpty()) continue
+                if (matches.size == 1 && matches[0].value == item.text) {
+                    splitOut.add(item)
+                    continue
+                }
+                val tokenLen = item.text.length.coerceAtLeast(1)
+                val box = item.rect
+                val boxW = box.width().coerceAtLeast(1)
+                for (m in matches) {
+                    val startFrac = m.range.first.toFloat() / tokenLen.toFloat()
+                    val endFrac = (m.range.last + 1).toFloat() / tokenLen.toFloat()
+                    val subLeft = (box.left + boxW * startFrac).roundToInt()
+                        .coerceIn(box.left, (box.right - 1).coerceAtLeast(box.left))
+                    val subRight = (box.left + boxW * endFrac).roundToInt()
+                        .coerceIn(subLeft + 1, box.right.coerceAtLeast(subLeft + 1))
+                    splitOut.add(
+                        OcrRawItem(
+                            text = m.value,
+                            rect = Rect(subLeft, box.top, subRight, box.bottom),
+                            isLine = false
+                        )
+                    )
+                }
+            }
+            return splitOut
+        }
+
+        private fun coalesceWhitespaceTokens(
+            lineText: String,
+            lineBox: Rect,
+            elementPairs: List<Pair<String, Rect>>
+        ): List<OcrRawItem> {
             val tokens = lineText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
             if (tokens.isEmpty()) return emptyList()
             if (tokens.size == 1) {

@@ -10,6 +10,9 @@ interface SmartDotDao {
     @Query("SELECT * FROM clipboard_entries ORDER BY timestamp DESC LIMIT 30")
     fun getAllClipsFlow(): Flow<List<ClipEntry>>
 
+    @Query("SELECT * FROM clipboard_entries ORDER BY timestamp DESC LIMIT 1")
+    suspend fun getLatestClip(): ClipEntry?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertClip(entry: ClipEntry)
 

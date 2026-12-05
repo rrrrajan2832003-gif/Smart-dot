@@ -482,6 +482,8 @@ object FloatingMediaFilesHelper {
         ) { managed ->
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(dp(context, 6f), dp(context, 6f), dp(context, 6f), dp(context, 6f))
             }
 

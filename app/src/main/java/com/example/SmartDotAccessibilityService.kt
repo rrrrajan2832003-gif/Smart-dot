@@ -2,6 +2,7 @@ package com.example
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -16,6 +17,10 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -28,12 +33,36 @@ class SmartDotAccessibilityService : AccessibilityService() {
         val hasVisibleText: Boolean = true
     )
 
+    private var clipboardManager: ClipboardManager? = null
+    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val clipboardChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        syncGlobalClipboard(requireTimestampChange = false)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.d(TAG, "Accessibility Service Successfully Hooked and Enabled")
         instance = this
         syncUserPausedFromPrefs(this)
         updateBankingShieldForPackage(getActiveForegroundPackageName(packageName))
+        runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboardManager = cm
+            cm?.addPrimaryClipChangedListener(clipboardChangedListener)
+            syncGlobalClipboard(requireTimestampChange = true)
+        }
+    }
+
+    internal fun syncGlobalClipboard(requireTimestampChange: Boolean = true) {
+        val cm = clipboardManager ?: runCatching {
+            getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()?.also { clipboardManager = it }
+        ClipboardSyncHelper.captureIfNew(
+            context = this,
+            clipboardManager = cm,
+            scope = serviceScope,
+            requireTimestampChange = requireTimestampChange
+        )
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -41,6 +70,14 @@ class SmartDotAccessibilityService : AccessibilityService() {
             return
         }
         val eventType = event?.eventType ?: return
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            syncGlobalClipboard(requireTimestampChange = true)
+        }
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
@@ -81,6 +118,8 @@ class SmartDotAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         Log.d(TAG, "Accessibility Service Disconnected")
+        runCatching { clipboardManager?.removePrimaryClipChangedListener(clipboardChangedListener) }
+        serviceScope.cancel()
         if (isShieldActive) {
             isShieldActive = false
             onShieldStateChangedListener?.invoke(false)
@@ -228,6 +267,70 @@ class SmartDotAccessibilityService : AccessibilityService() {
     internal var autoScrollTestHook: ((Int) -> Boolean)? = null
     internal var autoClickTestHook: ((Float, Float) -> Boolean)? = null
     internal var screenshotBitmapTestHook: (() -> Bitmap?)? = null
+    internal var performPasteTestHook: (() -> Boolean)? = null
+
+    /**
+     * Pastes current clipboard content directly into the focused editable input field in any active
+     * window using [AccessibilityNodeInfo.ACTION_PASTE].
+     */
+    fun performPasteAction(): Boolean {
+        performPasteTestHook?.let { return it() }
+        if (isUserPaused) return false
+
+        val activeRoot = safeRootInActiveWindow()
+        var targetNode: AccessibilityNodeInfo? = null
+        try {
+            targetNode = runCatching { activeRoot?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                ?: runCatching { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+                ?: findFirstFocusedEditableNode(activeRoot)
+
+            if (targetNode == null) {
+                return false
+            }
+            if (!targetNode.isFocused) {
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            }
+            return targetNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } catch (e: Exception) {
+            Log.w(TAG, "performPasteAction failed", e)
+            return false
+        } finally {
+            if (activeRootTestHook == null) {
+                if (targetNode != null && targetNode !== activeRoot) {
+                    @Suppress("DEPRECATION")
+                    runCatching { targetNode.recycle() }
+                }
+                if (activeRoot != null) {
+                    @Suppress("DEPRECATION")
+                    runCatching { activeRoot.recycle() }
+                }
+            }
+        }
+    }
+
+    private fun findFirstFocusedEditableNode(
+        root: AccessibilityNodeInfo?,
+        depth: Int = 0
+    ): AccessibilityNodeInfo? {
+        if (root == null || depth > 25) return null
+        if (root.isEditable && root.isFocused) {
+            return root
+        }
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            val found = findFirstFocusedEditableNode(child, depth + 1)
+            if (found != null) {
+                if (found !== child) {
+                    @Suppress("DEPRECATION")
+                    runCatching { child.recycle() }
+                }
+                return found
+            }
+            @Suppress("DEPRECATION")
+            runCatching { child.recycle() }
+        }
+        return null
+    }
 
     /**
      * Dispatches a single-point tap gesture at screen coordinates (x, y) on API 24+ for Auto-Clicker.
@@ -762,7 +865,7 @@ class SmartDotAccessibilityService : AccessibilityService() {
             if (nodes.isEmpty()) return emptyList()
 
             val safeDensity = density.coerceAtLeast(1f)
-            val wordRegex = Regex("\\S+")
+            val wordRegex = Regex("[^\\s_]+")
             val paint = TextPaint().apply { typeface = Typeface.DEFAULT }
             val result = ArrayList<RawNode>(nodes.size * 3)
 

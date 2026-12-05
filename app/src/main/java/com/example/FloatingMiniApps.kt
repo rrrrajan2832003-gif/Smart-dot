@@ -459,6 +459,8 @@ object FloatingMiniApps {
 
     @SuppressLint("SetJavaScriptEnabled")
     internal fun configureMetaAiWebViewSettings(webView: WebView) {
+        webView.setBackgroundColor(Color.WHITE)
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -569,6 +571,8 @@ object FloatingMiniApps {
         webView: WebView,
         desktopMode: Boolean
     ) {
+        webView.setBackgroundColor(Color.WHITE)
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -1093,6 +1097,8 @@ object FloatingMiniApps {
         ) { managed ->
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), 0)
             }
 
@@ -1131,6 +1137,8 @@ object FloatingMiniApps {
             }
 
             val webHost = FrameLayout(context).apply {
+                setBackgroundColor(Color.WHITE)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     0,
@@ -2230,6 +2238,8 @@ object FloatingMiniApps {
 
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_social_webview_$appId"
+                setBackgroundColor(Color.WHITE)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 configureWebViewCommon(context, this, desktopMode = isDesktopMode)
                 applySocialViewportMode(this, isDesktopMode)
                 if (appId == "whatsapp") {
@@ -2760,6 +2770,8 @@ object FloatingMiniApps {
         onProgressChanged: (Int) -> Unit = {}
     ): WebView {
         return webView.apply {
+            setBackgroundColor(Color.WHITE)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             if (isMetaAiMode && !desktopMode) {
                 configureMetaAiWebViewSettings(this)
             } else {
@@ -2944,6 +2956,8 @@ object FloatingMiniApps {
 
             val webView = KeepAliveWebView(context).apply {
                 tag = "fw_youtube_webview"
+                setBackgroundColor(Color.WHITE)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 configureWebViewCommon(context, this, desktopMode = false)
                 settings.apply {
                     userAgentString = MOBILE_USER_AGENT
@@ -3595,6 +3609,8 @@ object FloatingMiniApps {
             requiresTextInput = true
         ) { managed ->
             val container = FrameLayout(context).apply {
+                setBackgroundColor(Color.parseColor("#161822"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(dp(context, 8f), dp(context, 8f), dp(context, 8f), dp(context, 8f))
             }
 
@@ -4532,6 +4548,8 @@ object FloatingMiniApps {
         ) { managed ->
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(dp(context, 8f), dp(context, 8f), dp(context, 8f), dp(context, 8f))
             }
 
@@ -4819,6 +4837,8 @@ object FloatingMiniApps {
         ) { managed ->
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(dp(context, 8f), dp(context, 8f), dp(context, 8f), dp(context, 8f))
             }
 
@@ -5085,6 +5105,8 @@ object FloatingMiniApps {
             var isDesktopMode = false
             val webView = WebView(context).apply {
                 tag = "fw_ai_webview_$aiModeId"
+                setBackgroundColor(Color.WHITE)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 configureWebViewCommon(context, this, desktopMode = false)
                 addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
                 webViewClient = object : WebViewClient() {

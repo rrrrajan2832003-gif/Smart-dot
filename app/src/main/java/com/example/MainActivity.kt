@@ -500,17 +500,19 @@ fun SmartDotScreen(
 
     val colorsPalette = remember {
         listOf(
-            Pair("#00E5FF", "Cyan"),
-            Pair("#A855F7", "Purple"),
-            Pair("#10B981", "Emerald"),
-            Pair("#F59E0B", "Amber"),
-            Pair("#EF4444", "Crimson"),
-            Pair("#EC4899", "Pink"),
-            Pair("#84CC16", "Lime"),
-            Pair("#F97316", "Orange"),
-            Pair("#FFFFFF", "White"),
-            Pair("#3B82F6", "Blue")
-        )
+            "#00E5FF" to "Cyan",
+            "#A855F7" to "Purple",
+            "#10B981" to "Emerald",
+            "#F59E0B" to "Amber",
+            "#EF4444" to "Crimson",
+            "#EC4899" to "Pink",
+            "#84CC16" to "Lime",
+            "#F97316" to "Orange",
+            "#FFFFFF" to "White",
+            "#3B82F6" to "Blue"
+        ).map { (hex, label) ->
+            Triple(hex, label, Color(android.graphics.Color.parseColor(hex)))
+        }
     }
 
     LaunchedEffect(isServiceRunning) {
@@ -626,7 +628,7 @@ fun SmartDotScreen(
             .fillMaxSize()
             .testTag("settings_lazy_column"),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // System Permissions Requirements Card
@@ -644,33 +646,33 @@ fun SmartDotScreen(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF8FAFC),
-                    modifier = Modifier.padding(bottom = 12.dp)
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
 
                 // 1. Overlay Permission Status
                 PermissionStatusRow(
-                    title = "Display over other apps (Overlay)",
-                    description = "Required to host and draw the floating dot button on top of your screen.",
+                    title = "Display Over Apps",
+                    description = "",
                     isGranted = hasOverlayPermission,
                     onGrantClick = onRequestOverlay
                 )
 
-                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
 
                 // 2. Notification Permission Status (Android 13+)
                 PermissionStatusRow(
-                    title = "Post Notifications",
-                    description = "Required on modern Android to display the foreground controller notification.",
+                    title = "Notifications",
+                    description = "",
                     isGranted = hasNotificationPermission,
                     onGrantClick = onRequestNotification
                 )
 
-                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 8.dp))
 
                 // 3. Accessibility Service Status (Required)
                 PermissionStatusRow(
-                    title = "Accessibility Service (Required)",
-                    description = "Required for system shortcuts (Back, Home, Recents) and zero-screenshot Screen Text Copy & Screen Translate.",
+                    title = "Accessibility Service",
+                    description = "",
                     isGranted = hasAccessibilityPermission,
                     onGrantClick = onRequestAccessibility
                 )
@@ -697,14 +699,15 @@ fun SmartDotScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (isServiceRunning) "The floating assistant is currently active on your screen" else "Start the Floating Shortcuts assistant",
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = if (isServiceRunning) "Assistant Active" else "Floating Shortcuts",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                     color = Color(0xFFE2E8F0),
-                    modifier = Modifier.padding(bottom = 14.dp)
+                    modifier = Modifier.padding(bottom = 12.dp)
                 )
 
                 Surface(
@@ -713,12 +716,12 @@ fun SmartDotScreen(
                     border = BorderStroke(1.dp, Color(0xFF334155).copy(alpha = 0.8f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp)
+                        .padding(bottom = 14.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -727,19 +730,13 @@ fun SmartDotScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = "Floating Dot",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                                Text(
-                                    text = "Show movable floating dot overlay",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
+                            Text(
+                                text = "Floating Dot",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFF8FAFC),
+                                modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
                             Switch(
                                 checked = dotEnabled,
                                 onCheckedChange = { isChecked ->
@@ -758,9 +755,9 @@ fun SmartDotScreen(
                         }
 
                         HorizontalDivider(
-                            color = Color(0xFF334155).copy(alpha = 0.7f),
+                            color = Color(0xFF334155).copy(alpha = 0.6f),
                             thickness = 1.dp,
-                            modifier = Modifier.padding(vertical = 6.dp)
+                            modifier = Modifier.padding(vertical = 4.dp)
                         )
 
                         Row(
@@ -770,19 +767,13 @@ fun SmartDotScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = "Edge Sidebar",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                                Text(
-                                    text = "Show swipeable edge sidebar handle",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
+                            Text(
+                                text = "Edge Sidebar",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFF8FAFC),
+                                modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
                             Switch(
                                 checked = sidebarEnabled,
                                 onCheckedChange = { isChecked ->
@@ -801,9 +792,9 @@ fun SmartDotScreen(
                         }
 
                         HorizontalDivider(
-                            color = Color(0xFF334155).copy(alpha = 0.7f),
+                            color = Color(0xFF334155).copy(alpha = 0.6f),
                             thickness = 1.dp,
-                            modifier = Modifier.padding(vertical = 6.dp)
+                            modifier = Modifier.padding(vertical = 4.dp)
                         )
 
                         Row(
@@ -813,19 +804,13 @@ fun SmartDotScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = "Lock Position",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                                Text(
-                                    text = "Freeze Dot & Sidebar so dragging runs swipe gestures",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
+                            Text(
+                                text = "Lock Position",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFF8FAFC),
+                                modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
                             Switch(
                                 checked = dotPositionLocked,
                                 onCheckedChange = { isChecked ->
@@ -844,9 +829,9 @@ fun SmartDotScreen(
                         }
 
                         HorizontalDivider(
-                            color = Color(0xFF334155).copy(alpha = 0.7f),
+                            color = Color(0xFF334155).copy(alpha = 0.6f),
                             thickness = 1.dp,
-                            modifier = Modifier.padding(vertical = 6.dp)
+                            modifier = Modifier.padding(vertical = 4.dp)
                         )
 
                         Row(
@@ -856,19 +841,13 @@ fun SmartDotScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = "Pause Accessibility",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                                Text(
-                                    text = "Pause accessibility features & auto-hiding without system settings",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
+                            Text(
+                                text = "Pause Accessibility",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFF8FAFC),
+                                modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
                             Switch(
                                 checked = a11yPaused,
                                 onCheckedChange = { isChecked ->
@@ -897,7 +876,7 @@ fun SmartDotScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(50.dp)
                         .testTag("toggle_service_button")
                 ) {
                     Icon(
@@ -909,15 +888,6 @@ fun SmartDotScreen(
                         text = if (isServiceRunning) "STOP FLOATING SERVICE" else "ACTIVATE FLOATING SERVICE",
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp
-                    )
-                }
-
-                if (isServiceRunning) {
-                    Text(
-                        text = "Tip: Both Floating Dot and Edge Sidebar open the exact same shortcuts, apps in floating windows, Screen Text Copy, and Screen Translate.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFA7F3D0),
-                        modifier = Modifier.padding(top = 10.dp)
                     )
                 }
             }
@@ -938,17 +908,12 @@ fun SmartDotScreen(
                     text = "Dot Settings",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
-                )
-                Text(
-                    text = "Customize physical accent color, shapes, and transparency.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF64748B),
-                    modifier = Modifier.padding(bottom = 12.dp)
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
 
                 Text(
-                    text = "Vibrant Color Palette:",
+                    text = "Accent Color",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFF94A3B8),
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -964,7 +929,7 @@ fun SmartDotScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            rowColors.forEach { (hex, shortName) ->
+                            rowColors.forEach { (hex, shortName, parsedColor) ->
                                 val isSelected = dotColor.equals(hex, ignoreCase = true)
                                 val borderColor = if (isSelected) Color.White else Color.Transparent
                                 Column(
@@ -979,14 +944,14 @@ fun SmartDotScreen(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(Color(android.graphics.Color.parseColor(hex)))
+                                            .background(parsedColor)
                                             .border(2.dp, borderColor, CircleShape)
                                     )
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
                                         text = shortName,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (isSelected) Color(android.graphics.Color.parseColor(hex)) else Color(0xFF64748B),
+                                        color = if (isSelected) parsedColor else Color(0xFF64748B),
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                     )
                                 }
@@ -1004,19 +969,13 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Dot Shape Style",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Compact handle visual format.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF64748B)
-                        )
-                    }
+                    Text(
+                        text = "Dot Shape Style",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                        modifier = Modifier.weight(1f)
+                    )
                     Box {
                         Text(
                             text = dotStyle,
@@ -1118,13 +1077,8 @@ fun SmartDotScreen(
                     text = "Sidebar Utility",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
-                )
-                Text(
-                    text = "Access cleanly aligned sidebar shortcut panels by swiping or tapping its edge.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF64748B),
-                    modifier = Modifier.padding(bottom = 12.dp)
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
 
                 Row(
@@ -1132,19 +1086,13 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Enable Sidebar Handle",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Render edge handle to open utility shortcuts.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF64748B)
-                        )
-                    }
+                    Text(
+                        text = "Enable Sidebar Handle",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                        modifier = Modifier.weight(1f)
+                    )
                     Switch(
                         checked = sidebarEnabled,
                         onCheckedChange = { isChecked ->
@@ -1406,19 +1354,13 @@ fun SmartDotScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto Hide Handle",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFF8FAFC)
-                            )
-                            Text(
-                                text = "Dim handle to 20% opacity when idle to save screen estate.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF64748B)
-                            )
-                        }
+                        Text(
+                            text = "Auto Hide Handle",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF8FAFC),
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = sidebarAutoHide,
                             onCheckedChange = { isChecked ->
@@ -1448,17 +1390,12 @@ fun SmartDotScreen(
                     text = "Popup HUD Dimensions",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
-                )
-                Text(
-                    text = "Configure square menu and shortcut icon visual scaling.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF64748B),
-                    modifier = Modifier.padding(bottom = 12.dp)
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
 
                 Text(
-                    text = "Popup HUD Size Selection:",
+                    text = "Popup Size",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFF94A3B8),
                     modifier = Modifier.padding(bottom = 6.dp)
@@ -1601,19 +1538,13 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Hide Shortcut Labels",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Display clean icons only inside the floating shortcut grid",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
+                    Text(
+                        text = "Hide Shortcut Labels",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
                     Switch(
                         checked = hideShortcutLabels,
                         onCheckedChange = { checked ->
@@ -1651,13 +1582,8 @@ fun SmartDotScreen(
                     text = "Smart Features & Persistence",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
-                )
-                Text(
-                    text = "Hardware triggers (locked-screen safe), AI assistant key, and background keep-alive.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF64748B),
-                    modifier = Modifier.padding(bottom = 12.dp)
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
 
                 // Shake-to-Torch Toggle
@@ -1668,19 +1594,13 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Shake to Toggle Flashlight",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Triple-shake phone firmly to toggle torch (zero vibration)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
+                    Text(
+                        text = "Shake to Toggle Flashlight",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
                     Switch(
                         checked = shakeTorchEnabled,
                         onCheckedChange = { checked ->
@@ -1804,18 +1724,12 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Detect Shake When Screen Is Off",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFE2E8F0)
-                        )
-                        Text(
-                            text = "Uses PARTIAL_WAKE_LOCK so shake triggers even while locked",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
+                    Text(
+                        text = "Detect Shake When Screen Is Off",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFE2E8F0),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
                     Switch(
                         checked = shakeScreenOffEnabled,
                         onCheckedChange = { checked ->
@@ -1837,16 +1751,11 @@ fun SmartDotScreen(
 
                 // AI Assistant Gemini API Key (Optional)
                 Text(
-                    text = "AI Assistant Gemini API Key (Optional)",
+                    text = "Gemini API Key (Optional)",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
-                )
-                Text(
-                    text = "Enter a free Google Gemini API key for built-in Ask AI & Screen Summary, or leave empty to open Gemini / ChatGPT web.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
-                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier.padding(bottom = 8.dp)
                 )
                 OutlinedTextField(
                     value = geminiApiKeyInput,
@@ -1904,16 +1813,11 @@ fun SmartDotScreen(
 
                 // Battery Optimization & Realme Auto-Launch Persistence
                 Text(
-                    text = "Unkillable Background Persistence",
+                    text = "Background Persistence",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC)
-                )
-                Text(
-                    text = "Keep Edge Sidebar & Floating Dot alive after reboot and prevent Realme battery killing.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
-                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier.padding(bottom = 8.dp)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2171,13 +2075,8 @@ fun SmartDotScreen(
                     text = "Direct WhatsApp Chat / Meta AI",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = builderAccent
-                )
-                Text(
-                    text = "Create 1-tap shortcuts to any WhatsApp chat or Meta AI inside Floating WhatsApp.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
-                    modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+                    color = builderAccent,
+                    modifier = Modifier.padding(bottom = 10.dp)
                 )
                 OutlinedTextField(
                     value = customWaTitleInput,
@@ -2344,19 +2243,13 @@ fun SmartDotScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Selection Toolbar Order",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC)
-                        )
-                        Text(
-                            text = "Drag ≡ handles to reorder or tap eye icons to hide the 12 buttons for Text Selection & Circle Cutout bars.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8)
-                        )
-                    }
+                    Text(
+                        text = "Selection Toolbar Order",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                        modifier = Modifier.weight(1f)
+                    )
 
                     IconButton(
                         onClick = {
@@ -2535,13 +2428,6 @@ fun SmartDotScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                var showQuestionBox1 by remember {
-                    mutableStateOf(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
-                }
-                var showQuestionBox2 by remember {
-                    mutableStateOf(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
-                }
-
                 Text(
                     text = "Question Box Visibility",
                     style = MaterialTheme.typography.labelLarge,
@@ -2563,24 +2449,16 @@ fun SmartDotScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
+                            Text(
+                                text = "Question Box 1 (Ask AI / Search)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF8FAFC),
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(end = 8.dp)
                                     .alpha(if (showQuestionBox1) 1f else 0.5f)
-                            ) {
-                                Text(
-                                    text = "Question Box 1 (Ask AI / Search)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                                Text(
-                                    text = "Show \"Ask about this text/image...\" bar",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
+                            )
                             IconButton(
                                 onClick = {
                                     val updated = !showQuestionBox1
@@ -2608,24 +2486,16 @@ fun SmartDotScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
+                            Text(
+                                text = "Question Box 2 (Floating Google AI)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF8FAFC),
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(end = 8.dp)
                                     .alpha(if (showQuestionBox2) 1f else 0.5f)
-                            ) {
-                                Text(
-                                    text = "Question Box 2 (Floating Google AI)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF8FAFC)
-                                )
-                                Text(
-                                    text = "Show \"Ask directly in Floating Google AI...\" bar",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
+                            )
                             IconButton(
                                 onClick = {
                                     val updated = !showQuestionBox2
@@ -2649,7 +2519,7 @@ fun SmartDotScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "Quick Preset Question Buttons (4 Independent Icons & Prompts)",
+                    text = "Quick Preset Question Buttons",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFFF8FAFC)
@@ -2928,12 +2798,16 @@ fun PermissionStatusRow(
                 fontWeight = FontWeight.SemiBold,
                 color = Color(0xFFF8FAFC)
             )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF94A3B8),
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
+            if (description.isNotBlank()) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF94A3B8),
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            } else {
+                Spacer(modifier = Modifier.height(4.dp))
+            }
 
             if (!isGranted) {
                 Button(
@@ -2952,7 +2826,7 @@ fun PermissionStatusRow(
                 }
             } else {
                 Text(
-                    text = "Permission Configured",
+                    text = "Configured",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF10B981)

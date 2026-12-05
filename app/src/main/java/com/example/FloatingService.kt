@@ -707,6 +707,7 @@ class FloatingService : Service() {
             true
         } else {
             try {
+                floatingView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 windowManager.addView(floatingView, params)
                 isFloatingViewAdded = true
                 true
@@ -1481,6 +1482,7 @@ class FloatingService : Service() {
             "screenshot" -> R.drawable.ic_radial_screenshot
             "screen_copy" -> R.drawable.ic_screen_text_copy
             "screen_translate", "translate" -> R.drawable.ic_tab_translate
+            "paste" -> R.drawable.ic_shortcut_paste
             "clipboard" -> R.drawable.ic_tab_clipboard
             "notes" -> R.drawable.ic_tab_notes
             "screen_record" -> android.R.drawable.presence_video_online
@@ -1621,6 +1623,8 @@ class FloatingService : Service() {
 
     private fun createPrewarmedWebView(initialUrl: String): WebView {
         return WebView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             FloatingMiniApps.configureWebViewCommon(this@FloatingService, this, desktopMode = false)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -1660,6 +1664,8 @@ class FloatingService : Service() {
     }
 
     private fun configureMetaAiWebView(webView: WebView) {
+        webView.setBackgroundColor(Color.WHITE)
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -1795,6 +1801,7 @@ class FloatingService : Service() {
             if (dotEnabled && ::floatingView.isInitialized && ::params.isInitialized) {
                 if (!isFloatingViewAdded && !floatingView.isAttachedToWindow) {
                     runCatching {
+                        floatingView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         windowManager.addView(floatingView, params)
                         isFloatingViewAdded = true
                     }
@@ -1812,6 +1819,7 @@ class FloatingService : Service() {
                 if (sb != null && sp != null) {
                     if (!isSidebarViewAdded && !sb.isAttachedToWindow) {
                         runCatching {
+                            sb.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             windowManager.addView(sb, sp)
                             isSidebarViewAdded = true
                         }
@@ -1824,7 +1832,10 @@ class FloatingService : Service() {
             val pillLp = stopRecordingPillParams
             if (pill != null && pillLp != null) {
                 if (!pill.isAttachedToWindow) {
-                    runCatching { windowManager.addView(pill, pillLp) }
+                    runCatching {
+                        pill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        windowManager.addView(pill, pillLp)
+                    }
                 }
                 pill.visibility = View.VISIBLE
             }
@@ -1841,6 +1852,7 @@ class FloatingService : Service() {
         if (sidebarEnabled) {
             if (!isSidebarViewAdded && !sb.isAttachedToWindow) {
                 runCatching {
+                    sb.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     windowManager.addView(sb, sp)
                     isSidebarViewAdded = true
                 }
@@ -2282,6 +2294,7 @@ class FloatingService : Service() {
                 "screenshot" -> triggerScreenshot()
                 "screen_copy" -> startScreenTextCopy()
                 "screen_translate" -> startScreenTranslate()
+                "paste" -> triggerPasteShortcut()
                 "screen_record" -> triggerScreenRecording()
                 "ask_ai" -> {
                     if (!switchActivePopupToAiTab()) {
@@ -2981,25 +2994,36 @@ class FloatingService : Service() {
         return row
     }
 
-    private fun saveClipboardData() {
-        val clip = clipboardManager.primaryClip
-        if (clip != null && clip.itemCount > 0) {
-            val text = clip.getItemAt(0).text?.toString() ?: ""
-            if (screenTextCopyController?.shouldSkipClipboardEcho(text) == true ||
-                screenTranslateController?.shouldSkipClipboardEcho(text) == true
-            ) {
-                return
-            }
-            if (text.isNotEmpty() && text.length < 500) { // Keep storage bounds optimized
-                serviceScope.launch {
-                    withContext(Dispatchers.IO) {
-                        val db = SmartDotDatabase.getDatabase(this@FloatingService)
-                        // Don't log duplicates back-to-back
-                        db.smartDotDao().insertClip(ClipEntry(text = text))
-                    }
-                }
-            }
+    internal fun triggerPasteShortcut() {
+        val hadPopup = activePopupWindow?.isShowing == true
+        activePopupWindow?.dismiss()
+        val sInstance = SmartDotAccessibilityService.instance
+        if (sInstance == null) {
+            showAccessibilityDialog()
+            return
         }
+        val pastedImmediately = !hadPopup && sInstance.performPasteAction()
+        if (!pastedImmediately) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                val pasted = SmartDotAccessibilityService.instance?.performPasteAction() == true
+                if (!pasted) {
+                    Toast.makeText(this, "Tap an input box first to paste.", Toast.LENGTH_SHORT).show()
+                }
+            }, if (hadPopup) 90L else 40L)
+        }
+    }
+
+    private fun saveClipboardData() {
+        ClipboardSyncHelper.captureIfNew(
+            context = this,
+            clipboardManager = clipboardManager,
+            scope = serviceScope,
+            requireTimestampChange = false,
+            shouldSkipEcho = { text ->
+                screenTextCopyController?.shouldSkipClipboardEcho(text) == true ||
+                    screenTranslateController?.shouldSkipClipboardEcho(text) == true
+            }
+        )
     }
 
     private fun setOverlayViewsVisible(visible: Boolean) {
@@ -3881,6 +3905,7 @@ class FloatingService : Service() {
             pill.visibility = View.GONE
             return
         }
+        pill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         runCatching { windowManager.addView(pill, pillParams) }.onFailure {
             stopRecordingPillView = null
             stopRecordingPillParams = null
@@ -4235,6 +4260,7 @@ class FloatingService : Service() {
         musicMiniPlayBtn = btnPlayPause
         musicMiniPillView = pill
         musicMiniPillParams = lp
+        pill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         runCatching { windowManager.addView(pill, lp) }.onFailure {
             removeMusicMiniPill()
         }
@@ -4328,6 +4354,7 @@ class FloatingService : Service() {
         }
 
         try {
+            dialogView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             windowManager.addView(dialogView, dialogParams)
         } catch (e: Exception) {
             Log.e("FloatingService", "Hosting accessibility permissions overlay failed", e)
@@ -4875,6 +4902,7 @@ class FloatingService : Service() {
         }
 
         try {
+            handle.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             windowManager.addView(handle, sparams)
             isSidebarViewAdded = true
         } catch (e: Exception) {

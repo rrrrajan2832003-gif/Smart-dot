@@ -90,11 +90,10 @@ class InlineTextSelectionView @JvmOverloads constructor(
     private val labelPadX = 2.5f * density
     private val labelPadY = 1.5f * density
 
-    // Single-tap tolerance (12dp edge tolerance) & slim 4dp highlighter drag stroke
-    private val tapEdgeTolerancePx = 12f * density
+    // Strict single-word selection (0dp edge tolerance) & slim 3dp highlighter drag stroke
     private val singleTapMaxMovePx = 15f
 
-    // Zero stroke/border paints for text outlines — borderless selection fills + sleek thin 4dp highlighter pen
+    // Borderless selection fills + slim 3dp highlighter pen
     private val selectedHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
@@ -102,7 +101,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        strokeWidth = 4f * density
+        strokeWidth = 3f * density
     }
     private val translatedLabelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -454,7 +453,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
         }
 
         val innerPadX = 2f * density
-        val wordRegex = Regex("\\S+")
+        val wordRegex = Regex("[^\\s_]+")
         var nextTranslatedWordId = 0
 
         for (item in translatedItems) {
@@ -556,12 +555,11 @@ class InlineTextSelectionView @JvmOverloads constructor(
     }
 
     private fun computeExpandedHighlightRect(source: RectF): RectF {
-        val padX = 4f * density
-        val padY = 3f * density
+        val padY = 1f * density
         return RectF(
-            source.left - padX,
+            source.left,
             source.top - padY,
-            source.right + padX,
+            source.right,
             source.bottom + padY
         )
     }
@@ -572,7 +570,6 @@ class InlineTextSelectionView @JvmOverloads constructor(
     ): List<RectF> {
         if (selectedIds.isEmpty()) return emptyList()
         val lineTolerance = 12f * density
-        val maxMergeGapPx = 48f * density
         val selectedOrdered = mappedNodes
             .filter { it.node.id in selectedIds }
             .sortedWith { a, b ->
@@ -582,33 +579,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
                     a.rect.centerY().compareTo(b.rect.centerY())
                 }
             }
-        if (selectedOrdered.isEmpty()) return emptyList()
-
-        val result = ArrayList<RectF>(selectedOrdered.size)
-        var currentMerged = computeExpandedHighlightRect(selectedOrdered[0].rect)
-        var lastNode = selectedOrdered[0]
-
-        for (idx in 1 until selectedOrdered.size) {
-            val nextNode = selectedOrdered[idx]
-            val nextExpanded = computeExpandedHighlightRect(nextNode.rect)
-            val sameLine = abs(currentMerged.centerY() - nextExpanded.centerY()) < lineTolerance
-            val horizontalGap = nextExpanded.left - currentMerged.right
-            val hasUnselectedWordBetween = sameLine && mappedNodes.any { other ->
-                other.node.id !in selectedIds &&
-                    abs(other.rect.centerY() - nextNode.rect.centerY()) < lineTolerance &&
-                    other.rect.centerX() > lastNode.rect.right &&
-                    other.rect.centerX() < nextNode.rect.left
-            }
-            if (sameLine && !hasUnselectedWordBetween && horizontalGap <= maxMergeGapPx) {
-                currentMerged.union(nextExpanded)
-            } else {
-                result.add(currentMerged)
-                currentMerged = nextExpanded
-            }
-            lastNode = nextNode
-        }
-        result.add(currentMerged)
-        return result
+        return selectedOrdered.map { computeExpandedHighlightRect(it.rect) }
     }
 
     private fun resolveAdaptiveLabelColors(): Pair<Int, Int> {
@@ -703,9 +674,9 @@ class InlineTextSelectionView @JvmOverloads constructor(
                 return
             }
 
-            // Zero unselected borders/outlines — draw 4dp/3dp-expanded continuous same-line highlights
+            // Straight axis-aligned rectangular highlights (0dp horizontal spillover, 1dp vertical clearance)
             for (drawRect in computeContinuousHighlightRects(mappedCopyNodes, selectedWordIds)) {
-                canvas.drawRoundRect(drawRect, highlightCornerRadius, highlightCornerRadius, selectedHighlightPaint)
+                canvas.drawRect(drawRect, selectedHighlightPaint)
             }
             if (isHighlighterDragging && !highlighterPath.isEmpty) {
                 canvas.drawPath(highlighterPath, highlighterStrokePaint)
@@ -718,9 +689,9 @@ class InlineTextSelectionView @JvmOverloads constructor(
             canvas.drawRoundRect(rendered.rect, pillCornerRadius, pillCornerRadius, translatedLabelBgPaint)
         }
 
-        // 2. Draw expanded continuous highlights under selected translated phrases
+        // 2. Draw straight axis-aligned highlights under selected translated words
         for (drawRect in computeContinuousHighlightRects(mappedTranslatedWordNodes, selectedWordIds)) {
-            canvas.drawRoundRect(drawRect, highlightCornerRadius, highlightCornerRadius, selectedHighlightPaint)
+            canvas.drawRect(drawRect, selectedHighlightPaint)
         }
 
         // 3. Draw translated text cleanly on top
@@ -1000,45 +971,13 @@ class InlineTextSelectionView @JvmOverloads constructor(
         val candidates = activeWordList()
         if (candidates.isEmpty()) return
 
-        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-        val capsuleRadiusPx = 10f * density
-        val dist = hypot(x2 - x1, y2 - y1)
-        val stepPx = 4f
-        val steps = (dist / stepPx).toInt().coerceAtLeast(1)
-
-        val coreRects = ArrayList<RectF>(candidates.size)
         for (mapped in candidates) {
-            coreRects.add(computeInnerCoreRect(mapped.rect))
-        }
-
-        for (i in 0..steps) {
-            val t = i.toFloat() / steps.toFloat()
-            val px = x1 + (x2 - x1) * t
-            val py = y1 + (y2 - y1) * t
-            for (idx in candidates.indices) {
-                val id = candidates[idx].node.id
-                if (selectedWordIds.contains(id)) continue
-                val coreRect = coreRects[idx]
-                val cx = px.coerceIn(coreRect.left, coreRect.right)
-                val cy = py.coerceIn(coreRect.top, coreRect.bottom)
-                if (hypot(px - cx, py - cy) <= capsuleRadiusPx) {
-                    selectedWordIds.add(id)
-                }
+            val id = mapped.node.id
+            if (selectedWordIds.contains(id)) continue
+            if (segmentIntersectsRect(x1, y1, x2, y2, mapped.rect, expandPx = 0f)) {
+                selectedWordIds.add(id)
             }
         }
-    }
-
-    private fun computeInnerCoreRect(rect: RectF): RectF {
-        val w = rect.width().coerceAtLeast(1f)
-        val h = rect.height().coerceAtLeast(1f)
-        val insetX = (w * 0.25f).coerceAtMost(((w - 2f) * 0.5f).coerceAtLeast(0f))
-        val insetY = (h * 0.25f).coerceAtMost(((h - 2f) * 0.5f).coerceAtLeast(0f))
-        return RectF(
-            rect.left + insetX,
-            rect.top + insetY,
-            rect.right - insetX,
-            rect.bottom - insetY
-        )
     }
 
     private fun segmentIntersectsRect(
@@ -1082,7 +1021,7 @@ class InlineTextSelectionView @JvmOverloads constructor(
     private fun findTappedNodeId(x: Float, y: Float): Int? {
         val candidates = activeWordList()
 
-        // 1. Exact bounding box hit (pick smallest box if overlapping)
+        // Strict single-word bounding box hit only (pick smallest box if overlapping; zero neighbor spillover)
         var bestId: Int? = null
         var bestArea = Float.MAX_VALUE
         for (mapped in candidates) {
@@ -1095,26 +1034,6 @@ class InlineTextSelectionView @JvmOverloads constructor(
                 }
             }
         }
-        if (bestId != null) return bestId
-
-        // 2. Single closest word within 12dp edge tolerance (edge tap rescue, never grabbing far neighbors)
-        var closestId: Int? = null
-        var minCenterDist = Float.MAX_VALUE
-        var minEdgeDist = Float.MAX_VALUE
-        for (mapped in candidates) {
-            val r = mapped.rect
-            val cx = x.coerceIn(r.left, r.right)
-            val cy = y.coerceIn(r.top, r.bottom)
-            val edgeDist = hypot(x - cx, y - cy)
-            if (edgeDist <= tapEdgeTolerancePx) {
-                val centerDist = hypot(x - r.centerX(), y - r.centerY())
-                if (edgeDist < minEdgeDist - 1f || (abs(edgeDist - minEdgeDist) <= 1f && centerDist < minCenterDist)) {
-                    minEdgeDist = edgeDist
-                    minCenterDist = centerDist
-                    closestId = mapped.node.id
-                }
-            }
-        }
-        return closestId
+        return bestId
     }
 }

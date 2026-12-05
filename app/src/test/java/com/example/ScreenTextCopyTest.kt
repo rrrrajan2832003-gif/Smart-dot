@@ -173,7 +173,7 @@ class ScreenTextCopyTest {
     }
 
     @Test
-    fun `InlineTextSelectionView uses thin 6dp highlighter stroke, snug 2dp highlight rect, and does not spill to adjacent rows`() {
+    fun `InlineTextSelectionView uses slim 3dp highlighter stroke, tight rectangular highlights, and does not spill to adjacent rows`() {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val controller = InlineTextOverlayController(appContext, wm)
         val density = appContext.resources.displayMetrics.density
@@ -202,17 +202,17 @@ class ScreenTextCopyTest {
         root.layout(0, 0, 1080, 2400)
 
         val selView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
-        assertEquals(4f * density, selView.getHighlighterStrokeWidthPx(), 0.01f)
+        assertEquals(3f * density, selView.getHighlighterStrokeWidthPx(), 0.01f)
 
-        // Verify expanded highlight box adds 4dp horizontal and 3dp vertical padding around word box
+        // Verify tight rectangular highlight has 0dp horizontal spillover and 1dp vertical clearance
         val firstWordRect = selView.getMappedRectForCopyNode(0)!!
         val expandedRect = selView.getHighlightDrawRect(0)!!
-        assertEquals(firstWordRect.left - 4f * density, expandedRect.left, 0.01f)
-        assertEquals(firstWordRect.top - 3f * density, expandedRect.top, 0.01f)
-        assertEquals(firstWordRect.right + 4f * density, expandedRect.right, 0.01f)
-        assertEquals(firstWordRect.bottom + 3f * density, expandedRect.bottom, 0.01f)
+        assertEquals(firstWordRect.left, expandedRect.left, 0.01f)
+        assertEquals(firstWordRect.top - 1f * density, expandedRect.top, 0.01f)
+        assertEquals(firstWordRect.right, expandedRect.right, 0.01f)
+        assertEquals(firstWordRect.bottom + 1f * density, expandedRect.bottom, 0.01f)
 
-        // Drag straight along row 1 only; tight 1.5dp collision must NOT grab row 2 below
+        // Drag straight along row 1 only; strict segment intersection must NOT grab row 2 below
         val rowRect = selView.getMappedRectForCopyNode(1)!!
         val down = MotionEvent.obtain(100L, 100L, MotionEvent.ACTION_DOWN, firstWordRect.centerX(), firstWordRect.centerY(), 0)
         val move = MotionEvent.obtain(100L, 120L, MotionEvent.ACTION_MOVE, rowRect.centerX(), rowRect.centerY(), 0)
@@ -227,11 +227,13 @@ class ScreenTextCopyTest {
         assertEquals(listOf("First", "Row"), selView.getSelectedCopyNodes().map { it.text })
         assertEquals("First Row", selView.getCombinedSelectedCopyText())
 
-        // Both consecutive words on line 1 merge into ONE continuous highlight bar
-        val mergedRects = selView.getMergedHighlightDrawRects()
-        assertEquals(1, mergedRects.size)
-        assertEquals(firstWordRect.left - 4f * density, mergedRects[0].left, 0.01f)
-        assertEquals(rowRect.right + 4f * density, mergedRects[0].right, 0.01f)
+        // Each selected word renders its own tight straight highlight rectangle without cross-gap spillover
+        val highlightRects = selView.getMergedHighlightDrawRects()
+        assertEquals(2, highlightRects.size)
+        assertEquals(firstWordRect.left, highlightRects[0].left, 0.01f)
+        assertEquals(firstWordRect.right, highlightRects[0].right, 0.01f)
+        assertEquals(rowRect.left, highlightRects[1].left, 0.01f)
+        assertEquals(rowRect.right, highlightRects[1].right, 0.01f)
 
         controller.dismiss()
     }

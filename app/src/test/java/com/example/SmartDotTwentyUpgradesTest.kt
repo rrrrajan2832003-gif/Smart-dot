@@ -661,7 +661,7 @@ class SmartDotTwentyUpgradesTest {
             assertEquals(View.GONE, overlayRoot.findViewById<View>(R.id.btn_cutout_close).visibility)
             assertEquals(View.GONE, overlayRoot.findViewById<View>(R.id.inline_cutout_bottom_strip).visibility)
 
-            // Verify OCR underscore/dot preservation on split ML Kit elements like "pp_hnj."
+            // Verify OCR underscore splitting while preserving trailing punctuation ("pp_hnj." -> "pp", "hnj.")
             val coalesced = ScreenOcrHelper.coalesceLineElementsToTokens(
                 lineText = "Check pp_hnj. now",
                 lineBox = Rect(10, 10, 400, 60),
@@ -674,7 +674,7 @@ class SmartDotTwentyUpgradesTest {
                     "now" to Rect(250, 10, 340, 60)
                 )
             )
-            assertEquals(listOf("Check", "pp_hnj.", "now"), coalesced.map { it.text })
+            assertEquals(listOf("Check", "pp", "hnj.", "now"), coalesced.map { it.text })
 
             // Verify X button inside question box closes the overlay completely
             etWordBrowserQ.setText("Summarize")

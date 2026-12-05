@@ -922,6 +922,8 @@ object FloatingGalleryMusicHelper {
         ) { managed ->
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(dp(context, 8f), dp(context, 6f), dp(context, 8f), dp(context, 8f))
             }
 
@@ -1782,6 +1784,8 @@ object FloatingGalleryMusicHelper {
         ) { managed ->
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 setPadding(dp(context, 6f), dp(context, 6f), dp(context, 6f), dp(context, 6f))
             }
 
@@ -1804,6 +1808,7 @@ object FloatingGalleryMusicHelper {
             val gridRoot = LinearLayout(context).apply {
                 tag = "fw_gallery_root"
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     0,
@@ -1952,6 +1957,7 @@ object FloatingGalleryMusicHelper {
             val imageViewerView = LinearLayout(context).apply {
                 tag = "fw_gallery_image_viewer"
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
                 visibility = View.GONE
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2126,6 +2132,7 @@ object FloatingGalleryMusicHelper {
             val docViewerView = LinearLayout(context).apply {
                 tag = "fw_gallery_doc_viewer"
                 orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#161822"))
                 visibility = View.GONE
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
