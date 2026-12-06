@@ -208,10 +208,11 @@ class SmartDotFinalPolishFourFixesTest {
         composeRule.scrollSettingsToTag("selection_toolbar_order_card").assertIsDisplayed()
 
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-        assertFalse(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
-        composeRule.scrollSettingsToTag("btn_toggle_question_box_1").performClick()
+        composeRule.onNodeWithTag("btn_toggle_question_box_1").assertDoesNotExist()
+        assertTrue(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
+        composeRule.scrollSettingsToTag("btn_toggle_question_box_2").performClick()
         composeRule.waitForIdle()
-        assertTrue(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
+        assertFalse(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
     }
 
     @Test

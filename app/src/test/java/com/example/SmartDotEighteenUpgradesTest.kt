@@ -203,7 +203,7 @@ class SmartDotEighteenUpgradesTest {
             etNote.setText("Hello Notes Toolbar")
             pillBar.visibility = View.VISIBLE
             btnSelectAll.performClick()
-            assertEquals("Toolbar must auto-dismiss on Select All", View.GONE, pillBar.visibility)
+            assertEquals("Toolbar must stay visible on Select All so user can tap Copy or Cut", View.VISIBLE, pillBar.visibility)
             assertEquals(0, etNote.selectionStart)
             assertEquals("Hello Notes Toolbar".length, etNote.selectionEnd)
 
@@ -262,13 +262,13 @@ class SmartDotEighteenUpgradesTest {
     }
 
     @Test
-    fun `Fix 4 - MainActivity completely removes Custom Shortcuts grid while retaining Direct WhatsApp Meta AI card`() {
+    fun `Fix 4 - MainActivity completely removes Custom Shortcuts grid and Direct WhatsApp Meta AI card`() {
         composeRule.onNodeWithTag("shortcuts_config_card").assertDoesNotExist()
         composeRule.onNodeWithTag("custom_shortcut_chip_0").assertDoesNotExist()
         composeRule.onNodeWithTag("add_shortcut_button").assertDoesNotExist()
         composeRule.onNodeWithTag("reset_to_default_button").assertDoesNotExist()
         composeRule.onNodeWithText("Custom Shortcuts").assertDoesNotExist()
-        composeRule.onNodeWithTag("custom_wa_builder_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("custom_wa_builder_card").assertDoesNotExist()
     }
 
     @Test
@@ -391,15 +391,17 @@ class SmartDotEighteenUpgradesTest {
             assertEquals(View.GONE, reopenedWin.contentHost.findViewWithTag<ProgressBar>("fw_browser_progress").visibility)
             assertTrue(findFirstWebView(reopenedWin.contentHost) === preBrowser)
 
-            // 2) Switch to Google AI Mode -> swaps in cachedGoogleAiWebView with GONE progress bar
+            // 2) Switch to Google AI Mode -> opens stacked floating_browser_2 with cachedGoogleAiWebView & GONE progress bar
             execMethod.invoke(service, "google_ai_mode")
-            val attachedAiWv = findFirstWebView(reopenedWin.contentHost)
+            val aiWin = fwm.getWindow("floating_browser_2")!!
+            val attachedAiWv = findFirstWebView(aiWin.contentHost)
             assertTrue("Must attach cachedGoogleAiWebView directly", attachedAiWv === preGoogleAi)
-            assertEquals(View.GONE, reopenedWin.contentHost.findViewWithTag<ProgressBar>("fw_browser_progress").visibility)
+            assertEquals(View.GONE, aiWin.contentHost.findViewWithTag<ProgressBar>("fw_browser_progress").visibility)
 
-            // 3) Open Floating Meta AI -> SM-S918B Chrome/126 UA, cookies enabled, http/https redirects stay inside WebView
+            // 3) Open Floating Meta AI -> stacked floating_browser_3 with SM-S918B Chrome/126 UA, cookies enabled, http/https redirects stay inside WebView
             execMethod.invoke(service, "floating_meta_ai")
-            val metaWv = findFirstWebView(reopenedWin.contentHost)!!
+            val metaWin = fwm.getWindow("floating_browser_3")!!
+            val metaWv = findFirstWebView(metaWin.contentHost)!!
             assertTrue(metaWv.settings.javaScriptEnabled)
             assertTrue(metaWv.settings.domStorageEnabled)
             assertTrue(metaWv.settings.databaseEnabled)

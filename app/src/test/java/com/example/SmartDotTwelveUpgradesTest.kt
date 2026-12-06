@@ -220,32 +220,24 @@ class SmartDotTwelveUpgradesTest {
     }
 
     @Test
-    fun `Upgrade 3 - Independent Box 1 and Box 2 Eye toggles plus 4 editable presets and 5 icon choices`() {
+    fun `Upgrade 3 - Box 1 removed while Box 2 Eye toggle plus 2 editable presets and 5 icon choices work`() {
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Box 1 defaults to OFF, Box 2 defaults to ON; verify toggling Box 1 ON then OFF leaves Box 2 ON
-        assertFalse(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
-        composeRule.scrollSettingsToTag("btn_toggle_question_box_1")
+        // Box 1 UI is removed while Box 2 defaults to ON; verify toggling Box 2 OFF and back ON
+        composeRule.onNodeWithTag("btn_toggle_question_box_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("input_quick_prompt_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("input_quick_prompt_2").assertDoesNotExist()
+        assertTrue(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
+        composeRule.scrollSettingsToTag("btn_toggle_question_box_2")
             .performClick()
         composeRule.waitForIdle()
-        assertTrue(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
-        composeRule.scrollSettingsToTag("btn_toggle_question_box_1")
+        assertFalse(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
+        composeRule.scrollSettingsToTag("btn_toggle_question_box_2")
             .performClick()
         composeRule.waitForIdle()
-        assertFalse(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
         assertTrue(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
 
-        // Customize all 4 preset texts & select distinct icons across 5 choices
-        composeRule.scrollSettingsToTag("input_quick_prompt_1")
-            .performTextReplacement("Box1 Prompt A: ")
-        composeRule.scrollSettingsToTag("btn_preset_icon_box1_1_question")
-            .performClick()
-
-        composeRule.scrollSettingsToTag("input_quick_prompt_2")
-            .performTextReplacement("Box1 Prompt B: ")
-        composeRule.scrollSettingsToTag("btn_preset_icon_box1_2_summary")
-            .performClick()
-
+        // Customize Box 2 preset texts & select distinct icons across 5 choices
         composeRule.scrollSettingsToTag("input_box2_preset_1")
             .performTextReplacement("Box2 Prompt A: ")
         composeRule.scrollSettingsToTag("btn_preset_icon_box2_1_sparkle")
@@ -260,8 +252,6 @@ class SmartDotTwelveUpgradesTest {
             .performClick()
         composeRule.waitForIdle()
 
-        assertEquals(SelectionToolbarHelper.PresetIconOption.QUESTION, SelectionToolbarHelper.getBox1Preset1Icon(prefs))
-        assertEquals(SelectionToolbarHelper.PresetIconOption.SUMMARY, SelectionToolbarHelper.getBox1Preset2Icon(prefs))
         assertEquals(SelectionToolbarHelper.PresetIconOption.SPARKLE, SelectionToolbarHelper.getBox2Preset1Icon(prefs))
         assertEquals(SelectionToolbarHelper.PresetIconOption.TRANSLATE, SelectionToolbarHelper.getBox2Preset2Icon(prefs))
         assertEquals("Box2 Prompt A: ", SelectionToolbarHelper.getBox2Preset1Text(prefs))
@@ -315,7 +305,6 @@ class SmartDotTwelveUpgradesTest {
             selView.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY(), 0))
             selView.dispatchTouchEvent(MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 0))
 
-            assertEquals(View.GONE, root.findViewById<View>(R.id.inline_word_question_row).visibility)
             assertEquals(View.VISIBLE, root.findViewById<View>(R.id.inline_word_browser_ai_row).visibility)
         } finally {
             controller.release()

@@ -195,7 +195,7 @@ class SmartDotTenFixesTest {
             sendMotion(selView, MotionEvent.ACTION_MOVE, 340f, 330f)
             sendMotion(selView, MotionEvent.ACTION_UP, 340f, 330f)
 
-            val etWordQuestion = overlayRoot.findViewById<EditText>(R.id.et_word_ai_question)
+            val etWordQuestion = overlayRoot.findViewById<EditText>(R.id.et_word_browser_ai_question)
             etWordQuestion.setText("who invented")
 
             val shadowApp = Shadows.shadowOf(appContext)
@@ -232,7 +232,7 @@ class SmartDotTenFixesTest {
                 sendMotion(selView2, action, px, py)
             }
 
-            val etCutoutQuestion = overlayRoot2.findViewById<EditText>(R.id.et_cutout_ai_question)
+            val etCutoutQuestion = overlayRoot2.findViewById<EditText>(R.id.et_cutout_browser_ai_question)
             etCutoutQuestion.setText("explain simply")
 
             drainStartedActivities()

@@ -35,7 +35,13 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
             putExtra(FloatingService.EXTRA_RECORD_DATA, result.data)
             putExtra(FloatingService.EXTRA_RECORD_WITH_AUDIO, includeMicAudio)
         }
-        ContextCompat.startForegroundService(this, serviceIntent)
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            ContextCompat.startForegroundService(this, serviceIntent)
+        } else if (SmartDotAccessibilityService.isAccessibilityServiceEnabled(this)) {
+            startService(serviceIntent)
+        } else {
+            ContextCompat.startForegroundService(this, serviceIntent)
+        }
         finish()
     }
 

@@ -68,18 +68,15 @@ class SmartDotFinalUpgradesTest {
         val prefs = appContext.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
 
         // Hide Shortcut Labels toggle in Menu Appearance card
-        composeRule.onNodeWithTag("switch_hide_shortcut_labels")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("switch_hide_shortcut_labels")
             .assertIsDisplayed()
             .performClick()
         assertTrue(prefs.getBoolean(FloatingService.PREF_HIDE_SHORTCUT_LABELS, false))
 
         // Shake Sensitivity slider renders right under Shake Torch toggle
-        composeRule.onNodeWithTag("switch_shake_torch")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("switch_shake_torch")
             .assertIsDisplayed()
-        composeRule.onNodeWithTag("slider_shake_sensitivity")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("slider_shake_sensitivity")
             .assertIsDisplayed()
     }
 

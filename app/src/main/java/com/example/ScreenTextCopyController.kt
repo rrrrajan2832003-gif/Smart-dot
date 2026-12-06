@@ -50,7 +50,8 @@ class ScreenTextCopyController(
     },
     private val customShareTextHandler: ((String) -> Unit)? = null,
     private val customShareImageHandler: ((Bitmap) -> Unit)? = null,
-    private val customFloatingAiBrowserLauncher: ((providerId: String, textOrQuery: String, question: String, cutoutBitmap: Bitmap?) -> Boolean)? = null
+    private val customFloatingAiBrowserLauncher: ((providerId: String, textOrQuery: String, question: String, cutoutBitmap: Bitmap?) -> Boolean)? = null,
+    private val floatingWindowManagerProvider: (() -> FloatingWindowManager)? = null
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -316,8 +317,8 @@ class ScreenTextCopyController(
             onGoogleAiModeTextClicked = { query, question ->
                 openAiInFloatingBrowser("google_ai_mode", query, question, cutoutBitmap = null)
             },
-            onGeminiTextClicked = { text, question ->
-                SelectionToolbarHelper.launchGeminiText(context, text, question)
+            onFloatingBrowserTextClicked = { text, question ->
+                openAiInFloatingBrowser("floating_browser", text, question, cutoutBitmap = null)
             },
             onChatGptTextClicked = { text, question ->
                 openAiInFloatingBrowser("chatgpt", text, question, cutoutBitmap = null)
@@ -340,8 +341,8 @@ class ScreenTextCopyController(
             onCutoutGoogleAiModeClicked = { boxRect, overlappingNodes, viewW, viewH, question ->
                 launchGoogleAiModeCutout(boxRect, overlappingNodes, viewW, viewH, question)
             },
-            onCutoutGeminiClicked = { boxRect, overlappingNodes, viewW, viewH, question ->
-                launchGeminiCutout(boxRect, overlappingNodes, viewW, viewH, question)
+            onCutoutFloatingBrowserClicked = { boxRect, overlappingNodes, viewW, viewH, question ->
+                launchFloatingBrowserCutout(boxRect, overlappingNodes, viewW, viewH, question)
             },
             onCutoutChatGptClicked = { boxRect, overlappingNodes, viewW, viewH, question ->
                 launchChatGptCutout(boxRect, overlappingNodes, viewW, viewH, question)
@@ -379,13 +380,55 @@ class ScreenTextCopyController(
     ) {
         val customHandled = customFloatingAiBrowserLauncher?.invoke(providerId, textOrQuery, question, cutoutBitmap) == true
         if (customHandled) return
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val fwm = FloatingWindowManager(context, wm)
+        val fwm = floatingWindowManagerProvider?.invoke() ?: run {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+            FloatingWindowManager(context, wm)
+        }
         val accent = runCatching { getAccentColor() }.getOrDefault(Color.parseColor("#00E5FF"))
-        if (providerId == "chatgpt") {
-            FloatingMiniApps.openChatGptInBrowser(context, fwm, accent, textOrQuery, question, cutoutBitmap)
-        } else {
-            FloatingMiniApps.openGoogleAiModeInBrowser(context, fwm, accent, textOrQuery, question, cutoutBitmap)
+        when (providerId) {
+            "chatgpt" -> {
+                FloatingMiniApps.openChatGptInBrowser(
+                    context = context,
+                    manager = fwm,
+                    accentColor = accent,
+                    text = textOrQuery,
+                    question = question,
+                    cutoutBitmap = cutoutBitmap,
+                    stackNewInstance = true
+                )
+            }
+            "floating_browser" -> {
+                val cleanQuestion = question.trim()
+                val url = SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(textOrQuery, cleanQuestion)
+                val imageUri = cutoutBitmap?.let { bmp ->
+                    SelectionToolbarHelper.writeCutoutToCacheUri(context, bmp, fileName = "cutout.png")
+                }
+                val imageBase64 = cutoutBitmap?.let { bmp ->
+                    FloatingMiniApps.encodeBitmapToPngBase64(bmp)
+                }
+                FloatingMiniApps.openFloatingBrowser(
+                    context = context,
+                    manager = fwm,
+                    accentColor = accent,
+                    initialUrl = url,
+                    navigateIfOpen = false,
+                    preloadImageUri = imageUri,
+                    preloadImageBase64 = imageBase64,
+                    preloadPromptText = cleanQuestion.ifEmpty { null },
+                    stackNewInstance = true
+                )
+            }
+            else -> {
+                FloatingMiniApps.openGoogleAiModeInBrowser(
+                    context = context,
+                    manager = fwm,
+                    accentColor = accent,
+                    query = textOrQuery,
+                    question = question,
+                    cutoutBitmap = cutoutBitmap,
+                    stackNewInstance = true
+                )
+            }
         }
     }
 
@@ -743,7 +786,7 @@ class ScreenTextCopyController(
         }
     }
 
-    private fun launchGeminiCutout(
+    private fun launchFloatingBrowserCutout(
         boxRect: RectF,
         overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>,
         viewW: Int,
@@ -751,23 +794,12 @@ class ScreenTextCopyController(
         question: String = ""
     ) {
         val cleanQuestion = question.trim()
-        if (cleanQuestion.isNotEmpty()) {
-            copyQuestionToClipboardIfPresent(cleanQuestion)
-        }
-        val cropped = cropCutoutBitmap(boxRect, viewW, viewH)
-        if (cropped != null) {
-            try {
-                SelectionToolbarHelper.launchGeminiImage(context, cropped, cleanQuestion)
-            } finally {
-                runCatching { if (!cropped.isRecycled) cropped.recycle() }
-            }
-            return
-        }
         val fallbackText = overlappingNodes.joinToString(" ") { it.text }.trim()
-        if (fallbackText.isNotEmpty() || cleanQuestion.isNotEmpty()) {
-            SelectionToolbarHelper.launchGeminiText(context, fallbackText, cleanQuestion)
-        } else {
-            Toast.makeText(context, context.getString(R.string.cutout_save_failed), Toast.LENGTH_SHORT).show()
+        val cropped = cropCutoutBitmap(boxRect, viewW, viewH)
+        try {
+            openAiInFloatingBrowser("floating_browser", fallbackText, cleanQuestion, cropped)
+        } finally {
+            runCatching { if (cropped != null && !cropped.isRecycled) cropped.recycle() }
         }
     }
 

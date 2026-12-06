@@ -1078,7 +1078,8 @@ object FloatingMiniApps {
         prewarmedWebView: WebView? = null,
         retainCachedWebView: Boolean = false,
         skipInitialReload: Boolean = false,
-        configureForMetaAi: Boolean = false
+        configureForMetaAi: Boolean = false,
+        stackNewInstance: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
         if (preloadImageUri != null) {
             pendingBrowserUploadImageUri = preloadImageUri
@@ -1087,9 +1088,14 @@ object FloatingMiniApps {
             pendingBrowserUploadImageBase64 = preloadImageBase64
             pendingBrowserUploadPromptText = preloadPromptText
         }
-        val alreadyOpen = manager.hasWindow("floating_browser")
+        val targetWindowId = if (stackNewInstance) {
+            manager.allocateStackedWindowId("floating_browser")
+        } else {
+            "floating_browser"
+        }
+        val alreadyOpen = !stackNewInstance && manager.hasWindow(targetWindowId)
         val managedWin = manager.openOrFocusWindow(
-            windowId = "floating_browser",
+            windowId = targetWindowId,
             title = context.getString(R.string.floating_window_title_browser),
             accentColor = accentColor,
             iconRes = R.drawable.ic_radial_chrome,
@@ -2430,7 +2436,8 @@ object FloatingMiniApps {
         accentColor: Int,
         query: String,
         question: String = "",
-        cutoutBitmap: Bitmap? = null
+        cutoutBitmap: Bitmap? = null,
+        stackNewInstance: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
         val cleanQuestion = question.trim()
         val imageUri = cutoutBitmap?.let { bmp ->
@@ -2463,10 +2470,11 @@ object FloatingMiniApps {
             manager = manager,
             accentColor = accentColor,
             initialUrl = url,
-            navigateIfOpen = true,
+            navigateIfOpen = !stackNewInstance,
             preloadImageUri = imageUri,
             preloadImageBase64 = imageBase64,
-            preloadPromptText = cleanQuestion
+            preloadPromptText = cleanQuestion,
+            stackNewInstance = stackNewInstance
         )
     }
 
@@ -2476,7 +2484,8 @@ object FloatingMiniApps {
         accentColor: Int,
         text: String,
         question: String = "",
-        cutoutBitmap: Bitmap? = null
+        cutoutBitmap: Bitmap? = null,
+        stackNewInstance: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
         val cleanQuestion = question.trim()
         val imageUri = cutoutBitmap?.let { bmp ->
@@ -2509,10 +2518,11 @@ object FloatingMiniApps {
             manager = manager,
             accentColor = accentColor,
             initialUrl = url,
-            navigateIfOpen = true,
+            navigateIfOpen = !stackNewInstance,
             preloadImageUri = imageUri,
             preloadImageBase64 = imageBase64,
-            preloadPromptText = cleanQuestion
+            preloadPromptText = cleanQuestion,
+            stackNewInstance = stackNewInstance
         )
     }
 
@@ -2916,7 +2926,43 @@ object FloatingMiniApps {
      * built-in Ad-Blocker, 100% in-app Floating Song Search, and Left Hamburger (☰) Menu.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    @JvmOverloads
+    private class SwipeDownPlayerContainer(context: Context) : FrameLayout(context) {
+        var isMiniMode: Boolean = false
+        var canStartSwipeDown: () -> Boolean = { true }
+        var onSwipeDownMinimize: (() -> Unit)? = null
+        var onMiniTapExpand: (() -> Unit)? = null
+
+        private var downX = 0f
+        private var downY = 0f
+        private var trackingDown = false
+        private val triggerThreshold = dp(context, 40f).toFloat()
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x
+                    downY = ev.y
+                    trackingDown = !isMiniMode && (downY <= height * 0.58f || canStartSwipeDown())
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (trackingDown && !isMiniMode) {
+                        val dy = ev.y - downY
+                        val dx = ev.x - downX
+                        if (dy > triggerThreshold && dy > kotlin.math.abs(dx) * 1.35f) {
+                            trackingDown = false
+                            onSwipeDownMinimize?.invoke()
+                            return true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    trackingDown = false
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+    }
+
     fun openFloatingYouTube(
         context: Context,
         manager: FloatingWindowManager,
@@ -2948,13 +2994,112 @@ object FloatingMiniApps {
             var isDesktopMode = false
             var isYtAdBlockEnabled = prefs.getBoolean(PREF_YOUTUBE_ADBLOCK, true)
             var pendingAutoPlay = cleanInitialQuery.isNotEmpty() && autoPlayFirstResult
+            var isMiniMode = false
+            var feedLoaded = false
             val initialUrl = if (cleanInitialQuery.isNotEmpty()) {
                 "https://m.youtube.com/results?search_query=${Uri.encode(cleanInitialQuery)}"
             } else {
                 "https://m.youtube.com"
             }
 
-            val webView = KeepAliveWebView(context).apply {
+            val rootBox = FrameLayout(context).apply {
+                tag = "fw_youtube_root_container"
+                setBackgroundColor(Color.parseColor("#0F172A"))
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            lateinit var webView: KeepAliveWebView
+            lateinit var feedWebView: KeepAliveWebView
+            lateinit var playerContainer: SwipeDownPlayerContainer
+            lateinit var btnMiniDockPill: TextView
+            lateinit var miniControlsBar: LinearLayout
+            lateinit var refreshYtMenu: () -> Unit
+
+            fun isYouTubeVideoUrl(url: String?): Boolean {
+                if (url.isNullOrBlank()) return false
+                return url.contains("youtube.com/watch") ||
+                    url.contains("youtu.be/") ||
+                    url.contains("youtube.com/shorts/")
+            }
+
+            fun expandFromMiniPlayer() {
+                isMiniMode = false
+                playerContainer.isMiniMode = false
+                playerContainer.visibility = View.VISIBLE
+                playerContainer.layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.TOP or Gravity.START
+                )
+                playerContainer.background = null
+                playerContainer.elevation = 0f
+                feedWebView.visibility = View.GONE
+                miniControlsBar.visibility = View.GONE
+                btnMiniDockPill.visibility = View.VISIBLE
+                playerContainer.bringToFront()
+                refreshYtMenu()
+            }
+
+            fun enterMiniPlayer() {
+                if (!feedLoaded) {
+                    feedLoaded = true
+                    feedWebView.loadUrl("https://m.youtube.com")
+                }
+                isMiniMode = true
+                playerContainer.isMiniMode = true
+                playerContainer.visibility = View.VISIBLE
+                val miniW = dp(context, 164f)
+                val miniH = dp(context, 96f)
+                val margin = dp(context, 8f)
+                playerContainer.layoutParams = FrameLayout.LayoutParams(
+                    miniW,
+                    miniH,
+                    Gravity.BOTTOM or Gravity.END
+                ).apply {
+                    marginEnd = margin
+                    bottomMargin = margin
+                }
+                playerContainer.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(context, 10f).toFloat()
+                    setColor(Color.BLACK)
+                    setStroke(dp(context, 1.5f).coerceAtLeast(1), accentColor)
+                }
+                playerContainer.elevation = dp(context, 10f).toFloat()
+                feedWebView.visibility = View.VISIBLE
+                btnMiniDockPill.visibility = View.GONE
+                miniControlsBar.visibility = View.VISIBLE
+                playerContainer.bringToFront()
+                refreshYtMenu()
+            }
+
+            fun closeMiniPlayerToFeed() {
+                isMiniMode = false
+                playerContainer.isMiniMode = false
+                runCatching {
+                    webView.stopLoading()
+                    webView.loadUrl("about:blank")
+                }
+                if (!feedLoaded) {
+                    feedLoaded = true
+                    feedWebView.loadUrl("https://m.youtube.com")
+                }
+                feedWebView.visibility = View.VISIBLE
+                playerContainer.visibility = View.GONE
+                miniControlsBar.visibility = View.GONE
+                refreshYtMenu()
+            }
+
+            fun loadVideoInMainPlayer(videoUrl: String) {
+                expandFromMiniPlayer()
+                webView.loadUrl(videoUrl)
+            }
+
+            webView = KeepAliveWebView(context).apply {
                 tag = "fw_youtube_webview"
                 setBackgroundColor(Color.WHITE)
                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -3036,11 +3181,188 @@ object FloatingMiniApps {
                 )
             }
 
+            feedWebView = KeepAliveWebView(context).apply {
+                tag = "fw_youtube_feed_webview"
+                visibility = View.GONE
+                setBackgroundColor(Color.WHITE)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                configureWebViewCommon(context, this, desktopMode = false)
+                settings.apply {
+                    userAgentString = MOBILE_USER_AGENT
+                    domStorageEnabled = true
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                }
+                isNestedScrollingEnabled = true
+                overScrollMode = View.OVER_SCROLL_NEVER
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val reqUrl = request?.url?.toString()
+                        if (isYouTubeVideoUrl(reqUrl)) {
+                            loadVideoInMainPlayer(reqUrl!!)
+                            return true
+                        }
+                        return false
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                        if (isYouTubeVideoUrl(url)) {
+                            loadVideoInMainPlayer(url!!)
+                            return true
+                        }
+                        return false
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                        super.doUpdateVisitedHistory(view, url, isReload)
+                        if (isYouTubeVideoUrl(url)) {
+                            val target = url!!
+                            view?.post {
+                                if (view.canGoBack()) view.goBack()
+                                loadVideoInMainPlayer(target)
+                            }
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun shouldInterceptRequest(view: WebView?, url: String?): WebResourceResponse? {
+                        if (isYtAdBlockEnabled && !url.isNullOrBlank() && isAdDomainUrl(url)) {
+                            return emptyAdWebResourceResponse()
+                        }
+                        @Suppress("DEPRECATION")
+                        return super.shouldInterceptRequest(view, url)
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val reqUrl = request?.url?.toString()
+                        if (isYtAdBlockEnabled && !reqUrl.isNullOrBlank() && isAdDomainUrl(reqUrl)) {
+                            return emptyAdWebResourceResponse()
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (isYtAdBlockEnabled && view != null) {
+                            view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
+                        }
+                    }
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            btnMiniDockPill = TextView(context).apply {
+                tag = "fw_youtube_mini_toggle"
+                text = "▽ Mini"
+                contentDescription = "Minimize to Mini-Player"
+                textSize = 10.5f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(dp(context, 8f), dp(context, 3f), dp(context, 8f), dp(context, 3f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(context, 12f).toFloat()
+                    setColor(Color.parseColor("#B30F172A"))
+                    setStroke(1, accentColor)
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    dp(context, 24f),
+                    Gravity.TOP or Gravity.END
+                ).apply {
+                    topMargin = dp(context, 6f)
+                    marginEnd = dp(context, 6f)
+                }
+                setOnClickListener {
+                    enterMiniPlayer()
+                }
+            }
+
+            val btnMiniExpand = TextView(context).apply {
+                tag = "fw_youtube_mini_expand"
+                text = "⤢"
+                contentDescription = "Expand Video"
+                textSize = 12.5f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(context, 26f), dp(context, 24f)).apply {
+                    marginEnd = dp(context, 2f)
+                }
+                setOnClickListener {
+                    expandFromMiniPlayer()
+                }
+            }
+
+            val btnMiniClose = TextView(context).apply {
+                tag = "fw_youtube_mini_close"
+                text = "✕"
+                contentDescription = "Close Mini-Player"
+                textSize = 11.5f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor("#FCA5A5"))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(dp(context, 24f), dp(context, 24f))
+                setOnClickListener {
+                    closeMiniPlayerToFeed()
+                }
+            }
+
+            miniControlsBar = LinearLayout(context).apply {
+                tag = "fw_youtube_mini_controls"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = View.GONE
+                setPadding(dp(context, 3f), dp(context, 1f), dp(context, 3f), dp(context, 1f))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(context, 10f).toFloat()
+                    setColor(Color.parseColor("#CC0F172A"))
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.END
+                ).apply {
+                    topMargin = dp(context, 3f)
+                    marginEnd = dp(context, 3f)
+                }
+                addView(btnMiniExpand)
+                addView(btnMiniClose)
+            }
+
+            playerContainer = SwipeDownPlayerContainer(context).apply {
+                tag = "fw_youtube_player_container"
+                clipToOutline = true
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                canStartSwipeDown = { webView.scrollY <= 4 }
+                onSwipeDownMinimize = { enterMiniPlayer() }
+                onMiniTapExpand = { expandFromMiniPlayer() }
+                addView(webView)
+                addView(btnMiniDockPill)
+                addView(miniControlsBar)
+            }
+
+            rootBox.addView(feedWebView)
+            rootBox.addView(playerContainer)
+
             activeYouTubeQueryLoader = { query, autoPlay ->
                 val clean = query.trim()
                 if (clean.isNotEmpty()) {
                     val encoded = Uri.encode(clean)
                     webView.post {
+                        expandFromMiniPlayer()
                         pendingAutoPlay = autoPlay
                         webView.evaluateJavascript("window.__smartDotYtAutoPlayDone = false;", null)
                         webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
@@ -3048,27 +3370,44 @@ object FloatingMiniApps {
                 }
             }
 
-            lateinit var refreshYtMenu: () -> Unit
             var ytMenuInitialized = false
             refreshYtMenu = {
                 val modeLabel = if (isDesktopMode) "Mode: Desktop" else "Mode: Mobile"
+                val miniLabel = if (isMiniMode) "⤢ Expand Player" else "▽ Mini-Player"
                 val adLabel = if (isYtAdBlockEnabled) "🛡 Ad-Block: ON" else "🛡 Ad-Block: OFF"
                 val adColor = if (isYtAdBlockEnabled) Color.parseColor("#34D399") else Color.parseColor("#94A3B8")
                 if (ytMenuInitialized) {
                     managed.updateMenuItemLabel("fw_youtube_mode_toggle", modeLabel, accentColor)
                     managed.updateMenuItemLabel("fw_youtube_adblock_toggle", adLabel, adColor)
+                    managed.updateMenuItemLabel("fw_youtube_menu_mini_toggle", miniLabel, accentColor)
                 } else {
                     ytMenuInitialized = true
                     managed.setMenuItems(
                         listOf(
                             FloatingWindowManager.WindowMenuItem("back", "← Go back", "fw_youtube_back") {
-                                if (webView.canGoBack()) webView.goBack()
+                                if (isMiniMode) {
+                                    if (feedWebView.canGoBack()) feedWebView.goBack()
+                                } else if (webView.canGoBack()) {
+                                    webView.goBack()
+                                }
                             },
                             FloatingWindowManager.WindowMenuItem("forward", "→ Go forward", "fw_youtube_forward") {
-                                if (webView.canGoForward()) webView.goForward()
+                                if (isMiniMode) {
+                                    if (feedWebView.canGoForward()) feedWebView.goForward()
+                                } else if (webView.canGoForward()) {
+                                    webView.goForward()
+                                }
                             },
                             FloatingWindowManager.WindowMenuItem("reload", "↻ Reload", "fw_youtube_reload") {
-                                webView.reload()
+                                if (isMiniMode) feedWebView.reload() else webView.reload()
+                            },
+                            FloatingWindowManager.WindowMenuItem(
+                                id = "mini_toggle",
+                                label = miniLabel,
+                                tag = "fw_youtube_menu_mini_toggle",
+                                textColor = accentColor
+                            ) {
+                                if (isMiniMode) expandFromMiniPlayer() else enterMiniPlayer()
                             },
                             FloatingWindowManager.WindowMenuItem(
                                 id = "voice_song_search",
@@ -3101,6 +3440,7 @@ object FloatingMiniApps {
                                 isYtAdBlockEnabled = !isYtAdBlockEnabled
                                 prefs.edit().putBoolean(PREF_YOUTUBE_ADBLOCK, isYtAdBlockEnabled).apply()
                                 webView.reload()
+                                if (feedLoaded) feedWebView.reload()
                                 refreshYtMenu()
                             },
                             FloatingWindowManager.WindowMenuItem("copy_url", "📋 Copy URL", "fw_youtube_copy_url") {
@@ -3125,6 +3465,7 @@ object FloatingMiniApps {
                                     webView.settings.useWideViewPort = true
                                     webView.loadUrl("https://m.youtube.com")
                                 }
+                                expandFromMiniPlayer()
                                 refreshYtMenu()
                             }
                         )
@@ -3134,7 +3475,18 @@ object FloatingMiniApps {
             refreshYtMenu()
 
             managed.onBackPressed = {
-                if (webView.canGoBack()) {
+                if (isMiniMode) {
+                    if (feedWebView.canGoBack()) {
+                        feedWebView.goBack()
+                        true
+                    } else {
+                        expandFromMiniPlayer()
+                        true
+                    }
+                } else if (playerContainer.visibility != View.VISIBLE && feedWebView.canGoBack()) {
+                    feedWebView.goBack()
+                    true
+                } else if (webView.canGoBack()) {
                     webView.goBack()
                     true
                 } else {
@@ -3150,8 +3502,12 @@ object FloatingMiniApps {
                     webView.stopLoading()
                     webView.destroy()
                 }
+                runCatching {
+                    feedWebView.stopLoading()
+                    feedWebView.destroy()
+                }
             }
-            webView to cleanup
+            rootBox to cleanup
         }
     }
 
@@ -3693,9 +4049,10 @@ object FloatingMiniApps {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    Gravity.TOP or Gravity.START
                 ).apply {
                     topMargin = dp(context, 4f)
+                    marginStart = dp(context, 4f)
                 }
             }
             fun buildNotePillActionBtn(btnTag: String, label: String): TextView = TextView(context).apply {
@@ -3706,7 +4063,8 @@ object FloatingMiniApps {
                 setTextColor(Color.WHITE)
                 setPadding(dp(context, 8f), dp(context, 4f), dp(context, 8f), dp(context, 4f))
                 isClickable = true
-                isFocusable = true
+                isFocusable = false
+                isFocusableInTouchMode = false
             }
             val btnPillCopy = buildNotePillActionBtn("fw_notes_pill_copy", "Copy")
             val btnPillCut = buildNotePillActionBtn("fw_notes_pill_cut", "Cut")
@@ -3950,7 +4308,8 @@ object FloatingMiniApps {
                 btnCut = btnPillCut,
                 btnPaste = btnPillPaste,
                 btnSelectAll = btnPillSelectAll,
-                onBeforeEditFocus = { manager.ensureInputFocusFlags(managed) }
+                onBeforeEditFocus = { manager.ensureInputFocusFlags(managed) },
+                hostContainer = container
             )
 
             val readerScroll = ScrollView(context).apply {
@@ -4315,12 +4674,85 @@ object FloatingMiniApps {
         btnCut: View,
         btnPaste: View,
         btnSelectAll: View,
-        onBeforeEditFocus: (() -> Unit)? = null
+        onBeforeEditFocus: (() -> Unit)? = null,
+        hostContainer: FrameLayout? = null
     ) {
         var activeEt: EditText = editTexts.first()
         var activeActionMode: ActionMode? = null
+        var keepPillOpenFromLongPress = false
+
+        listOf(btnCopy, btnCut, btnPaste, btnSelectAll).forEach { b ->
+            b.isFocusable = false
+            b.isFocusableInTouchMode = false
+        }
+
+        fun positionPillNearSelection(et: EditText) {
+            val host = hostContainer ?: return
+            val hostW = host.width
+            val hostH = host.height
+            if (hostW <= 0 || hostH <= 0) return
+
+            pillBar.measure(
+                View.MeasureSpec.makeMeasureSpec(hostW, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(hostH, View.MeasureSpec.AT_MOST)
+            )
+            val pillW = pillBar.measuredWidth.coerceAtLeast(1)
+            val pillH = pillBar.measuredHeight.coerceAtLeast(1)
+            val pad = dp(context, 6f).toFloat()
+
+            val hostLoc = IntArray(2)
+            val etLoc = IntArray(2)
+            host.getLocationInWindow(hostLoc)
+            et.getLocationInWindow(etLoc)
+
+            val relEtX = (etLoc[0] - hostLoc[0]).toFloat()
+            val relEtY = (etLoc[1] - hostLoc[1]).toFloat()
+            val layout = et.layout
+
+            val targetX: Float
+            val targetY: Float
+            if (layout != null) {
+                val len = et.text?.length ?: 0
+                val selStart = et.selectionStart.coerceIn(0, len)
+                val selEnd = et.selectionEnd.coerceIn(0, len)
+                val anchorOffset = minOf(selStart, selEnd)
+                val line = layout.getLineForOffset(anchorOffset)
+                val lineTopInEt = layout.getLineTop(line) + et.totalPaddingTop - et.scrollY
+                val lineBottomInEt = layout.getLineBottom(line) + et.totalPaddingTop - et.scrollY
+                val horizInEt = layout.getPrimaryHorizontal(anchorOffset) + et.totalPaddingLeft - et.scrollX
+
+                val desiredX = relEtX + horizInEt - pillW / 2f
+                val maxX = (hostW - pillW - pad).coerceAtLeast(pad)
+                targetX = desiredX.coerceIn(pad, maxX)
+
+                val aboveY = relEtY + lineTopInEt - pillH - dp(context, 8f)
+                val belowY = relEtY + lineBottomInEt + dp(context, 8f)
+                val maxY = (hostH - pillH - pad).coerceAtLeast(pad)
+                targetY = (if (aboveY >= pad) aboveY else belowY).coerceIn(pad, maxY)
+            } else {
+                val maxX = (hostW - pillW - pad).coerceAtLeast(pad)
+                targetX = ((hostW - pillW) / 2f).coerceIn(pad, maxX)
+                targetY = (relEtY - pillH - dp(context, 6f)).coerceIn(pad, (hostH - pillH - pad).coerceAtLeast(pad))
+            }
+
+            pillBar.translationX = targetX
+            pillBar.translationY = targetY
+        }
+
+        fun showPillForEditText(et: EditText) {
+            activeEt = et
+            pillBar.visibility = View.VISIBLE
+            pillBar.bringToFront()
+            positionPillNearSelection(et)
+            et.post {
+                if (pillBar.visibility == View.VISIBLE) {
+                    positionPillNearSelection(et)
+                }
+            }
+        }
 
         fun dismissToolbarAndClearSelection(et: EditText, clearSelection: Boolean) {
+            keepPillOpenFromLongPress = false
             pillBar.visibility = View.GONE
             val mode = activeActionMode
             activeActionMode = null
@@ -4404,7 +4836,7 @@ object FloatingMiniApps {
             onBeforeEditFocus?.invoke()
             activeEt.requestFocus()
             activeEt.selectAll()
-            dismissToolbarAndClearSelection(activeEt, clearSelection = false)
+            showPillForEditText(activeEt)
         }
 
         fun buildActionCallback(et: EditText): ActionMode.Callback {
@@ -4441,7 +4873,7 @@ object FloatingMiniApps {
                     }
                     android.R.id.selectAll -> {
                         et.selectAll()
-                        dismissToolbarAndClearSelection(et, clearSelection = false)
+                        showPillForEditText(et)
                         true
                     }
                     else -> false
@@ -4450,11 +4882,9 @@ object FloatingMiniApps {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 object : ActionMode.Callback2() {
                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                        activeEt = et
                         activeActionMode = mode
                         ensureMenu(menu)
-                        pillBar.visibility = View.VISIBLE
-                        pillBar.bringToFront()
+                        showPillForEditText(et)
                         return true
                     }
 
@@ -4470,7 +4900,7 @@ object FloatingMiniApps {
                         if (activeActionMode === mode) {
                             activeActionMode = null
                         }
-                        if (et.selectionStart == et.selectionEnd) {
+                        if (et.selectionStart == et.selectionEnd && !keepPillOpenFromLongPress) {
                             pillBar.visibility = View.GONE
                         }
                     }
@@ -4478,11 +4908,9 @@ object FloatingMiniApps {
             } else {
                 object : ActionMode.Callback {
                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                        activeEt = et
                         activeActionMode = mode
                         ensureMenu(menu)
-                        pillBar.visibility = View.VISIBLE
-                        pillBar.bringToFront()
+                        showPillForEditText(et)
                         return true
                     }
 
@@ -4498,7 +4926,7 @@ object FloatingMiniApps {
                         if (activeActionMode === mode) {
                             activeActionMode = null
                         }
-                        if (et.selectionStart == et.selectionEnd) {
+                        if (et.selectionStart == et.selectionEnd && !keepPillOpenFromLongPress) {
                             pillBar.visibility = View.GONE
                         }
                     }
@@ -4516,19 +4944,40 @@ object FloatingMiniApps {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 et.customInsertionActionModeCallback = cb
             }
-            val prevFocusListener = et.onFocusChangeListener
-            et.setOnFocusChangeListener { v, hasFocus ->
-                prevFocusListener?.onFocusChange(v, hasFocus)
-                if (!hasFocus && editTexts.none { it.hasFocus() }) {
+            et.setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) {
+                    onBeforeEditFocus?.invoke()
+                } else if (editTexts.none { it.hasFocus() }) {
+                    keepPillOpenFromLongPress = false
                     pillBar.visibility = View.GONE
                 }
             }
+            et.setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        keepPillOpenFromLongPress = false
+                        onBeforeEditFocus?.invoke()
+                        et.requestFocus()
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        et.post {
+                            if (et.hasFocus()) {
+                                if (et.selectionStart != et.selectionEnd || keepPillOpenFromLongPress) {
+                                    showPillForEditText(et)
+                                } else if (activeActionMode == null) {
+                                    pillBar.visibility = View.GONE
+                                }
+                            }
+                        }
+                    }
+                }
+                false
+            }
             et.setOnLongClickListener {
-                activeEt = et
+                keepPillOpenFromLongPress = true
                 onBeforeEditFocus?.invoke()
                 et.requestFocus()
-                pillBar.visibility = View.VISIBLE
-                pillBar.bringToFront()
+                showPillForEditText(et)
                 false
             }
         }
@@ -5075,7 +5524,8 @@ object FloatingMiniApps {
         context: Context,
         manager: FloatingWindowManager,
         accentColor: Int,
-        aiModeId: String
+        aiModeId: String,
+        stackNewInstance: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
         val (title, targetUrl, iconRes) = when (aiModeId) {
             "chatgpt" -> Triple(
@@ -5095,8 +5545,14 @@ object FloatingMiniApps {
             )
         }
 
+        val baseWindowId = "floating_ai_$aiModeId"
+        val targetWindowId = if (stackNewInstance) {
+            manager.allocateStackedWindowId(baseWindowId)
+        } else {
+            baseWindowId
+        }
         return manager.openOrFocusWindow(
-            windowId = "floating_ai_$aiModeId",
+            windowId = targetWindowId,
             title = title,
             accentColor = accentColor,
             iconRes = iconRes,

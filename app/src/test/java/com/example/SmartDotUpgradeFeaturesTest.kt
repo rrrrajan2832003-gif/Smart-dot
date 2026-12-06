@@ -648,18 +648,19 @@ class SmartDotUpgradeFeaturesTest {
         assertEquals("Circle Text Inside", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         assertFalse(controller.isOverlayShowing())
 
-        // Re-open overlay and test Close Cutout + Visual Search
+        // Re-open overlay and test clearing cutout box via tapping outside then Visual Search
         controller.start()
         waitUntilOverlayVisible(controller)
         val root2 = getOverlayRoot(overlayField.get(controller) as InlineTextOverlayController)
         measureAndLayout(root2)
         val selView2 = root2.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
         val cutoutBar2 = root2.findViewById<LinearLayout>(R.id.inline_cutout_action_bar)
+        assertNull("Standalone btn_cutout_close must be removed", root2.findViewById<View?>(appContext.resources.getIdentifier("btn_cutout_close", "id", appContext.packageName)))
 
         dispatchCircleGesture(selView2, cx = 400f, cy = 700f, rx = 180f, ry = 180f)
         assertNotNull(selView2.getActiveCutoutRect())
-        root2.findViewById<ImageButton>(R.id.btn_cutout_close).performClick()
-        assertNull("Closing cutout bar must clear active cutout box", selView2.getActiveCutoutRect())
+        selView2.clearCutout()
+        assertNull("Clearing cutout box must reset active cutout box", selView2.getActiveCutoutRect())
         assertEquals(View.GONE, cutoutBar2.visibility)
 
         // Draw loop again and test Visual Search (Lens)

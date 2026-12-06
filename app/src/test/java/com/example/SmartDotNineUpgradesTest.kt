@@ -22,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -137,16 +138,18 @@ class SmartDotNineUpgradesTest {
             resolveInfo
         )
 
-        // Edit custom prompts in MainActivity Settings UI
-        composeRule.scrollSettingsToTag("input_quick_prompt_1")
+        // Edit custom Box 2 prompts in MainActivity Settings UI (Box 1 removed)
+        composeRule.scrollSettingsToTag("input_box2_preset_1")
             .performTextReplacement("Hindi meaning of ")
-        composeRule.scrollSettingsToTag("input_quick_prompt_2")
+        composeRule.scrollSettingsToTag("input_box2_preset_2")
             .performTextReplacement("Synonym of ")
+        composeRule.scrollSettingsToTag("btn_save_quick_prompts")
+            .performClick()
         composeRule.waitForIdle()
 
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-        assertEquals("Hindi meaning of ", SelectionToolbarHelper.getQuickPrompt1(prefs))
-        assertEquals("Synonym of ", SelectionToolbarHelper.getQuickPrompt2(prefs))
+        assertEquals("Hindi meaning of ", SelectionToolbarHelper.getBox2Preset1Text(prefs))
+        assertEquals("Synonym of ", SelectionToolbarHelper.getBox2Preset2Text(prefs))
 
         // Start inline overlay and test customized Preset 1 + Dedicated 2nd Browser AI Question Box
         val scope = CoroutineScope(Dispatchers.Main + Job())
@@ -213,12 +216,13 @@ class SmartDotNineUpgradesTest {
             // Drain any pending activity
             while (Shadows.shadowOf(appContext).nextStartedActivity != null) { /* drain */ }
 
-            // Preset 1 uses customized "Hindi meaning of "
-            root.findViewById<ImageButton>(R.id.btn_word_preset_1).performClick()
+            // Box 2 Preset 1 uses customized "Hindi meaning of " and opens Floating Browser Google AI Mode
+            root.findViewById<ImageButton>(R.id.btn_word_browser_preset_1).performClick()
             ShadowLooper.idleMainLooper()
-            val searchIntent = Shadows.shadowOf(appContext).nextStartedActivity
-            assertNotNull(searchIntent)
-            assertEquals("Hindi meaning of Nebula", searchIntent!!.getStringExtra(SearchManager.QUERY))
+            assertTrue("Box 2 Preset 1 must open Floating Browser", fwm.hasWindow("floating_browser"))
+            val presetWebView = findWebView(fwm.getWindow("floating_browser")!!.rootView)!!
+            assertTrue(presetWebView.url.orEmpty().contains("udm=50"))
+            assertTrue(presetWebView.url.orEmpty().contains("Hindi+meaning+of+Nebula"))
 
             // Re-open and test 2nd dedicated question box -> Floating Browser Google AI Mode
             if (controller.isOverlayShowing()) overlayCtrl.dismiss()

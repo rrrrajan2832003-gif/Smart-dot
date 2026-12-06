@@ -350,7 +350,7 @@ class EdgeAndRealmeUpgradesTest {
     }
 
     @Test
-    fun `SmartDotScreen exposes Touch Sensitivity and Menu Animation Speed sliders with zero Vibration Feedback toggle`() {
+    fun `SmartDotScreen exposes Sidebar Vertical Position slider and removes Touch Sensitivity, Menu Animation Speed, and Vibration Feedback`() {
         composeTestRule.setContent {
             MyApplicationTheme {
                 SmartDotScreen(
@@ -367,8 +367,9 @@ class EdgeAndRealmeUpgradesTest {
             }
         }
 
-        composeTestRule.onNodeWithTag("slider_touch_sensitivity").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("slider_menu_anim_speed").performScrollTo().assertIsDisplayed()
+        composeTestRule.scrollSettingsToTag("slider_sidebar_vertical_position").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("slider_touch_sensitivity").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("slider_menu_anim_speed").assertDoesNotExist()
         assertEquals(
             "Vibration Feedback UI toggle must be completely removed",
             0,

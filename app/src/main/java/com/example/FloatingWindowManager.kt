@@ -208,6 +208,19 @@ class FloatingWindowManager(
 
     fun hasWindow(windowId: String): Boolean = activeWindows.containsKey(windowId)
 
+    fun countWindowsWithPrefix(prefix: String): Int {
+        return activeWindows.keys.count { it == prefix || it.startsWith("${prefix}_") }
+    }
+
+    fun allocateStackedWindowId(baseId: String): String {
+        if (!activeWindows.containsKey(baseId)) return baseId
+        var index = 2
+        while (activeWindows.containsKey("${baseId}_$index")) {
+            index++
+        }
+        return "${baseId}_$index"
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     fun openOrFocusWindow(
         windowId: String,
@@ -233,7 +246,7 @@ class FloatingWindowManager(
 
         val defaultW = (310 * density).toInt().coerceIn((220 * density).toInt(), (screenW * 0.92f).toInt())
         val defaultH = (430 * density).toInt().coerceIn((240 * density).toInt(), (screenH * 0.78f).toInt())
-        val cascadeOffset = ((activeWindows.size % 5) * 22 * density).toInt()
+        val cascadeOffset = ((activeWindows.size % 6) * 24 * density).toInt()
         val initialX = (((screenW - defaultW) / 2) + cascadeOffset).coerceIn(8, (screenW - defaultW - 8).coerceAtLeast(8))
         val initialY = (((screenH - defaultH) / 3) + cascadeOffset).coerceIn(24, (screenH - defaultH - 24).coerceAtLeast(24))
 

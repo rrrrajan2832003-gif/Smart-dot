@@ -43,7 +43,7 @@ class FloatingServiceRegressionTest {
         val service = controller.create().get()
         val view = LayoutInflater.from(service).inflate(R.layout.floating_popup_layout, null)
         assertNotNull(view.findViewById<View>(R.id.ll_popup_container))
-        assertNotNull(view.findViewById<Button>(R.id.btn_clipboard_scan_screen))
+        assertEquals(0, service.resources.getIdentifier("btn_clipboard_scan_screen", "id", service.packageName))
     }
 
     @Test
@@ -89,7 +89,9 @@ class FloatingServiceRegressionTest {
         imgDot.dispatchTouchEvent(MotionEvent.obtain(downT + 40, downT + 60, MotionEvent.ACTION_UP, 10f, 10f, 0))
         assertFalse(popupFromDot?.isShowing == true)
 
-        // 2. Swiping the edge handle inward opens the sidebar
+        // 2. Swiping the edge handle inward opens the sidebar when assigned to open_menu
+        val prefs = service.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        EdgeGestureDetector.setAssignedAction(prefs, EdgeGestureDetector.EdgeGesture.SWIPE_LEFT, "open_menu")
         val swipeT = SystemClock.uptimeMillis()
         sidebarView.dispatchTouchEvent(MotionEvent.obtain(swipeT, swipeT, MotionEvent.ACTION_DOWN, 300f, 200f, 0))
         sidebarView.dispatchTouchEvent(MotionEvent.obtain(swipeT, swipeT + 60, MotionEvent.ACTION_UP, 120f, 200f, 0))
@@ -148,9 +150,7 @@ class FloatingServiceRegressionTest {
         tabBar.getChildAt(3).performClick()
         assertEquals(View.VISIBLE, layoutNotes.visibility)
 
-        val scanBtn = popupContent.findViewById<Button>(R.id.btn_clipboard_scan_screen)
-        assertNotNull(scanBtn)
-        assertEquals(service.getString(R.string.screen_copy_button_label), scanBtn.text.toString())
+        assertEquals(0, service.resources.getIdentifier("btn_clipboard_scan_screen", "id", service.packageName))
 
         // 5. Closing and reopening repeatedly works (alternating dot tap and edge swipe)
         for (cycle in 1..4) {

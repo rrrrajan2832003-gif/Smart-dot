@@ -350,10 +350,14 @@ class MainActivity : ComponentActivity() {
             sendBroadcast(updateIntent)
             isServiceRunningState.value = true
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !checkNotificationPermission()) {
-                requestNotificationPermission()
+            if (SmartDotAccessibilityService.isAccessibilityServiceEnabled(this)) {
+                startService(serviceIntent)
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !checkNotificationPermission()) {
+                    requestNotificationPermission()
+                }
+                ContextCompat.startForegroundService(this, serviceIntent)
             }
-            ContextCompat.startForegroundService(this, serviceIntent)
             isServiceRunningState.value = true
             Toast.makeText(this, "Floating Shortcuts service active.", Toast.LENGTH_SHORT).show()
         }
@@ -364,11 +368,6 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Overlay permission is required first!", Toast.LENGTH_LONG).show()
             requestOverlayPermission()
             return
-        }
-
-        // Check if Android 13+ notification permission is granted
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !checkNotificationPermission()) {
-            requestNotificationPermission()
         }
 
         val serviceIntent = Intent(this, FloatingService::class.java)
@@ -383,7 +382,14 @@ class MainActivity : ComponentActivity() {
             if (!dotEnabled && !sidebarEnabled) {
                 prefs.edit().putBoolean("floating_dot_enabled", true).apply()
             }
-            ContextCompat.startForegroundService(this, serviceIntent)
+            if (SmartDotAccessibilityService.isAccessibilityServiceEnabled(this)) {
+                startService(serviceIntent)
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !checkNotificationPermission()) {
+                    requestNotificationPermission()
+                }
+                ContextCompat.startForegroundService(this, serviceIntent)
+            }
             isServiceRunningState.value = true
             Toast.makeText(this, "Floating Shortcuts service active.", Toast.LENGTH_SHORT).show()
         }
@@ -433,8 +439,7 @@ fun SmartDotScreen(
     var sidebarHeight by remember { mutableStateOf(prefs.getInt("sidebar_height", 130)) }
     var sidebarWidth by remember { mutableStateOf(prefs.getInt("sidebar_width", 14).coerceIn(3, 16)) }
     var sidebarOpacity by remember { mutableStateOf(prefs.getInt("sidebar_opacity", 70)) }
-    var touchSensitivity by remember { mutableStateOf(prefs.getInt("sidebar_touch_sensitivity", 85)) }
-    var menuAnimSpeedMs by remember { mutableStateOf(prefs.getInt("menu_anim_speed_ms", 0).coerceIn(0, 60)) }
+    var sidebarVerticalPos by remember { mutableStateOf(prefs.getInt("sidebar_y_position", 50).coerceIn(0, 100)) }
     var sidebarStyle by remember { mutableStateOf(prefs.getString("sidebar_style", "Capsule") ?: "Capsule") }
     var sidebarAutoHide by remember { mutableStateOf(prefs.getBoolean("sidebar_autohide", false)) }
 
@@ -443,13 +448,12 @@ fun SmartDotScreen(
     var shortcutIconPreset by remember { mutableStateOf(prefs.getString("shortcut_icon_size_preset", "Extra Large") ?: "Extra Large") }
     var hideShortcutLabels by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_HIDE_SHORTCUT_LABELS, false)) }
 
-    // Smart Hardware, Shake-to-Torch, AI Key & Persistence state
+    // Smart Hardware, Shake-to-Torch & Persistence state
     var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
     var shakeSensitivity by remember { mutableStateOf(prefs.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)) }
     var shakeActionId by remember { mutableStateOf(ScreenOffGestureHelper.getShakeAction(prefs)) }
     var shakeActionExpanded by remember { mutableStateOf(false) }
     var shakeScreenOffEnabled by remember { mutableStateOf(ScreenOffGestureHelper.isShakeScreenOffEnabled(prefs)) }
-    var geminiApiKeyInput by remember { mutableStateOf(prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "") ?: "") }
 
     // Google Drive SAF Backup state
     val backupScope = rememberCoroutineScope()
@@ -457,17 +461,9 @@ fun SmartDotScreen(
     var driveStatus by remember { mutableStateOf(NotesBackupManager.getStatus(context)) }
     var driveStatusMessage by remember { mutableStateOf<String?>(null) }
 
-    // Direct WhatsApp / Meta AI Shortcut Builder state + cached shortcuts list
-    var customWaTitleInput by remember { mutableStateOf("") }
-    var customWaPhoneInput by remember { mutableStateOf("") }
-    val customWaShortcuts = remember {
-        mutableStateListOf<CustomWhatsAppShortcut>().apply {
-            addAll(getCustomWhatsAppShortcuts(prefs))
-        }
-    }
     var shortcutIds by remember { mutableStateOf(getShortcutsList(prefs)) }
 
-    // Selection Toolbar Order & Presets state
+    // Text Copy Toolbar & Presets state
     val toolbarOrderList = remember {
         mutableStateListOf<SelectionToolbarHelper.ToolbarAction>().apply {
             addAll(SelectionToolbarHelper.getToolbarOrder(prefs))
@@ -483,18 +479,11 @@ fun SmartDotScreen(
     val rowHeightsPx = remember { mutableStateMapOf<SelectionToolbarHelper.ToolbarAction, Int>() }
     val itemSpacingPx = with(LocalDensity.current) { 8.dp.toPx() }
     val fallbackRowHeightPx = with(LocalDensity.current) { 56.dp.toPx() }
-    var showQuestionBox1 by remember {
-        mutableStateOf(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
-    }
     var showQuestionBox2 by remember {
         mutableStateOf(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
     }
-    var quickPrompt1 by remember { mutableStateOf(SelectionToolbarHelper.getQuickPrompt1(prefs)) }
-    var quickPrompt2 by remember { mutableStateOf(SelectionToolbarHelper.getQuickPrompt2(prefs)) }
     var box2Preset1 by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset1Text(prefs)) }
     var box2Preset2 by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset2Text(prefs)) }
-    var box1Preset1Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox1Preset1Icon(prefs)) }
-    var box1Preset2Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox1Preset2Icon(prefs)) }
     var box2Preset1Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset1Icon(prefs)) }
     var box2Preset2Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset2Icon(prefs)) }
 
@@ -1270,32 +1259,36 @@ fun SmartDotScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    val sensitivityLabel = when {
-                        touchSensitivity >= 80 -> "Ultra-High"
-                        touchSensitivity >= 55 -> "High"
-                        touchSensitivity >= 30 -> "Medium"
-                        else -> "Low"
+                    val verticalPosLabel = when {
+                        sidebarVerticalPos <= 20 -> "Top"
+                        sidebarVerticalPos <= 40 -> "Upper"
+                        sidebarVerticalPos <= 60 -> "Center"
+                        sidebarVerticalPos <= 80 -> "Lower"
+                        else -> "Bottom"
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(text = "Touch Sensitivity", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        Text(text = "$sensitivityLabel ($touchSensitivity%)", style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
+                        Text(text = "Sidebar Vertical Position", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
+                        Text(text = "$verticalPosLabel ($sidebarVerticalPos%)", style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
                     }
                     Slider(
-                        value = touchSensitivity.toFloat(),
-                        onValueChange = { touchSensitivity = it.roundToInt() },
+                        value = sidebarVerticalPos.toFloat(),
+                        onValueChange = { newVal ->
+                            val clamped = newVal.roundToInt().coerceIn(0, 100)
+                            if (clamped != sidebarVerticalPos) {
+                                sidebarVerticalPos = clamped
+                                prefs.edit().putInt("sidebar_y_position", clamped).apply()
+                                updateServiceStyle()
+                            }
+                        },
                         onValueChangeFinished = {
-                            val mappedLegacyDp = (22 + ((100 - touchSensitivity) * 0.25f)).roundToInt()
-                            prefs.edit()
-                                .putInt("sidebar_touch_sensitivity", touchSensitivity)
-                                .putInt("sidebar_sensitivity", mappedLegacyDp)
-                                .apply()
+                            prefs.edit().putInt("sidebar_y_position", sidebarVerticalPos.coerceIn(0, 100)).apply()
                             updateServiceStyle()
                         },
                         valueRange = 0f..100f,
-                        modifier = Modifier.testTag("slider_touch_sensitivity"),
+                        modifier = Modifier.testTag("slider_sidebar_vertical_position"),
                         colors = SliderDefaults.colors(
                             thumbColor = activeAccent,
                             activeTrackColor = activeAccent,
@@ -1306,45 +1299,8 @@ fun SmartDotScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(text = "Low", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                        Text(text = "Ultra-High", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    val animLabel = when {
-                        menuAnimSpeedMs == 0 -> "Instant (0ms)"
-                        menuAnimSpeedMs <= 30 -> "Fast (${menuAnimSpeedMs}ms)"
-                        else -> "Smooth (${menuAnimSpeedMs}ms)"
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(text = "Menu Animation Speed", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF94A3B8))
-                        Text(text = animLabel, style = MaterialTheme.typography.bodyMedium, color = activeAccent, fontWeight = FontWeight.Bold)
-                    }
-                    Slider(
-                        value = menuAnimSpeedMs.toFloat(),
-                        onValueChange = { menuAnimSpeedMs = it.roundToInt() },
-                        onValueChangeFinished = {
-                            prefs.edit().putInt("menu_anim_speed_ms", menuAnimSpeedMs).apply()
-                            updateServiceStyle()
-                        },
-                        valueRange = 0f..60f,
-                        modifier = Modifier.testTag("slider_menu_anim_speed"),
-                        colors = SliderDefaults.colors(
-                            thumbColor = activeAccent,
-                            activeTrackColor = activeAccent,
-                            inactiveTrackColor = Color(0xFF475569)
-                        )
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(text = "Instant 0ms", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                        Text(text = "60ms", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                        Text(text = "Top", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                        Text(text = "Bottom", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                     }
 
                     Divider(color = Color(0xFF334155), modifier = Modifier.padding(vertical = 12.dp))
@@ -1749,68 +1705,6 @@ fun SmartDotScreen(
 
                 HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
 
-                // AI Assistant Gemini API Key (Optional)
-                Text(
-                    text = "Gemini API Key (Optional)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF8FAFC),
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-                OutlinedTextField(
-                    value = geminiApiKeyInput,
-                    onValueChange = { geminiApiKeyInput = it },
-                    placeholder = { Text("Paste free Gemini API key (optional)", color = Color(0xFF64748B), fontSize = 12.sp) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = accentParseColor,
-                        unfocusedBorderColor = Color(0xFF475569),
-                        focusedContainerColor = Color(0xFF0F172A),
-                        unfocusedContainerColor = Color(0xFF0F172A)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("input_gemini_api_key")
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            prefs.edit().putString(AiAssistantHelper.PREF_GEMINI_API_KEY, geminiApiKeyInput.trim()).apply()
-                            Toast.makeText(context, "AI API key saved.", Toast.LENGTH_SHORT).show()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = accentParseColor, contentColor = Color.Black),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .testTag("btn_save_gemini_key")
-                    ) {
-                        Text("Save AI Key", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            geminiApiKeyInput = ""
-                            prefs.edit().remove(AiAssistantHelper.PREF_GEMINI_API_KEY).apply()
-                            Toast.makeText(context, "Cleared AI key (using web fallback).", Toast.LENGTH_SHORT).show()
-                        },
-                        border = BorderStroke(1.dp, Color(0xFF475569)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFCBD5E1)),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(42.dp)
-                    ) {
-                        Text("Clear", fontSize = 12.sp)
-                    }
-                }
-
-                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
-
                 // Battery Optimization & Realme Auto-Launch Persistence
                 Text(
                     text = "Background Persistence",
@@ -2058,166 +1952,7 @@ fun SmartDotScreen(
         }
         }
 
-        // Direct WhatsApp Chat / Meta AI Shortcut Builder (standalone card; Custom Shortcuts grid removed)
-        item(key = "card_custom_wa") {
-        val builderAccent = activeAccent
-
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
-                .testTag("custom_wa_builder_card"),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "Direct WhatsApp Chat / Meta AI",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = builderAccent,
-                    modifier = Modifier.padding(bottom = 10.dp)
-                )
-                OutlinedTextField(
-                    value = customWaTitleInput,
-                    onValueChange = { customWaTitleInput = it },
-                    placeholder = { Text("Shortcut Title (e.g. Meta AI, Work Chat)", color = Color(0xFF64748B), fontSize = 11.sp) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = builderAccent,
-                        unfocusedBorderColor = Color(0xFF475569),
-                        focusedContainerColor = Color(0xFF0F172A),
-                        unfocusedContainerColor = Color(0xFF0F172A)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("input_custom_wa_title")
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = customWaPhoneInput,
-                        onValueChange = { customWaPhoneInput = it },
-                        placeholder = { Text("Phone + Country Code (e.g. 13135550002)", color = Color(0xFF64748B), fontSize = 11.sp) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = builderAccent,
-                            unfocusedBorderColor = Color(0xFF475569),
-                            focusedContainerColor = Color(0xFF0F172A),
-                            unfocusedContainerColor = Color(0xFF0F172A)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("input_custom_wa_phone")
-                    )
-                    Button(
-                        onClick = {
-                            val saved = saveCustomWhatsAppShortcut(prefs, customWaTitleInput, customWaPhoneInput)
-                            if (saved == null) {
-                                Toast.makeText(context, "Enter both a title and valid phone number.", Toast.LENGTH_SHORT).show()
-                            } else {
-                                customWaShortcuts.clear()
-                                customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
-                                val currentList = shortcutIds.toMutableList()
-                                if (!currentList.contains(saved.id)) {
-                                    currentList.add(saved.id)
-                                    saveShortcutsList(prefs, currentList)
-                                    shortcutIds = currentList
-                                    updateServiceStyle()
-                                }
-                                customWaTitleInput = ""
-                                customWaPhoneInput = ""
-                                Toast.makeText(context, "Added ${saved.title} WhatsApp shortcut", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = builderAccent,
-                            contentColor = Color.Black
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("btn_save_custom_wa")
-                    ) {
-                        Text("Save & Add", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                if (customWaShortcuts.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    customWaShortcuts.forEach { item ->
-                        val isInShortcuts = item.id in shortcutIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "+${item.phoneDigits}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
-                            if (!isInShortcuts) {
-                                TextButton(
-                                    onClick = {
-                                        val updatedList = shortcutIds + item.id
-                                        saveShortcutsList(prefs, updatedList)
-                                        shortcutIds = updatedList
-                                        updateServiceStyle()
-                                    },
-                                    modifier = Modifier.testTag("btn_add_custom_wa_${item.id}")
-                                ) {
-                                    Text("Add", color = builderAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    deleteCustomWhatsAppShortcut(prefs, item.id)
-                                    customWaShortcuts.clear()
-                                    customWaShortcuts.addAll(getCustomWhatsAppShortcuts(prefs))
-                                    val updatedList = shortcutIds.toMutableList()
-                                    if (updatedList.remove(item.id)) {
-                                        saveShortcutsList(prefs, updatedList)
-                                        shortcutIds = updatedList
-                                        updateServiceStyle()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("btn_delete_custom_wa_${item.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = "Delete ${item.title}",
-                                    tint = Color(0xFFEF4444)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }
-
-        // SELECTION TOOLBAR ORDER & VISIBILITY CUSTOMIZER (10 Unified Actions for Text Copy & Cutout Box)
+        // TEXT COPY TOOLBAR ORDER & VISIBILITY CUSTOMIZER
         item(key = "card_selection_toolbar") {
         val toggleToolbarVisibility: (SelectionToolbarHelper.ToolbarAction) -> Unit = { action ->
             if (action in hiddenToolbarActions) {
@@ -2244,7 +1979,7 @@ fun SmartDotScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Selection Toolbar Order",
+                        text = "Text Copy Toolbar",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFF8FAFC),
@@ -2260,7 +1995,7 @@ fun SmartDotScreen(
                             hiddenToolbarActions.clear()
                             SelectionToolbarHelper.saveToolbarOrder(prefs, toolbarOrderList)
                             SelectionToolbarHelper.saveHiddenToolbarActions(prefs, emptySet())
-                            Toast.makeText(context, "Selection toolbar order reset", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Text Copy toolbar order reset", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier
                             .size(48.dp)
@@ -2268,7 +2003,7 @@ fun SmartDotScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Reset Selection Toolbar Order",
+                            contentDescription = "Reset Text Copy Toolbar",
                             tint = parsedAccentColor
                         )
                     }
@@ -2450,43 +2185,6 @@ fun SmartDotScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Question Box 1 (Ask AI / Search)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFF8FAFC),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp)
-                                    .alpha(if (showQuestionBox1) 1f else 0.5f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    val updated = !showQuestionBox1
-                                    showQuestionBox1 = updated
-                                    SelectionToolbarHelper.setShowQuestionBox1Enabled(prefs, updated)
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("btn_toggle_question_box_1")
-                            ) {
-                                Icon(
-                                    imageVector = if (showQuestionBox1) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = if (showQuestionBox1) "Hide Question Box 1" else "Show Question Box 1",
-                                    tint = if (showQuestionBox1) parsedAccentColor else Color(0xFF64748B)
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = Color(0xFF1E293B), thickness = 1.dp)
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
                                 text = "Question Box 2 (Floating Google AI)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
@@ -2609,40 +2307,6 @@ fun SmartDotScreen(
                 }
 
                 PresetButtonEditorCard(
-                    title = "Box 1 - Button 1",
-                    promptValue = quickPrompt1,
-                    onPromptChange = { updated ->
-                        quickPrompt1 = updated
-                        SelectionToolbarHelper.saveQuickPrompt1(prefs, updated)
-                    },
-                    inputTag = "input_quick_prompt_1",
-                    selectedIcon = box1Preset1Icon,
-                    onIconSelected = { option ->
-                        box1Preset1Icon = option
-                        SelectionToolbarHelper.saveBox1Preset1Icon(prefs, option)
-                    },
-                    iconTagPrefix = "btn_preset_icon_box1_1"
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                PresetButtonEditorCard(
-                    title = "Box 1 - Button 2",
-                    promptValue = quickPrompt2,
-                    onPromptChange = { updated ->
-                        quickPrompt2 = updated
-                        SelectionToolbarHelper.saveQuickPrompt2(prefs, updated)
-                    },
-                    inputTag = "input_quick_prompt_2",
-                    selectedIcon = box1Preset2Icon,
-                    onIconSelected = { option ->
-                        box1Preset2Icon = option
-                        SelectionToolbarHelper.saveBox1Preset2Icon(prefs, option)
-                    },
-                    iconTagPrefix = "btn_preset_icon_box1_2"
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                PresetButtonEditorCard(
                     title = "Box 2 - Button 1",
                     promptValue = box2Preset1,
                     onPromptChange = { updated ->
@@ -2679,12 +2343,8 @@ fun SmartDotScreen(
 
                 Button(
                     onClick = {
-                        SelectionToolbarHelper.saveQuickPrompt1(prefs, quickPrompt1)
-                        SelectionToolbarHelper.saveQuickPrompt2(prefs, quickPrompt2)
                         SelectionToolbarHelper.saveBox2Preset1Text(prefs, box2Preset1)
                         SelectionToolbarHelper.saveBox2Preset2Text(prefs, box2Preset2)
-                        SelectionToolbarHelper.saveBox1Preset1Icon(prefs, box1Preset1Icon)
-                        SelectionToolbarHelper.saveBox1Preset2Icon(prefs, box1Preset2Icon)
                         SelectionToolbarHelper.saveBox2Preset1Icon(prefs, box2Preset1Icon)
                         SelectionToolbarHelper.saveBox2Preset2Icon(prefs, box2Preset2Icon)
                         Toast.makeText(

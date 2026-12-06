@@ -19,6 +19,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
@@ -234,8 +235,12 @@ class FloatingService : Service() {
     }
 
     companion object {
+        const val FLOATING_FG_NOTIF_ID = 1001
         const val MUSIC_NOTIF_ID = 1002
         const val ACTION_UPDATE_SETTINGS = "com.example.UPDATE_SETTINGS"
+        const val ACTION_CLEAR_IDLE_NOTIFICATION = "com.example.ACTION_CLEAR_IDLE_NOTIFICATION"
+        const val ACTION_EXECUTE_SHAKE_ACTION = "com.example.ACTION_EXECUTE_SHAKE_ACTION"
+        const val EXTRA_SHAKE_ACTION_ID = "extra_shake_action_id"
         const val ACTION_SCREEN_RECORD_RESULT = "com.example.ACTION_SCREEN_RECORD_RESULT"
         const val ACTION_MUSIC_PLAY_PAUSE = "com.example.ACTION_MUSIC_PLAY_PAUSE"
         const val ACTION_MUSIC_STOP = "com.example.ACTION_MUSIC_STOP"
@@ -314,6 +319,31 @@ class FloatingService : Service() {
                 ensureEdgeSidebarVisibleForSystemUi()
             }
         }
+        SmartDotAccessibilityService.onAccessibilityConnectionChangedListener = { connected ->
+            Handler(Looper.getMainLooper()).post {
+                syncShakeTorchListener()
+                if (connected && screenRecorderManager?.isRecording != true) {
+                    clearIdleForegroundNotification()
+                }
+            }
+        }
+    }
+
+    private fun clearIdleForegroundNotification() {
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(FLOATING_FG_NOTIF_ID)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::windowManager.isInitialized && ::prefs.isInitialized) {
+            setupSidebarWidget()
+        }
     }
 
     private fun ensureCachesInitialized() {
@@ -380,34 +410,55 @@ class FloatingService : Service() {
         val canStartProjectionFgs = isScreenRecordResult &&
             recordResultCode == Activity.RESULT_OK &&
             recordData != null
-
-        try {
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                if (canStartProjectionFgs) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                }
-            } else {
-                0
+        val a11yActive = SmartDotAccessibilityService.isAccessibilityServiceEnabled(this)
+        if (intent?.action == ACTION_CLEAR_IDLE_NOTIFICATION) {
+            if (a11yActive && screenRecorderManager?.isRecording != true) {
+                clearIdleForegroundNotification()
             }
-            ServiceCompat.startForeground(this, 1001, getForegroundNotification(), fgsType)
-        } catch (e: Exception) {
-            Log.e("FloatingService", "Failed starting foreground service", e)
-            isRunning = false
-            stopSelf()
-            return START_NOT_STICKY
+            if (isRunning) {
+                return START_STICKY
+            }
+        }
+
+        val isRecordingActive = canStartProjectionFgs || (screenRecorderManager?.isRecording == true)
+        if (isRecordingActive || !a11yActive) {
+            try {
+                val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    if (canStartProjectionFgs) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    } else {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    }
+                } else {
+                    0
+                }
+                ServiceCompat.startForeground(this, FLOATING_FG_NOTIF_ID, getForegroundNotification(), fgsType)
+            } catch (e: Exception) {
+                Log.e("FloatingService", "Failed starting foreground service", e)
+                isRunning = false
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        } else {
+            clearIdleForegroundNotification()
         }
 
         if (intent?.action == ACTION_MUSIC_PLAY_PAUSE) {
             FloatingGalleryMusicHelper.toggleBackgroundPlayPause()
         } else if (intent?.action == ACTION_MUSIC_STOP) {
             stopMusicPlaybackAndCancelNotification()
+        } else if (intent?.action == ACTION_EXECUTE_SHAKE_ACTION) {
+            val shakeActionId = intent.getStringExtra(EXTRA_SHAKE_ACTION_ID)
+            if (!shakeActionId.isNullOrBlank()) {
+                executeAction(shakeActionId)
+            }
         } else if (intent?.action == BootReceiver.ACTION_SHAKE_HEARTBEAT) {
             if (prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)) {
                 reRegisterShakeSensor()
-                scheduleShakeHeartbeatAlarm(this)
+                if (!SmartDotAccessibilityService.isHandlingShakeTorch()) {
+                    scheduleShakeHeartbeatAlarm(this)
+                }
             } else {
                 cancelShakeHeartbeatAlarm(this)
             }
@@ -1563,7 +1614,15 @@ class FloatingService : Service() {
     private fun toggleFlashlight() {
         val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? android.hardware.camera2.CameraManager ?: return
         try {
-            val cameraId = cameraManager.cameraIdList.firstOrNull() ?: return
+            val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                runCatching {
+                    cameraManager.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }.getOrDefault(false)
+            } ?: cameraManager.cameraIdList.firstOrNull() ?: return
+            SmartDotAccessibilityService.instance?.let { a11y ->
+                isFlashlightOn = a11y.isTorchActive
+            }
             isFlashlightOn = !isFlashlightOn
             cameraManager.setTorchMode(cameraId, isFlashlightOn)
             Toast.makeText(this, if (isFlashlightOn) "Flashlight ON" else "Flashlight OFF", Toast.LENGTH_SHORT).show()
@@ -1850,6 +1909,11 @@ class FloatingService : Service() {
         val sb = sidebarView ?: return
         val sp = sidebarParams ?: return
         if (sidebarEnabled) {
+            val screenHeight = resources.displayMetrics.heightPixels
+            val navExclusionPx = (24f * density.coerceAtLeast(1f)).toInt().coerceAtMost(screenHeight / 8)
+            val handleHeight = activeSidebarHeightPx.takeIf { it > 0 } ?: (130 * density).toInt()
+            val yPercent = resolveSidebarVerticalPercent(prefs, screenHeight, handleHeight, navExclusionPx)
+            sp.y = computeSidebarY(yPercent, screenHeight, handleHeight, navExclusionPx)
             if (!isSidebarViewAdded && !sb.isAttachedToWindow) {
                 runCatching {
                     sb.setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -2092,7 +2156,13 @@ class FloatingService : Service() {
                 FloatingMiniApps.openFloatingYouTube(this, manager, accentColor)
             }
             is FreeformWindowLauncher.FloatingAppTarget.AiWeb -> {
-                FloatingMiniApps.openFloatingAiWebWindow(this, manager, accentColor, target.aiModeId)
+                FloatingMiniApps.openFloatingAiWebWindow(
+                    context = this,
+                    manager = manager,
+                    accentColor = accentColor,
+                    aiModeId = target.aiModeId,
+                    stackNewInstance = true
+                )
             }
             is FreeformWindowLauncher.FloatingAppTarget.Notes -> {
                 FloatingMiniApps.openFloatingNotes(this, manager, serviceScope, accentColor)
@@ -2109,7 +2179,8 @@ class FloatingService : Service() {
                     manager = manager,
                     accentColor = accentColor,
                     initialUrl = target.url,
-                    navigateIfOpen = true
+                    navigateIfOpen = false,
+                    stackNewInstance = true
                 )
             }
         }
@@ -2124,15 +2195,17 @@ class FloatingService : Service() {
                 "none" -> return
                 "floating_browser" -> {
                     activePopupWindow?.dismiss()
-                    val cachedWv = getOrCreateCachedBrowserWebView()
+                    val rawCached = getOrCreateCachedBrowserWebView()
+                    val canReuseCached = rawCached.parent == null
                     FloatingMiniApps.openFloatingBrowser(
                         context = this,
                         manager = getOrCreateFloatingWindowManager(),
                         accentColor = getConfiguredAccentColor(),
                         initialUrl = "https://www.google.com",
-                        prewarmedWebView = cachedWv,
-                        retainCachedWebView = true,
-                        skipInitialReload = true
+                        prewarmedWebView = if (canReuseCached) rawCached else null,
+                        retainCachedWebView = canReuseCached,
+                        skipInitialReload = canReuseCached,
+                        stackNewInstance = true
                     )
                 }
                 "floating_youtube" -> {
@@ -2197,16 +2270,18 @@ class FloatingService : Service() {
                 }
                 "google_ai_mode" -> {
                     activePopupWindow?.dismiss()
-                    val cachedWv = getOrCreateCachedGoogleAiWebView()
+                    val rawCached = getOrCreateCachedGoogleAiWebView()
+                    val canReuseCached = rawCached.parent == null
                     FloatingMiniApps.openFloatingBrowser(
                         context = this,
                         manager = getOrCreateFloatingWindowManager(),
                         accentColor = getConfiguredAccentColor(),
                         initialUrl = "https://www.google.com/search?udm=50",
-                        navigateIfOpen = true,
-                        prewarmedWebView = cachedWv,
-                        retainCachedWebView = true,
-                        skipInitialReload = true
+                        navigateIfOpen = false,
+                        prewarmedWebView = if (canReuseCached) rawCached else null,
+                        retainCachedWebView = canReuseCached,
+                        skipInitialReload = canReuseCached,
+                        stackNewInstance = true
                     )
                 }
                 "chatgpt" -> {
@@ -2216,16 +2291,18 @@ class FloatingService : Service() {
                         manager = getOrCreateFloatingWindowManager(),
                         accentColor = getConfiguredAccentColor(),
                         initialUrl = "https://chatgpt.com/",
-                        navigateIfOpen = true
+                        navigateIfOpen = false,
+                        stackNewInstance = true
                     )
                 }
                 "gemini" -> {
                     activePopupWindow?.dismiss()
                     FloatingMiniApps.openFloatingAiWebWindow(
-                        this,
-                        getOrCreateFloatingWindowManager(),
-                        getConfiguredAccentColor(),
-                        actionId
+                        context = this,
+                        manager = getOrCreateFloatingWindowManager(),
+                        accentColor = getConfiguredAccentColor(),
+                        aiModeId = actionId,
+                        stackNewInstance = true
                     )
                 }
                 "floating_meta_ai" -> {
@@ -2235,8 +2312,9 @@ class FloatingService : Service() {
                         manager = getOrCreateFloatingWindowManager(),
                         accentColor = getConfiguredAccentColor(),
                         initialUrl = "https://www.meta.ai",
-                        navigateIfOpen = true,
-                        configureForMetaAi = true
+                        navigateIfOpen = false,
+                        configureForMetaAi = true,
+                        stackNewInstance = true
                     )
                     metaWin?.contentHost?.let { host ->
                         findFirstWebViewInHierarchy(host)?.let { wv ->
@@ -2862,19 +2940,6 @@ class FloatingService : Service() {
     private fun bindClipboardTab(popupView: View, accentColor: Int) {
         val scrollerContainer = popupView.findViewById<LinearLayout>(R.id.ll_clipboard_scroller)
         val btnClear = popupView.findViewById<TextView>(R.id.btn_clear_clipboard)
-        val btnScanScreen = popupView.findViewById<Button>(R.id.btn_clipboard_scan_screen)
-
-        btnScanScreen?.apply {
-            backgroundTintList = null
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(accentColor)
-                cornerRadius = 8f * resources.displayMetrics.density
-            }
-            setOnClickListener {
-                startScreenTextCopy()
-            }
-        }
 
         btnClear.setOnClickListener {
             serviceScope.launch {
@@ -2895,7 +2960,7 @@ class FloatingService : Service() {
                         val emptyText = TextView(this@FloatingService).apply {
                             text = "No clippings logged yet. Any text you copy anywhere is saved here!"
                             setTextColor(Color.parseColor("#475569"))
-                            textSize = 12f
+                            textSize = 11.5f
                             setPadding(12, 12, 12, 12)
                             gravity = Gravity.CENTER
                         }
@@ -2937,21 +3002,12 @@ class FloatingService : Service() {
         val clipText = TextView(this).apply {
             text = clip.text
             setTextColor(Color.WHITE)
-            textSize = 12f
+            textSize = 11.5f
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
 
-        val timeStr = SimpleDateFormat("HH:mm - dd MMM", Locale.getDefault()).format(Date(clip.timestamp))
-        val clipTime = TextView(this).apply {
-            text = timeStr
-            setTextColor(Color.parseColor("#64748B"))
-            textSize = 9f
-            setPadding(0, 2, 0, 0)
-        }
-
         textContainer.addView(clipText)
-        textContainer.addView(clipTime)
 
         // Utility: Copy Button
         val btnCopy = ImageView(this).apply {
@@ -3064,6 +3120,9 @@ class FloatingService : Service() {
             getToolbarOrder = {
                 SelectionToolbarHelper.getVisibleToolbarOrder(prefs)
             },
+            floatingWindowManagerProvider = {
+                getOrCreateFloatingWindowManager()
+            },
             customFloatingAiBrowserLauncher = { providerId, textOrQuery, question, cutoutBitmap ->
                 val fwm = getOrCreateFloatingWindowManager()
                 val accent = getConfiguredAccentColor()
@@ -3074,7 +3133,8 @@ class FloatingService : Service() {
                         accentColor = accent,
                         text = textOrQuery,
                         question = question,
-                        cutoutBitmap = cutoutBitmap
+                        cutoutBitmap = cutoutBitmap,
+                        stackNewInstance = true
                     )
                     else -> FloatingMiniApps.openGoogleAiModeInBrowser(
                         context = this,
@@ -3082,7 +3142,8 @@ class FloatingService : Service() {
                         accentColor = accent,
                         query = textOrQuery,
                         question = question,
-                        cutoutBitmap = cutoutBitmap
+                        cutoutBitmap = cutoutBitmap,
+                        stackNewInstance = true
                     )
                 }
                 true
@@ -3581,12 +3642,13 @@ class FloatingService : Service() {
         val tvOutput = popupView.findViewById<TextView>(R.id.tv_translate_output)
         val btnCopy = popupView.findViewById<Button>(R.id.btn_copy_translation)
 
-        etInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        tvOutput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        etInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        tvOutput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        btnCopy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
 
         btnTranslateScreen?.apply {
             backgroundTintList = null
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 setColor(accentColor)
@@ -3595,7 +3657,7 @@ class FloatingService : Service() {
         }
 
         btnRun.backgroundTintList = null
-        btnRun.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        btnRun.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         btnRun.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(accentColor)
@@ -3605,7 +3667,7 @@ class FloatingService : Service() {
         val spinnerAdapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, translateLanguages) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val tv = super.getView(position, convertView, parent) as TextView
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 tv.setTextColor(Color.WHITE)
                 tv.setPadding((8 * density).toInt(), (4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt())
                 return tv
@@ -3613,7 +3675,7 @@ class FloatingService : Service() {
 
             override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val tv = super.getDropDownView(position, convertView, parent) as TextView
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 return tv
             }
         }
@@ -3847,11 +3909,13 @@ class FloatingService : Service() {
     private fun stopScreenRecordingSession() {
         screenRecorderManager?.stopRecording()
         removeStopRecordingPill()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        if (SmartDotAccessibilityService.isAccessibilityServiceEnabled(this)) {
+            clearIdleForegroundNotification()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             runCatching {
                 ServiceCompat.startForeground(
                     this,
-                    1001,
+                    FLOATING_FG_NOTIF_ID,
                     getForegroundNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
@@ -3947,6 +4011,17 @@ class FloatingService : Service() {
         if (!::prefs.isInitialized) {
             prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
         }
+        if (SmartDotAccessibilityService.isHandlingShakeTorch()) {
+            if (isShakeListenerRegistered) {
+                shakeDetector?.let { sensorManager?.unregisterListener(it) }
+                shakeDetector?.reset()
+                isShakeListenerRegistered = false
+            }
+            releaseShakeWakeLock()
+            cancelShakeHeartbeatAlarm(this)
+            SmartDotAccessibilityService.instance?.reRegisterShakeSensor()
+            return
+        }
         if (!prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)) return
         val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
             sensorManager = it
@@ -3967,6 +4042,17 @@ class FloatingService : Service() {
         val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
             sensorManager = it
         } ?: return
+        if (SmartDotAccessibilityService.isHandlingShakeTorch()) {
+            if (isShakeListenerRegistered) {
+                shakeDetector?.let { manager.unregisterListener(it) }
+                shakeDetector?.reset()
+                isShakeListenerRegistered = false
+            }
+            releaseShakeWakeLock()
+            cancelShakeHeartbeatAlarm(this)
+            SmartDotAccessibilityService.instance?.syncShakeTorchListener()
+            return
+        }
         val sensitivity = prefs.getFloat(PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)
         val enabled = prefs.getBoolean(PREF_SHAKE_TORCH_ENABLED, false)
         if (enabled) {
@@ -4665,6 +4751,33 @@ class FloatingService : Service() {
         activeSidebarEdge = null
     }
 
+    private fun resolveSidebarVerticalPercent(
+        prefs: SharedPreferences,
+        screenHeight: Int,
+        handleHeight: Int,
+        navExclusionPx: Int
+    ): Int {
+        if (prefs.contains("sidebar_y_position")) {
+            return prefs.getInt("sidebar_y_position", 50).coerceIn(0, 100)
+        }
+        val maxSafeY = (screenHeight - handleHeight - navExclusionPx).coerceAtLeast(1)
+        if (prefs.contains("sidebar_last_y")) {
+            val savedY = prefs.getInt("sidebar_last_y", maxSafeY / 2).coerceIn(0, maxSafeY)
+            return ((savedY.toFloat() / maxSafeY) * 100f).roundToInt().coerceIn(0, 100)
+        }
+        return 50
+    }
+
+    private fun computeSidebarY(
+        yPercent: Int,
+        screenHeight: Int,
+        handleHeight: Int,
+        navExclusionPx: Int
+    ): Int {
+        val maxSafeSidebarY = (screenHeight - handleHeight - navExclusionPx).coerceAtLeast(0)
+        return ((yPercent.coerceIn(0, 100) / 100f) * maxSafeSidebarY).roundToInt().coerceIn(0, maxSafeSidebarY)
+    }
+
     private fun setupSidebarWidget() {
         val sidebarEnabled = prefs.getBoolean("sidebar_enabled", true)
         val sidebarEdge = prefs.getString("sidebar_edge", "Right") ?: "Right"
@@ -4678,11 +4791,7 @@ class FloatingService : Service() {
         val sidebarHeight = prefs.getInt("sidebar_height", 130)
         val sidebarWidthDp = prefs.getInt("sidebar_width", 14).coerceIn(3, 16)
         val sidebarOpacityPercent = prefs.getInt("sidebar_opacity", 70)
-        val sidebarTouchSensitivity = if (prefs.contains("sidebar_touch_sensitivity")) {
-            prefs.getInt("sidebar_touch_sensitivity", 85)
-        } else {
-            85
-        }
+        val sidebarTouchSensitivity = 100
         val sidebarStyle = prefs.getString("sidebar_style", "Capsule") ?: "Capsule"
         val sidebarAutoHide = prefs.getBoolean("sidebar_autohide", false)
 
@@ -4703,7 +4812,8 @@ class FloatingService : Service() {
         }
         val screenHeight = resources.displayMetrics.heightPixels
         val navExclusionPx = (24f * density.coerceAtLeast(1f)).toInt().coerceAtMost(screenHeight / 8)
-        val maxSafeSidebarY = (screenHeight - handleHeight - navExclusionPx).coerceAtLeast(0)
+        val yPercent = resolveSidebarVerticalPercent(prefs, screenHeight, handleHeight, navExclusionPx)
+        val targetSidebarY = computeSidebarY(yPercent, screenHeight, handleHeight, navExclusionPx)
 
         activeSidebarHeightPx = handleHeight
         activeSidebarOpacityPercent = sidebarOpacityPercent
@@ -4728,7 +4838,7 @@ class FloatingService : Service() {
         ) {
             existingParams.width = touchWidthPx
             existingParams.height = handleHeight
-            existingParams.y = existingParams.y.coerceIn(0, maxSafeSidebarY)
+            existingParams.y = targetSidebarY
 
             val pillLp = (existingPill.layoutParams as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(visualPillWidthPx, FrameLayout.LayoutParams.MATCH_PARENT, pillGravity)
@@ -4786,8 +4896,7 @@ class FloatingService : Service() {
             } else {
                 Gravity.TOP or Gravity.START
             }
-            val defaultSidebarY = ((screenHeight - handleHeight) / 2).coerceIn(0, maxSafeSidebarY)
-            y = prefs.getInt("sidebar_last_y", defaultSidebarY).coerceIn(0, maxSafeSidebarY)
+            y = targetSidebarY
             x = 0
         }
 
@@ -4807,34 +4916,15 @@ class FloatingService : Service() {
         }
         edgeGestureDetector = detector
 
-        fun hasVerticalEdgeGestureAssigned(): Boolean {
-            ensureCachesInitialized()
-            return cachedHasVerticalEdgeGesture
-        }
-
         handle.setOnTouchListener(object : View.OnTouchListener {
-            private var startTouchX = 0f
-            private var startTouchY = 0f
-            private var initialY = 0
-            private var isRepositionDragging = false
-            private var maxY = maxSafeSidebarY
-
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 val fullAlpha = activeSidebarOpacityPercent / 100f
                 val autoHide = activeSidebarAutoHide
-                val isPositionLocked = cachedDotPositionLocked
+                // Edge Sidebar position is permanently locked; vertical dragging is disabled so gestures never misfire.
+                val isPositionLocked = true
 
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        startTouchX = event.rawX
-                        startTouchY = event.rawY
-                        initialY = sparams.y
-                        isRepositionDragging = false
-
-                        val curScreenH = resources.displayMetrics.heightPixels
-                        val curNavExclusion = (24f * density.coerceAtLeast(1f)).toInt().coerceAtMost(curScreenH / 8)
-                        maxY = (curScreenH - activeSidebarHeightPx - curNavExclusion).coerceAtLeast(0)
-
                         if (autoHide && fullAlpha > 0f) {
                             handle.animate().alpha(fullAlpha).setDuration(120).start()
                         } else if (fullAlpha == 0f) {
@@ -4844,20 +4934,10 @@ class FloatingService : Service() {
                     }
 
                     MotionEvent.ACTION_MOVE -> {
-                        val diffX = event.rawX - startTouchX
-                        val diffY = event.rawY - startTouchY
-                        if (!isPositionLocked && !hasVerticalEdgeGestureAssigned()) {
-                            if (!isRepositionDragging && abs(diffY) > 12 * density && abs(diffY) > abs(diffX) * 1.5f) {
-                                isRepositionDragging = true
-                                detector.cancelAll()
-                            }
-                            if (isRepositionDragging) {
-                                sparams.y = (initialY + diffY.toInt()).coerceIn(0, maxY)
-                                runCatching { windowManager.updateViewLayout(handle, sparams) }
-                                return true
-                            }
+                        if (isPositionLocked) {
+                            return detector.onTouchEvent(event)
                         }
-                        return detector.onTouchEvent(event)
+                        return false
                     }
 
                     MotionEvent.ACTION_UP -> {
@@ -4867,16 +4947,10 @@ class FloatingService : Service() {
                         } else if (autoHide) {
                             handle.animate().alpha(targetRestAlpha).setDuration(250).setStartDelay(1200).start()
                         }
-                        if (isRepositionDragging) {
-                            isRepositionDragging = false
-                            prefs.edit().putInt("sidebar_last_y", sparams.y.coerceIn(0, maxY)).apply()
-                            return true
-                        }
                         return detector.onTouchEvent(event)
                     }
 
                     MotionEvent.ACTION_CANCEL -> {
-                        isRepositionDragging = false
                         val targetRestAlpha = if (activeSidebarOpacityPercent == 0) 0f else 0.20f
                         if (fullAlpha == 0f) {
                             handle.alpha = 0f
@@ -4952,6 +5026,7 @@ class FloatingService : Service() {
         }
         SmartDotAccessibilityService.onShieldStateChangedListener = null
         SmartDotAccessibilityService.onSystemUiOverlayEventListener = null
+        SmartDotAccessibilityService.onAccessibilityConnectionChangedListener = null
         serviceScope.cancel()
 
         if (isShakeListenerRegistered) {

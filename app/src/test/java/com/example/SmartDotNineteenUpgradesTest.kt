@@ -109,15 +109,11 @@ class SmartDotNineteenUpgradesTest {
     @Test
     fun `Upgrade 1 - Default preset texts match exact requested Hindi and English strings in Helper and MainActivity`() {
         val prefs = appContext.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-        assertEquals("Translate टू हिंदी ----> ", SelectionToolbarHelper.getQuickPrompt1(prefs))
-        assertEquals("मतलब ----> ", SelectionToolbarHelper.getQuickPrompt2(prefs))
         assertEquals("Translate टू हिंदी ----> ", SelectionToolbarHelper.getBox2Preset1Text(prefs))
         assertEquals("मतलब ----> ", SelectionToolbarHelper.getBox2Preset2Text(prefs))
 
-        composeRule.scrollSettingsToTag("input_quick_prompt_1")
-            .assertTextContains("Translate टू हिंदी ----> ")
-        composeRule.scrollSettingsToTag("input_quick_prompt_2")
-            .assertTextContains("मतलब ----> ")
+        composeRule.onNodeWithTag("input_quick_prompt_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("input_quick_prompt_2").assertDoesNotExist()
         composeRule.scrollSettingsToTag("input_box2_preset_1")
             .assertTextContains("Translate टू हिंदी ----> ")
         composeRule.scrollSettingsToTag("input_box2_preset_2")
@@ -252,7 +248,7 @@ class SmartDotNineteenUpgradesTest {
                 ToolbarAction.COPY_IMAGE,
                 ToolbarAction.SAVE_IMAGE,
                 ToolbarAction.SHARE,
-                ToolbarAction.GEMINI,
+                ToolbarAction.FLOATING_BROWSER,
                 ToolbarAction.CHATGPT
             ),
             3,

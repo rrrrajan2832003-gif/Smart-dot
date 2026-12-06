@@ -105,7 +105,7 @@ class InlineTextOverlayController(
         onCutoutCopyTextClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int) -> Unit)? = null,
         toolbarOrder: List<SelectionToolbarHelper.ToolbarAction> = SelectionToolbarHelper.getVisibleToolbarOrder(context),
         onGoogleAiModeTextClicked: ((query: String, question: String) -> Unit)? = null,
-        onGeminiTextClicked: ((text: String, question: String) -> Unit)? = null,
+        onFloatingBrowserTextClicked: ((text: String, question: String) -> Unit)? = null,
         onChatGptTextClicked: ((text: String, question: String) -> Unit)? = null,
         onShareTextClicked: ((text: String) -> Unit)? = null,
         onFullScreenTranslateClicked: (() -> Unit)? = null,
@@ -113,7 +113,7 @@ class InlineTextOverlayController(
         onCutoutTranslateRequested: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, onTranslated: (String?) -> Unit) -> Unit)? = null,
         onCutoutSearchWithFallback: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null,
         onCutoutGoogleAiModeClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null,
-        onCutoutGeminiClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null,
+        onCutoutFloatingBrowserClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null,
         onCutoutChatGptClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int, question: String) -> Unit)? = null,
         onCutoutShareClicked: ((cutoutRect: RectF, overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>, viewW: Int, viewH: Int) -> Unit)? = null,
         onWordLensClicked: (() -> Unit)? = null,
@@ -141,7 +141,7 @@ class InlineTextOverlayController(
             onCutoutCopyTextClicked = onCutoutCopyTextClicked,
             toolbarOrder = toolbarOrder,
             onGoogleAiModeTextClicked = onGoogleAiModeTextClicked,
-            onGeminiTextClicked = onGeminiTextClicked,
+            onFloatingBrowserTextClicked = onFloatingBrowserTextClicked,
             onChatGptTextClicked = onChatGptTextClicked,
             onShareTextClicked = onShareTextClicked,
             onFullScreenTranslateClicked = onFullScreenTranslateClicked,
@@ -149,7 +149,7 @@ class InlineTextOverlayController(
             onCutoutTranslateRequested = onCutoutTranslateRequested,
             onCutoutSearchWithFallback = onCutoutSearchWithFallback,
             onCutoutGoogleAiModeClicked = onCutoutGoogleAiModeClicked,
-            onCutoutGeminiClicked = onCutoutGeminiClicked,
+            onCutoutFloatingBrowserClicked = onCutoutFloatingBrowserClicked,
             onCutoutChatGptClicked = onCutoutChatGptClicked,
             onCutoutShareClicked = onCutoutShareClicked,
             onWordLensClicked = onWordLensClicked,
@@ -318,7 +318,7 @@ class InlineTextOverlayController(
         onCutoutCopyTextClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int) -> Unit)? = null,
         toolbarOrder: List<SelectionToolbarHelper.ToolbarAction> = SelectionToolbarHelper.getVisibleToolbarOrder(context),
         onGoogleAiModeTextClicked: ((String, String) -> Unit)? = null,
-        onGeminiTextClicked: ((String, String) -> Unit)? = null,
+        onFloatingBrowserTextClicked: ((String, String) -> Unit)? = null,
         onChatGptTextClicked: ((String, String) -> Unit)? = null,
         onShareTextClicked: ((String) -> Unit)? = null,
         onFullScreenTranslateClicked: (() -> Unit)? = null,
@@ -326,7 +326,7 @@ class InlineTextOverlayController(
         onCutoutTranslateRequested: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, (String?) -> Unit) -> Unit)? = null,
         onCutoutSearchWithFallback: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)? = null,
         onCutoutGoogleAiModeClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)? = null,
-        onCutoutGeminiClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)? = null,
+        onCutoutFloatingBrowserClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)? = null,
         onCutoutChatGptClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)? = null,
         onCutoutShareClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int) -> Unit)? = null,
         onWordLensClicked: (() -> Unit)? = null,
@@ -361,12 +361,6 @@ class InlineTextOverlayController(
         val wordActionBar = root.findViewById<LinearLayout>(R.id.inline_word_action_bar)
         val wordRow1 = root.findViewById<LinearLayout>(R.id.inline_word_row1)
         val wordRow2 = root.findViewById<LinearLayout>(R.id.inline_word_row2)
-        val wordQuestionRow = root.findViewById<LinearLayout>(R.id.inline_word_question_row)
-        val etWordQuestion = root.findViewById<EditText>(R.id.et_word_ai_question)
-        val btnWordPreset1 = root.findViewById<ImageButton>(R.id.btn_word_preset_1)
-        val btnWordPreset2 = root.findViewById<ImageButton>(R.id.btn_word_preset_2)
-        val btnWordSend = root.findViewById<ImageButton>(R.id.btn_word_ai_send)
-        val btnWordClear = root.findViewById<ImageButton>(R.id.btn_word_ai_clear)
         val wordBrowserAiRow = root.findViewById<LinearLayout>(R.id.inline_word_browser_ai_row)
         val etWordBrowserAiQuestion = root.findViewById<EditText>(R.id.et_word_browser_ai_question)
         val btnWordBrowserPreset1 = root.findViewById<ImageButton>(R.id.btn_word_browser_preset_1)
@@ -380,14 +374,6 @@ class InlineTextOverlayController(
         val cutoutBar = root.findViewById<LinearLayout>(R.id.inline_cutout_action_bar)
         val cutoutRow1 = root.findViewById<LinearLayout>(R.id.inline_cutout_row1)
         val cutoutRow2 = root.findViewById<LinearLayout>(R.id.inline_cutout_row2)
-        val cutoutBottomStrip = root.findViewById<LinearLayout>(R.id.inline_cutout_bottom_strip)
-        val cutoutQuestionRow = root.findViewById<LinearLayout>(R.id.inline_cutout_question_row)
-        val etCutoutQuestion = root.findViewById<EditText>(R.id.et_cutout_ai_question)
-        val btnCutoutPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_1)
-        val btnCutoutPreset2 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_2)
-        val btnCutoutSend = root.findViewById<ImageButton>(R.id.btn_cutout_ai_send)
-        val btnCutoutClear = root.findViewById<ImageButton>(R.id.btn_cutout_ai_clear)
-        val btnCutoutClose = root.findViewById<ImageButton>(R.id.btn_cutout_close)
         val cutoutBrowserAiRow = root.findViewById<LinearLayout>(R.id.inline_cutout_browser_ai_row)
         val etCutoutBrowserAiQuestion = root.findViewById<EditText>(R.id.et_cutout_browser_ai_question)
         val btnCutoutBrowserPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_browser_preset_1)
@@ -501,15 +487,10 @@ class InlineTextOverlayController(
             setColor(Color.argb(235, 30, 41, 59))
             setStroke((1f * density).toInt(), Color.argb(120, 100, 116, 139))
         }
-        wordQuestionRow.background = questionInputBg
-        cutoutQuestionRow.background = questionInputBg.constantState?.newDrawable()?.mutate() ?: questionInputBg
-        wordBrowserAiRow.background = questionInputBg.constantState?.newDrawable()?.mutate() ?: questionInputBg
+        wordBrowserAiRow.background = questionInputBg
         cutoutBrowserAiRow.background = questionInputBg.constantState?.newDrawable()?.mutate() ?: questionInputBg
-        btnWordSend.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
-        btnCutoutSend.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
         btnWordBrowserAiSend.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
         btnCutoutBrowserAiSend.setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
-        btnCutoutClose.setColorFilter(Color.parseColor("#CBD5E1"), PorterDuff.Mode.SRC_IN)
 
         fun styleClearButton(btn: ImageButton?, hasText: Boolean) {
             btn?.setColorFilter(
@@ -518,18 +499,10 @@ class InlineTextOverlayController(
             )
             btn?.alpha = if (hasText) 1f else 0.65f
         }
-        styleClearButton(btnWordClear, !etWordQuestion.text.isNullOrEmpty())
         styleClearButton(btnWordBrowserAiClear, !etWordBrowserAiQuestion.text.isNullOrEmpty())
-        styleClearButton(btnCutoutClear, !etCutoutQuestion.text.isNullOrEmpty())
         styleClearButton(btnCutoutBrowserAiClear, !etCutoutBrowserAiQuestion.text.isNullOrEmpty())
 
-        btnWordClear?.setOnClickListener {
-            dismissWithCallback()
-        }
         btnWordBrowserAiClear?.setOnClickListener {
-            dismissWithCallback()
-        }
-        btnCutoutClear?.setOnClickListener {
             dismissWithCallback()
         }
         btnCutoutBrowserAiClear?.setOnClickListener {
@@ -546,33 +519,15 @@ class InlineTextOverlayController(
             btn1.setColorFilter(tint, PorterDuff.Mode.SRC_IN)
             btn2.setColorFilter(if (enabled) Color.parseColor("#34D399") else Color.parseColor("#94A3B8"), PorterDuff.Mode.SRC_IN)
         }
-        stylePresetButtons(btnWordPreset1, btnWordPreset2, enabled = true)
         stylePresetButtons(btnWordBrowserPreset1, btnWordBrowserPreset2, enabled = true)
-        stylePresetButtons(btnCutoutPreset1, btnCutoutPreset2, enabled = true)
         stylePresetButtons(btnCutoutBrowserPreset1, btnCutoutBrowserPreset2, enabled = true)
 
-        etWordQuestion.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                stylePresetButtons(btnWordPreset1, btnWordPreset2, enabled = s.isNullOrBlank())
-                styleClearButton(btnWordClear, !s.isNullOrEmpty())
-            }
-        })
         etWordBrowserAiQuestion.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 stylePresetButtons(btnWordBrowserPreset1, btnWordBrowserPreset2, enabled = s.isNullOrBlank())
                 styleClearButton(btnWordBrowserAiClear, !s.isNullOrEmpty())
-            }
-        })
-        etCutoutQuestion.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                stylePresetButtons(btnCutoutPreset1, btnCutoutPreset2, enabled = s.isNullOrBlank())
-                styleClearButton(btnCutoutClear, !s.isNullOrEmpty())
             }
         })
         etCutoutBrowserAiQuestion.addTextChangedListener(object : TextWatcher {
@@ -584,20 +539,13 @@ class InlineTextOverlayController(
             }
         })
 
-        val box1Preset1Icon = SelectionToolbarHelper.getBox1Preset1Icon(context)
-        val box1Preset2Icon = SelectionToolbarHelper.getBox1Preset2Icon(context)
         val box2Preset1Icon = SelectionToolbarHelper.getBox2Preset1Icon(context)
         val box2Preset2Icon = SelectionToolbarHelper.getBox2Preset2Icon(context)
-        btnWordPreset1.setImageResource(box1Preset1Icon.iconRes)
-        btnWordPreset2.setImageResource(box1Preset2Icon.iconRes)
-        btnCutoutPreset1.setImageResource(box1Preset1Icon.iconRes)
-        btnCutoutPreset2.setImageResource(box1Preset2Icon.iconRes)
         btnWordBrowserPreset1.setImageResource(box2Preset1Icon.iconRes)
         btnWordBrowserPreset2.setImageResource(box2Preset2Icon.iconRes)
         btnCutoutBrowserPreset1.setImageResource(box2Preset1Icon.iconRes)
         btnCutoutBrowserPreset2.setImageResource(box2Preset2Icon.iconRes)
 
-        val showBox1 = SelectionToolbarHelper.isShowQuestionBox1Enabled(context)
         val showBox2 = SelectionToolbarHelper.isShowQuestionBox2Enabled(context)
         val normalizedOrder = normalizeToolbarOrder(toolbarOrder)
 
@@ -605,11 +553,7 @@ class InlineTextOverlayController(
         var wordCopyBtnRef: ImageButton? = null
         wordRow1.removeAllViews()
         wordRow2.removeAllViews()
-        wordQuestionRow.visibility = if (mode == OverlayMode.COPY && showBox1) View.VISIBLE else View.GONE
         wordBrowserAiRow.visibility = if (mode == OverlayMode.COPY && showBox2) View.VISIBLE else View.GONE
-        cutoutQuestionRow.visibility = if (showBox1) View.VISIBLE else View.GONE
-        btnCutoutClose.visibility = View.GONE
-        cutoutBottomStrip.visibility = if (showBox1) View.VISIBLE else View.GONE
         cutoutBrowserAiRow.visibility = if (showBox2) View.VISIBLE else View.GONE
 
         val wordActionsToRender = if (mode == OverlayMode.COPY) {
@@ -633,7 +577,7 @@ class InlineTextOverlayController(
                 btn.visibility = if (mode == OverlayMode.COPY) View.VISIBLE else View.GONE
             }
             btn.setOnClickListener {
-                val question = etWordQuestion.text?.toString()?.trim().orEmpty()
+                val question = etWordBrowserAiQuestion.text?.toString()?.trim().orEmpty()
                 handleWordToolbarAction(
                     action = action,
                     question = question,
@@ -648,7 +592,7 @@ class InlineTextOverlayController(
                     onSearchClicked = onSearchClicked,
                     onSaveFullImageClicked = onSaveFullImageClicked,
                     onGoogleAiModeTextClicked = onGoogleAiModeTextClicked,
-                    onGeminiTextClicked = onGeminiTextClicked,
+                    onFloatingBrowserTextClicked = onFloatingBrowserTextClicked,
                     onChatGptTextClicked = onChatGptTextClicked,
                     onShareTextClicked = onShareTextClicked,
                     onFullScreenTranslateClicked = onFullScreenTranslateClicked,
@@ -672,47 +616,6 @@ class InlineTextOverlayController(
             density = density
         )
         wordCopyButtonView = copyBtn
-
-        fun submitWordQuestion() {
-            val question = etWordQuestion.text?.toString()?.trim().orEmpty()
-            val selected = activeCopyableText.trim()
-            if (question.isEmpty()) {
-                Toast.makeText(context, "Type a question to ask AI", Toast.LENGTH_SHORT).show()
-                etWordQuestion.requestFocus()
-                return
-            }
-            val dismissCb = activeDismissCallback
-            dismissInternal()
-            onGoogleAiModeTextClicked?.invoke(selected, question)
-            dismissCb?.invoke()
-        }
-        fun fireWordPreset(presetText: String) {
-            val selected = activeCopyableText.trim()
-            if (selected.isNotEmpty() || presetText.isNotBlank()) {
-                val combined = SelectionToolbarHelper.buildPresetQuery(presetText, selected)
-                val dismissCb = activeDismissCallback
-                dismissInternal()
-                onSearchClicked?.invoke(combined, "")
-                dismissCb?.invoke()
-            }
-        }
-        btnWordPreset1.setOnClickListener {
-            if (!btnWordPreset1.isEnabled || !etWordQuestion.text.isNullOrBlank()) return@setOnClickListener
-            fireWordPreset(SelectionToolbarHelper.getQuickPrompt1(context))
-        }
-        btnWordPreset2.setOnClickListener {
-            if (!btnWordPreset2.isEnabled || !etWordQuestion.text.isNullOrBlank()) return@setOnClickListener
-            fireWordPreset(SelectionToolbarHelper.getQuickPrompt2(context))
-        }
-        btnWordSend.setOnClickListener { submitWordQuestion() }
-        etWordQuestion.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
-                submitWordQuestion()
-                true
-            } else {
-                false
-            }
-        }
 
         fun submitWordBrowserAi() {
             val question = etWordBrowserAiQuestion.text?.toString()?.trim().orEmpty()
@@ -770,7 +673,7 @@ class InlineTextOverlayController(
             btn.setOnClickListener {
                 val box = currentCutoutRect ?: selView.getActiveCutoutRect() ?: return@setOnClickListener
                 val overlapping = selView.getWordsInsideCutout()
-                val question = etCutoutQuestion.text?.toString()?.trim().orEmpty()
+                val question = etCutoutBrowserAiQuestion.text?.toString()?.trim().orEmpty()
                 handleCutoutToolbarAction(
                     action = action,
                     question = question,
@@ -790,7 +693,7 @@ class InlineTextOverlayController(
                     onCutoutVisualSearchClicked = onCutoutVisualSearchClicked,
                     onCutoutSaveClicked = onCutoutSaveClicked,
                     onCutoutGoogleAiModeClicked = onCutoutGoogleAiModeClicked,
-                    onCutoutGeminiClicked = onCutoutGeminiClicked,
+                    onCutoutFloatingBrowserClicked = onCutoutFloatingBrowserClicked,
                     onCutoutChatGptClicked = onCutoutChatGptClicked,
                     onCutoutShareClicked = onCutoutShareClicked,
                     onFullScreenTranslateClicked = onFullScreenTranslateClicked,
@@ -807,50 +710,6 @@ class InlineTextOverlayController(
         (cutoutRow2.layoutParams as? LinearLayout.LayoutParams)?.gravity = Gravity.CENTER_HORIZONTAL
         cutoutRow1.visibility = if (cutoutRow1.childCount > 0) View.VISIBLE else View.GONE
         cutoutRow2.visibility = if (cutoutRow2.childCount > 0) View.VISIBLE else View.GONE
-
-        fun submitCutoutQuestion() {
-            val question = etCutoutQuestion.text?.toString()?.trim().orEmpty()
-            val box = currentCutoutRect ?: selView.getActiveCutoutRect() ?: return
-            val overlapping = selView.getWordsInsideCutout()
-            if (question.isEmpty()) {
-                Toast.makeText(context, "Type a question to ask AI", Toast.LENGTH_SHORT).show()
-                etCutoutQuestion.requestFocus()
-                return
-            }
-            val w = selView.width
-            val h = selView.height
-            dismissInternal()
-            onCutoutGoogleAiModeClicked?.invoke(box, overlapping, w, h, question)
-            onDismiss()
-        }
-        fun fireCutoutPreset(presetText: String) {
-            val box = currentCutoutRect ?: selView.getActiveCutoutRect() ?: return
-            val overlapping = selView.getWordsInsideCutout()
-            val w = selView.width
-            val h = selView.height
-            val finalPrompt = presetText.trim()
-            val handler = onCutoutGoogleAiModeClicked ?: onCutoutBrowserAiClicked ?: onCutoutSearchWithFallback
-            dismissInternal()
-            handler?.invoke(box, overlapping, w, h, finalPrompt)
-            onDismiss()
-        }
-        btnCutoutPreset1.setOnClickListener {
-            if (!btnCutoutPreset1.isEnabled || !etCutoutQuestion.text.isNullOrBlank()) return@setOnClickListener
-            fireCutoutPreset(SelectionToolbarHelper.getQuickPrompt1(context))
-        }
-        btnCutoutPreset2.setOnClickListener {
-            if (!btnCutoutPreset2.isEnabled || !etCutoutQuestion.text.isNullOrBlank()) return@setOnClickListener
-            fireCutoutPreset(SelectionToolbarHelper.getQuickPrompt2(context))
-        }
-        btnCutoutSend.setOnClickListener { submitCutoutQuestion() }
-        etCutoutQuestion.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
-                submitCutoutQuestion()
-                true
-            } else {
-                false
-            }
-        }
 
         fun submitCutoutBrowserAi() {
             val question = etCutoutBrowserAiQuestion.text?.toString()?.trim().orEmpty()
@@ -941,13 +800,6 @@ class InlineTextOverlayController(
                 onCopyClicked(txt)
                 onDismiss()
             }
-        }
-
-        btnCutoutClose.setOnClickListener {
-            currentCutoutRect = null
-            wordTranslateBubble.visibility = View.GONE
-            cutoutBar.visibility = View.GONE
-            selView.clearCutout()
         }
 
         btnRescan.setOnClickListener {
@@ -1130,7 +982,7 @@ class InlineTextOverlayController(
         onSearchClicked: ((String, String) -> Unit)?,
         onSaveFullImageClicked: (() -> Unit)?,
         onGoogleAiModeTextClicked: ((String, String) -> Unit)?,
-        onGeminiTextClicked: ((String, String) -> Unit)?,
+        onFloatingBrowserTextClicked: ((String, String) -> Unit)?,
         onChatGptTextClicked: ((String, String) -> Unit)?,
         onShareTextClicked: ((String) -> Unit)?,
         onFullScreenTranslateClicked: (() -> Unit)?,
@@ -1204,11 +1056,11 @@ class InlineTextOverlayController(
                     dismissCb?.invoke()
                 }
             }
-            SelectionToolbarHelper.ToolbarAction.GEMINI -> {
+            SelectionToolbarHelper.ToolbarAction.FLOATING_BROWSER -> {
                 if (chosen.isNotEmpty() || question.isNotEmpty()) {
                     val dismissCb = activeDismissCallback
                     dismissInternal()
-                    onGeminiTextClicked?.invoke(chosen, question)
+                    onFloatingBrowserTextClicked?.invoke(chosen, question)
                     dismissCb?.invoke()
                 }
             }
@@ -1277,7 +1129,7 @@ class InlineTextOverlayController(
         onCutoutVisualSearchClicked: ((RectF, Int, Int) -> Unit)?,
         onCutoutSaveClicked: ((RectF, Int, Int) -> Unit)?,
         onCutoutGoogleAiModeClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)?,
-        onCutoutGeminiClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)?,
+        onCutoutFloatingBrowserClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)?,
         onCutoutChatGptClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int, String) -> Unit)?,
         onCutoutShareClicked: ((RectF, List<SmartDotAccessibilityService.ScreenTextNode>, Int, Int) -> Unit)?,
         onFullScreenTranslateClicked: (() -> Unit)?,
@@ -1341,9 +1193,9 @@ class InlineTextOverlayController(
                 onCutoutGoogleAiModeClicked?.invoke(box, overlapping, viewW, viewH, question)
                 onDismiss()
             }
-            SelectionToolbarHelper.ToolbarAction.GEMINI -> {
+            SelectionToolbarHelper.ToolbarAction.FLOATING_BROWSER -> {
                 dismissInternal()
-                onCutoutGeminiClicked?.invoke(box, overlapping, viewW, viewH, question)
+                onCutoutFloatingBrowserClicked?.invoke(box, overlapping, viewW, viewH, question)
                 onDismiss()
             }
             SelectionToolbarHelper.ToolbarAction.CHATGPT -> {
@@ -1419,7 +1271,7 @@ class InlineTextOverlayController(
                     SelectionToolbarHelper.ToolbarAction.SAVE_IMAGE -> Color.parseColor("#34D399")
                     SelectionToolbarHelper.ToolbarAction.COPY_IMAGE -> Color.parseColor("#38BDF8")
                     SelectionToolbarHelper.ToolbarAction.GOOGLE_AI_MODE -> accentColor
-                    SelectionToolbarHelper.ToolbarAction.GEMINI -> Color.parseColor("#60A5FA")
+                    SelectionToolbarHelper.ToolbarAction.FLOATING_BROWSER -> Color.parseColor("#60A5FA")
                     SelectionToolbarHelper.ToolbarAction.CHATGPT -> Color.parseColor("#10B981")
                     SelectionToolbarHelper.ToolbarAction.FULL_SCREEN_TRANSLATE -> Color.parseColor("#FBBF24")
                     else -> Color.parseColor("#F8FAFC")
@@ -1442,7 +1294,7 @@ class InlineTextOverlayController(
             SelectionToolbarHelper.ToolbarAction.SEARCH -> R.id.btn_inline_word_search
             SelectionToolbarHelper.ToolbarAction.SAVE_IMAGE -> R.id.btn_inline_word_save_full
             SelectionToolbarHelper.ToolbarAction.GOOGLE_AI_MODE -> R.id.btn_inline_word_ai_mode
-            SelectionToolbarHelper.ToolbarAction.GEMINI -> R.id.btn_inline_word_gemini
+            SelectionToolbarHelper.ToolbarAction.FLOATING_BROWSER -> R.id.btn_inline_word_floating_browser
             SelectionToolbarHelper.ToolbarAction.CHATGPT -> R.id.btn_inline_word_chatgpt
             SelectionToolbarHelper.ToolbarAction.SHARE -> R.id.btn_inline_word_share
             SelectionToolbarHelper.ToolbarAction.FULL_SCREEN_TRANSLATE -> R.id.btn_inline_word_full_translate
@@ -1459,7 +1311,7 @@ class InlineTextOverlayController(
             SelectionToolbarHelper.ToolbarAction.SEARCH -> R.id.btn_cutout_visual_search
             SelectionToolbarHelper.ToolbarAction.SAVE_IMAGE -> R.id.btn_cutout_save
             SelectionToolbarHelper.ToolbarAction.GOOGLE_AI_MODE -> R.id.btn_cutout_ai_mode
-            SelectionToolbarHelper.ToolbarAction.GEMINI -> R.id.btn_cutout_gemini
+            SelectionToolbarHelper.ToolbarAction.FLOATING_BROWSER -> R.id.btn_cutout_floating_browser
             SelectionToolbarHelper.ToolbarAction.CHATGPT -> R.id.btn_cutout_chatgpt
             SelectionToolbarHelper.ToolbarAction.SHARE -> R.id.btn_cutout_share
             SelectionToolbarHelper.ToolbarAction.FULL_SCREEN_TRANSLATE -> R.id.btn_cutout_full_translate

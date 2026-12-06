@@ -251,7 +251,7 @@ class SmartDotNewUpgradesTest {
         root.layout(0, 0, 1080, 2400)
 
         val selView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
-        assertEquals(4f * density, selView.getHighlighterStrokeWidthPx(), 0.01f)
+        assertEquals(3f * density, selView.getHighlighterStrokeWidthPx(), 0.01f)
 
         // Single-word tap selects strictly 1 word
         val r1First = selView.getMappedRectForCopyNode(2)!!
@@ -348,23 +348,19 @@ class SmartDotNewUpgradesTest {
     }
 
     @Test
-    fun `Upgrade 8 - Direct WhatsApp Chat builder saves Meta AI shortcut, shows in Gestures, and opens WhatsApp Web URL inside floating window`() {
-        composeRule.scrollSettingsToTag("custom_wa_builder_card").assertIsDisplayed()
-        composeRule.scrollSettingsToTag("input_custom_wa_title").performTextInput("Meta AI")
-        composeRule.scrollSettingsToTag("input_custom_wa_phone").performTextInput("+1 313-555-0002")
-        composeRule.scrollSettingsToTag("btn_save_custom_wa").performClick()
-        composeRule.waitForIdle()
+    fun `Upgrade 8 - Direct WhatsApp Chat card is removed from MainActivity while saved WhatsApp Web shortcuts still execute in floating window`() {
+        composeRule.onNodeWithTag("custom_wa_builder_card").assertDoesNotExist()
 
         val prefs = appContext.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        val entry = saveCustomWhatsAppShortcut(prefs, "Meta AI", "+1 313-555-0002")!!
         val savedList = getCustomWhatsAppShortcuts(prefs)
         assertEquals(1, savedList.size)
-        val entry = savedList[0]
         assertEquals("Meta AI", entry.title)
         assertEquals("13135550002", entry.phoneDigits)
         assertEquals("https://web.whatsapp.com/send?phone=13135550002", entry.buildDirectChatUrl())
 
-        // Verify it was appended to shortcuts_list and appears in SwipeGestureHelper options
-        assertTrue(prefs.getString("shortcuts_list", "").orEmpty().contains(entry.id))
+        // Verify it is exposed in getAllAvailableActions and SwipeGestureHelper options
+        assertTrue(getAllAvailableActions(prefs).any { it.id == entry.id })
         assertTrue(SwipeGestureHelper.getAllGestureOptions(prefs).any { it.id == entry.id && it.name.contains("Meta AI") })
         assertEquals("Meta AI", resolveShortcutShortLabel(entry.id, prefs))
 

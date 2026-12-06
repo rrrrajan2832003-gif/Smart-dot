@@ -182,11 +182,11 @@ class SelectionToolbarUpgradeTest {
             assertTrue("All toolbar items must be ImageButton icons", child is ImageButton)
             assertFalse("Icon must have accessibility contentDescription", child.contentDescription.isNullOrBlank())
         }
-        val etWordQuestion = root.findViewById<EditText>(R.id.et_word_ai_question)
-        val btnWordSend = root.findViewById<ImageButton>(R.id.btn_word_ai_send)
+        val etWordQuestion = root.findViewById<EditText>(R.id.et_word_browser_ai_question)
+        val btnWordSend = root.findViewById<ImageButton>(R.id.btn_word_browser_ai_send)
         assertNotNull(etWordQuestion)
         assertNotNull(btnWordSend)
-        assertEquals("Ask about this text/image...", etWordQuestion.hint?.toString())
+        assertEquals(appContext.getString(R.string.floating_ai_question_hint), etWordQuestion.hint?.toString())
 
         // Google AI Mode -> opens inside Floating Browser with udm=50 URL
         floatingAiCalls.clear()
@@ -200,33 +200,32 @@ class SelectionToolbarUpgradeTest {
             SelectionToolbarHelper.buildGoogleAiModeUrl("Orbit")
         )
 
-        // Direct AI Question Box + Send -> combines question + selected text into Floating Browser Google AI Mode
+        // Direct AI Question Box 2 + Send -> combines question + selected text into Floating Browser Google AI Mode
         floatingAiCalls.clear()
         controller.start()
         waitUntilOverlayVisible(controller)
         root = getOverlayRoot(overlayCtrl)
         measureAndLayout(root)
         tapWordNode0(root)
-        root.findViewById<EditText>(R.id.et_word_ai_question).setText("Explain simply")
-        root.findViewById<ImageButton>(R.id.btn_word_ai_send).performClick()
+        root.findViewById<EditText>(R.id.et_word_browser_ai_question).setText("Explain simply")
+        root.findViewById<ImageButton>(R.id.btn_word_browser_ai_send).performClick()
         ShadowLooper.idleMainLooper()
         assertEquals(1, floatingAiCalls.size)
         assertEquals(Triple("google_ai_mode", "Orbit", "Explain simply"), floatingAiCalls.last())
         assertTrue(SelectionToolbarHelper.buildGoogleAiModeUrl("Orbit", "Explain simply").contains("Explain+simply+Orbit"))
 
-        // Gemini with Question Box -> com.google.android.apps.bard with text/plain directly (no chooser)
+        // Floating Browser toolbar action -> opens inside Floating Browser with selected text + question
+        floatingAiCalls.clear()
         controller.start()
         waitUntilOverlayVisible(controller)
         root = getOverlayRoot(overlayCtrl)
         measureAndLayout(root)
         tapWordNode0(root)
-        root.findViewById<EditText>(R.id.et_word_ai_question).setText("Define this")
-        root.findViewById<ImageButton>(R.id.btn_inline_word_gemini).performClick()
+        root.findViewById<EditText>(R.id.et_word_browser_ai_question).setText("Define this")
+        root.findViewById<ImageButton>(R.id.btn_inline_word_floating_browser).performClick()
         ShadowLooper.idleMainLooper()
-        val geminiIntent = Shadows.shadowOf(appContext).nextStartedActivity
-        assertEquals(Intent.ACTION_SEND, geminiIntent.action)
-        assertEquals(SelectionToolbarHelper.GEMINI_PACKAGE, geminiIntent.`package`)
-        assertEquals("Define this\n\nOrbit", geminiIntent.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals(1, floatingAiCalls.size)
+        assertEquals(Triple("floating_browser", "Orbit", "Define this"), floatingAiCalls.last())
 
         // ChatGPT -> opens inside Floating Browser (not external app/Chrome)
         floatingAiCalls.clear()
@@ -235,7 +234,7 @@ class SelectionToolbarUpgradeTest {
         root = getOverlayRoot(overlayCtrl)
         measureAndLayout(root)
         tapWordNode0(root)
-        root.findViewById<EditText>(R.id.et_word_ai_question).setText("")
+        root.findViewById<EditText>(R.id.et_word_browser_ai_question).setText("")
         root.findViewById<ImageButton>(R.id.btn_inline_word_chatgpt).performClick()
         ShadowLooper.idleMainLooper()
         assertEquals(1, floatingAiCalls.size)
@@ -276,7 +275,7 @@ class SelectionToolbarUpgradeTest {
     fun `Cutout Box displays the EXACT same 10-icon bar in custom user order and supports Cutout Speak, Translate, Gemini, ChatGPT, and Share`() {
         val prefs = appContext.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
         val customOrder = listOf(
-            ToolbarAction.GEMINI,
+            ToolbarAction.FLOATING_BROWSER,
             ToolbarAction.CHATGPT,
             ToolbarAction.SPEAK,
             ToolbarAction.TRANSLATE,
@@ -394,20 +393,19 @@ class SelectionToolbarUpgradeTest {
             kotlin.math.abs(cutoutBox.width() - sharedCutoutBitmapSize!!.first) <= 2f
         )
 
-        // 4) Cutout Gemini sends image/png + optional typed question directly to com.google.android.apps.bard
+        // 4) Cutout Floating Browser opens stacked Floating Browser with OCR/query + question
+        cutoutAiCalls.clear()
         controller.start()
         waitUntilOverlayVisible(controller)
         root = getOverlayRoot(overlayCtrl)
         measureAndLayout(root)
         dispatchCircleGesture(root.findViewById(R.id.inline_ocr_selection_view), cx = 400f, cy = 700f, rx = 180f, ry = 180f)
-        root.findViewById<EditText>(R.id.et_cutout_ai_question).setText("What is in this cutout?")
-        root.findViewById<ImageButton>(R.id.btn_cutout_gemini).performClick()
+        root.findViewById<EditText>(R.id.et_cutout_browser_ai_question).setText("What is in this cutout?")
+        root.findViewById<ImageButton>(R.id.btn_cutout_floating_browser).performClick()
         ShadowLooper.idleMainLooper()
-        val geminiImgIntent = Shadows.shadowOf(appContext).nextStartedActivity
-        assertEquals(Intent.ACTION_SEND, geminiImgIntent.action)
-        assertEquals("image/png", geminiImgIntent.type)
-        assertEquals(SelectionToolbarHelper.GEMINI_PACKAGE, geminiImgIntent.`package`)
-        assertEquals("What is in this cutout?", geminiImgIntent.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals(1, cutoutAiCalls.size)
+        assertEquals("floating_browser", cutoutAiCalls.last().first)
+        assertTrue(cutoutAiCalls.last().second.contains("What is in this cutout?"))
 
         // 5) Cutout Question Box Send -> opens inside Floating Browser Google AI Mode with cropped cutout bitmap
         cutoutAiCalls.clear()
@@ -416,8 +414,8 @@ class SelectionToolbarUpgradeTest {
         root = getOverlayRoot(overlayCtrl)
         measureAndLayout(root)
         dispatchCircleGesture(root.findViewById(R.id.inline_ocr_selection_view), cx = 400f, cy = 700f, rx = 180f, ry = 180f)
-        root.findViewById<EditText>(R.id.et_cutout_ai_question).setText("Identify object")
-        root.findViewById<ImageButton>(R.id.btn_cutout_ai_send).performClick()
+        root.findViewById<EditText>(R.id.et_cutout_browser_ai_question).setText("Identify object")
+        root.findViewById<ImageButton>(R.id.btn_cutout_browser_ai_send).performClick()
         ShadowLooper.idleMainLooper()
         assertEquals(1, cutoutAiCalls.size)
         assertEquals("google_ai_mode", cutoutAiCalls.last().first)
@@ -430,8 +428,7 @@ class SelectionToolbarUpgradeTest {
 
     @Test
     fun `MainActivity Selection Toolbar Order UI uses Drag Handles instead of Up Down buttons and persists dragged sequence`() {
-        composeRule.onNodeWithTag("selection_toolbar_order_card")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("selection_toolbar_order_card")
             .assertIsDisplayed()
 
         // Up/Down buttons must be completely removed

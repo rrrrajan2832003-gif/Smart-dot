@@ -2,21 +2,36 @@ package com.example
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.TextPaint
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +54,60 @@ class SmartDotAccessibilityService : AccessibilityService() {
         syncGlobalClipboard(requireTimestampChange = false)
     }
 
+    private var shakePrefs: SharedPreferences? = null
+    private var isShakePrefListenerRegistered = false
+    private var sensorManager: SensorManager? = null
+    private var shakeDetector: ShakeDetector? = null
+    private var shakeWakeLock: PowerManager.WakeLock? = null
+    private var isShakeListenerRegistered = false
+    private var isScreenStateReceiverRegistered = false
+    private var cameraManager: CameraManager? = null
+    private var isTorchCallbackRegistered = false
+    @Volatile
+    internal var isTorchActive = false
+        private set
+
+    private val shakePrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null ||
+            key == FloatingService.PREF_SHAKE_TORCH_ENABLED ||
+            key == FloatingService.PREF_SHAKE_SENSITIVITY ||
+            key == ScreenOffGestureHelper.PREF_SHAKE_ACTION ||
+            key == ScreenOffGestureHelper.PREF_SHAKE_SCREEN_OFF_ENABLED
+        ) {
+            Handler(Looper.getMainLooper()).post {
+                syncShakeTorchListener()
+            }
+        }
+    }
+
+    private val torchCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        object : CameraManager.TorchCallback() {
+            override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                isTorchActive = enabled
+            }
+        }
+    } else {
+        null
+    }
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    reRegisterShakeSensor()
+                    shakeDetector?.suppressFor(3000L)
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    shakeDetector?.suppressFor(3000L)
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    reRegisterShakeSensor()
+                    shakeDetector?.reset()
+                }
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         Log.d(TAG, "Accessibility Service Successfully Hooked and Enabled")
@@ -51,6 +120,201 @@ class SmartDotAccessibilityService : AccessibilityService() {
             cm?.addPrimaryClipChangedListener(clipboardChangedListener)
             syncGlobalClipboard(requireTimestampChange = true)
         }
+        setupBackgroundShakeAndNotifications()
+        onAccessibilityConnectionChangedListener?.invoke(true)
+    }
+
+    private fun setupBackgroundShakeAndNotifications() {
+        val prefs = getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE).also { shakePrefs = it }
+        if (!isShakePrefListenerRegistered) {
+            prefs.registerOnSharedPreferenceChangeListener(shakePrefsListener)
+            isShakePrefListenerRegistered = true
+        }
+
+        // Remove any lingering persistent "Floating Shortcuts Active" foreground notification
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(FloatingService.FLOATING_FG_NOTIF_ID)
+        }
+        if (FloatingService.isRunning) {
+            runCatching {
+                startService(Intent(this, FloatingService::class.java).apply {
+                    action = FloatingService.ACTION_CLEAR_IDLE_NOTIFICATION
+                })
+            }
+        } else {
+            val dotEnabled = prefs.getBoolean("floating_dot_enabled", true)
+            val sidebarEnabled = prefs.getBoolean("sidebar_enabled", true)
+            if ((dotEnabled || sidebarEnabled) && Settings.canDrawOverlays(this)) {
+                runCatching { startService(Intent(this, FloatingService::class.java)) }
+            }
+        }
+
+        val cm = cameraManager ?: (getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.also {
+            cameraManager = it
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && cm != null && !isTorchCallbackRegistered) {
+            torchCallback?.let { cb ->
+                runCatching {
+                    cm.registerTorchCallback(cb, Handler(Looper.getMainLooper()))
+                    isTorchCallbackRegistered = true
+                }
+            }
+        }
+
+        if (!isScreenStateReceiverRegistered) {
+            val screenFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    screenStateReceiver,
+                    screenFilter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+                isScreenStateReceiverRegistered = true
+            }
+        }
+
+        syncShakeTorchListener()
+    }
+
+    private fun isDeviceLocked(): Boolean {
+        val kg = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguardLocked = runCatching { kg?.isKeyguardLocked == true }.getOrDefault(false)
+        val screenOff = runCatching { pm != null && !pm.isInteractive }.getOrDefault(false)
+        return keyguardLocked || screenOff
+    }
+
+    private fun createShakeDetector(sensitivity: Float): ShakeDetector {
+        return ShakeDetector(
+            thresholdAccel = sensitivity,
+            requiredShakes = 3,
+            isScreenLocked = {
+                val p = shakePrefs ?: getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+                if (ScreenOffGestureHelper.isShakeScreenOffEnabled(p)) false else isDeviceLocked()
+            }
+        ) {
+            Handler(Looper.getMainLooper()).post {
+                val p = shakePrefs ?: getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+                val allowOff = ScreenOffGestureHelper.isShakeScreenOffEnabled(p)
+                if (allowOff || !isDeviceLocked()) {
+                    val actionId = ScreenOffGestureHelper.getShakeAction(p)
+                    executeBackgroundShakeAction(actionId)
+                }
+            }
+        }
+    }
+
+    private fun executeBackgroundShakeAction(actionId: String) {
+        when (actionId) {
+            "none" -> return
+            "flashlight" -> toggleTorchDirectly()
+            else -> {
+                runCatching {
+                    startService(Intent(this, FloatingService::class.java).apply {
+                        action = FloatingService.ACTION_EXECUTE_SHAKE_ACTION
+                        putExtra(FloatingService.EXTRA_SHAKE_ACTION_ID, actionId)
+                    })
+                }
+            }
+        }
+    }
+
+    private fun toggleTorchDirectly() {
+        val cm = cameraManager ?: (getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.also {
+            cameraManager = it
+        } ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                runCatching {
+                    cm.getCameraCharacteristics(id)
+                        .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }.getOrDefault(false)
+            } ?: cm.cameraIdList.firstOrNull() ?: return
+            val nextState = !isTorchActive
+            cm.setTorchMode(cameraId, nextState)
+            isTorchActive = nextState
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm?.isInteractive == true) {
+                Toast.makeText(
+                    this,
+                    if (nextState) "Flashlight ON" else "Flashlight OFF",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    internal fun reRegisterShakeSensor() {
+        val p = shakePrefs ?: getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE).also {
+            shakePrefs = it
+        }
+        if (!p.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) return
+        val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
+            sensorManager = it
+        } ?: return
+        acquireShakeWakeLock()
+        if (isShakeListenerRegistered) {
+            shakeDetector?.let { manager.unregisterListener(it) }
+            isShakeListenerRegistered = false
+        }
+        val sensitivity = p.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)
+        val detector = shakeDetector ?: createShakeDetector(sensitivity).also { shakeDetector = it }
+        detector.setThreshold(sensitivity)
+        val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        isShakeListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    internal fun syncShakeTorchListener() {
+        val p = shakePrefs ?: getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE).also {
+            shakePrefs = it
+        }
+        val manager = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
+            sensorManager = it
+        } ?: return
+        val sensitivity = p.getFloat(FloatingService.PREF_SHAKE_SENSITIVITY, 28f).coerceIn(12f, 45f)
+        val enabled = p.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)
+        if (enabled) {
+            acquireShakeWakeLock()
+            val detector = shakeDetector ?: createShakeDetector(sensitivity).also { shakeDetector = it }
+            detector.setThreshold(sensitivity)
+            if (!isShakeListenerRegistered) {
+                val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+                isShakeListenerRegistered = manager.registerListener(detector, accelerometer, SensorManager.SENSOR_DELAY_GAME)
+            }
+        } else {
+            if (isShakeListenerRegistered) {
+                shakeDetector?.let { manager.unregisterListener(it) }
+                shakeDetector?.reset()
+                isShakeListenerRegistered = false
+            }
+            releaseShakeWakeLock()
+        }
+    }
+
+    private fun acquireShakeWakeLock() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val wl = shakeWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SmartDot:Shake247").apply {
+            setReferenceCounted(false)
+        }.also { shakeWakeLock = it }
+        if (!wl.isHeld) {
+            runCatching { wl.acquire() }
+        }
+    }
+
+    private fun releaseShakeWakeLock() {
+        shakeWakeLock?.let { wl ->
+            runCatching {
+                if (wl.isHeld) wl.release()
+            }
+        }
+        shakeWakeLock = null
     }
 
     internal fun syncGlobalClipboard(requireTimestampChange: Boolean = true) {
@@ -119,6 +383,23 @@ class SmartDotAccessibilityService : AccessibilityService() {
         super.onDestroy()
         Log.d(TAG, "Accessibility Service Disconnected")
         runCatching { clipboardManager?.removePrimaryClipChangedListener(clipboardChangedListener) }
+        if (isShakePrefListenerRegistered) {
+            runCatching { shakePrefs?.unregisterOnSharedPreferenceChangeListener(shakePrefsListener) }
+            isShakePrefListenerRegistered = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isTorchCallbackRegistered) {
+            torchCallback?.let { cb -> runCatching { cameraManager?.unregisterTorchCallback(cb) } }
+            isTorchCallbackRegistered = false
+        }
+        if (isScreenStateReceiverRegistered) {
+            runCatching { unregisterReceiver(screenStateReceiver) }
+            isScreenStateReceiverRegistered = false
+        }
+        if (isShakeListenerRegistered) {
+            shakeDetector?.let { sensorManager?.unregisterListener(it) }
+            isShakeListenerRegistered = false
+        }
+        releaseShakeWakeLock()
         serviceScope.cancel()
         if (isShieldActive) {
             isShieldActive = false
@@ -126,6 +407,7 @@ class SmartDotAccessibilityService : AccessibilityService() {
         }
         if (instance == this) {
             instance = null
+            onAccessibilityConnectionChangedListener?.invoke(false)
         }
     }
 
@@ -706,6 +988,28 @@ class SmartDotAccessibilityService : AccessibilityService() {
 
         @Volatile
         var onSystemUiOverlayEventListener: (() -> Unit)? = null
+
+        @Volatile
+        var onAccessibilityConnectionChangedListener: ((Boolean) -> Unit)? = null
+
+        fun isAccessibilityServiceEnabled(context: Context): Boolean {
+            if (instance != null) return true
+            val enabled = runCatching {
+                Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                )
+            }.getOrNull().orEmpty()
+            if (enabled.isBlank()) return false
+            val expectedFlat = ComponentName(context, SmartDotAccessibilityService::class.java).flattenToString()
+            val expectedShort = ComponentName(context, SmartDotAccessibilityService::class.java).flattenToShortString()
+            return enabled.split(':').any { token ->
+                val t = token.trim()
+                t.equals(expectedFlat, ignoreCase = true) || t.equals(expectedShort, ignoreCase = true)
+            }
+        }
+
+        fun isHandlingShakeTorch(): Boolean = instance != null
 
         fun isSystemUiPackage(pkg: String?): Boolean {
             if (pkg.isNullOrBlank()) return false

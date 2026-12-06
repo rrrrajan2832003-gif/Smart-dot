@@ -445,7 +445,7 @@ class SmartDotThirteenUpgradesTest {
     }
 
     @Test
-    fun `Fix 7 - Cutout Box 1 Preset buttons attach saved prompt text with cropped image`() {
+    fun `Fix 7 - Cutout Box 2 Preset buttons attach saved prompt text with cropped image`() {
         registerResolveActivity(
             action = Intent.ACTION_SEND,
             pkg = SelectionToolbarHelper.GOOGLE_APP_PACKAGE,
@@ -453,8 +453,8 @@ class SmartDotThirteenUpgradesTest {
         )
         val prefs = appContext.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
-            .putString(SelectionToolbarHelper.PREF_QUICK_PROMPT_1, "Explain this diagram")
-            .putString(SelectionToolbarHelper.PREF_QUICK_PROMPT_2, "Solve step by step")
+            .putString(SelectionToolbarHelper.PREF_BOX2_PRESET_1, "Explain this diagram")
+            .putString(SelectionToolbarHelper.PREF_BOX2_PRESET_2, "Solve step by step")
             .commit()
 
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -468,7 +468,7 @@ class SmartDotThirteenUpgradesTest {
                 accentColor = Color.CYAN,
                 onCopyClicked = {},
                 onRescanRequested = {},
-                onCutoutGoogleAiModeClicked = { rect, _, _, _, question ->
+                onCutoutBrowserAiClicked = { rect, _, _, _, question ->
                     receivedRect = rect
                     receivedPrompt = question
                 },
@@ -487,8 +487,8 @@ class SmartDotThirteenUpgradesTest {
             val selView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
             assertTrue(selView.selectFullScreenCutout())
 
-            val btnPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_1)
-            val btnPreset2 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_2)
+            val btnPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_browser_preset_1)
+            val btnPreset2 = root.findViewById<ImageButton>(R.id.btn_cutout_browser_preset_2)
             assertNotNull(btnPreset1)
             assertNotNull(btnPreset2)
 

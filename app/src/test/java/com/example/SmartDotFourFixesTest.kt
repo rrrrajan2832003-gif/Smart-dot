@@ -82,28 +82,19 @@ class SmartDotFourFixesTest {
 
     @Test
     fun `2nd question box has editable preset buttons with dimming on type, Save button, and Show-Hide Question Boxes toggle`() {
-        // Edit Box 1 & Box 2 prompts and explicitly tap Save button in MainActivity
-        composeRule.onNodeWithTag("input_quick_prompt_1")
-            .performScrollTo()
-            .performTextReplacement("Translate fast: ")
-        composeRule.onNodeWithTag("input_quick_prompt_2")
-            .performScrollTo()
-            .performTextReplacement("Define briefly: ")
-        composeRule.onNodeWithTag("input_box2_preset_1")
-            .performScrollTo()
+        // Box 1 inputs are completely removed; edit Box 2 prompts and explicitly tap Save button in MainActivity
+        composeRule.onNodeWithTag("input_quick_prompt_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("input_quick_prompt_2").assertDoesNotExist()
+        composeRule.scrollSettingsToTag("input_box2_preset_1")
             .performTextReplacement("Explain simply: ")
-        composeRule.onNodeWithTag("input_box2_preset_2")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("input_box2_preset_2")
             .performTextReplacement("Key facts: ")
-        composeRule.onNodeWithTag("btn_save_quick_prompts")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("btn_save_quick_prompts")
             .assertIsDisplayed()
             .performClick()
         composeRule.waitForIdle()
 
         val prefs = composeRule.activity.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
-        assertEquals("Translate fast: ", SelectionToolbarHelper.getQuickPrompt1(prefs))
-        assertEquals("Define briefly: ", SelectionToolbarHelper.getQuickPrompt2(prefs))
         assertEquals("Explain simply: ", SelectionToolbarHelper.getBox2Preset1Text(prefs))
         assertEquals("Key facts: ", SelectionToolbarHelper.getBox2Preset2Text(prefs))
         assertEquals(appContext.getString(R.string.quick_prompts_saved), ShadowToast.getTextOfLatestToast())
@@ -141,14 +132,9 @@ class SmartDotFourFixesTest {
         )
 
         try {
-            // Box 1 defaults to OFF while Box 2 defaults to ON; enable Box 1 via eye toggle so we verify both boxes
-            assertFalse(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
+            // Box 1 toggle is removed while Box 2 defaults to ON
+            composeRule.onNodeWithTag("btn_toggle_question_box_1").assertDoesNotExist()
             assertTrue(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
-            composeRule.onNodeWithTag("btn_toggle_question_box_1")
-                .performScrollTo()
-                .performClick()
-            composeRule.waitForIdle()
-            assertTrue(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
             assertTrue(SelectionToolbarHelper.isShowQuestionBoxesEnabled(prefs))
             controller.start()
             waitUntilOverlayVisible(controller)
@@ -173,12 +159,10 @@ class SmartDotFourFixesTest {
             selView.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY(), 0))
             selView.dispatchTouchEvent(MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 0))
 
-            val wordQRow = root.findViewById<LinearLayout>(R.id.inline_word_question_row)
             val wordBrowserRow = root.findViewById<LinearLayout>(R.id.inline_word_browser_ai_row)
             val etBrowserAi = root.findViewById<EditText>(R.id.et_word_browser_ai_question)
             val btnBrowserPreset1 = root.findViewById<ImageButton>(R.id.btn_word_browser_preset_1)
             val btnBrowserPreset2 = root.findViewById<ImageButton>(R.id.btn_word_browser_preset_2)
-            assertEquals(View.VISIBLE, wordQRow.visibility)
             assertEquals(View.VISIBLE, wordBrowserRow.visibility)
             assertTrue(btnBrowserPreset1.isEnabled)
             assertTrue(btnBrowserPreset2.isEnabled)
@@ -204,15 +188,10 @@ class SmartDotFourFixesTest {
             assertTrue(webView.url.orEmpty().contains("Explain+simply"))
             assertTrue(webView.url.orEmpty().contains("Quantum"))
 
-            // 2) Toggle Box 1 & Box 2 Eye buttons OFF in MainActivity -> both boxes hidden on word & cutout toolbars
-            composeRule.onNodeWithTag("btn_toggle_question_box_1")
-                .performScrollTo()
-                .performClick()
-            composeRule.onNodeWithTag("btn_toggle_question_box_2")
-                .performScrollTo()
+            // 2) Toggle Box 2 Eye button OFF in MainActivity -> Box 2 hidden on word & cutout toolbars
+            composeRule.scrollSettingsToTag("btn_toggle_question_box_2")
                 .performClick()
             composeRule.waitForIdle()
-            assertFalse(SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
             assertFalse(SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
             assertFalse(SelectionToolbarHelper.isShowQuestionBoxesEnabled(prefs))
 
@@ -234,16 +213,12 @@ class SmartDotFourFixesTest {
             selHidden.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, rectHidden.centerX(), rectHidden.centerY(), 0))
             selHidden.dispatchTouchEvent(MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_UP, rectHidden.centerX(), rectHidden.centerY(), 0))
 
-            assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_word_question_row).visibility)
             assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_word_browser_ai_row).visibility)
 
             // Draw a closed circle cutout on empty/screen space
             dispatchCircleGesture(selHidden, cx = 360f, cy = 580f, rx = 220f, ry = 200f)
 
-            assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_cutout_question_row).visibility)
             assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_cutout_browser_ai_row).visibility)
-            assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.inline_cutout_bottom_strip).visibility)
-            assertEquals(View.GONE, rootHidden.findViewById<View>(R.id.btn_cutout_close).visibility)
         } finally {
             fwm.closeAllWindows()
             controller.release()

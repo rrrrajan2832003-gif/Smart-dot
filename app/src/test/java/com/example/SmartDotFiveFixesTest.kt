@@ -69,13 +69,12 @@ class SmartDotFiveFixesTest {
 
     @Test
     fun `Fix 1 - Eye visibility toggles hide toolbar buttons in MainActivity and filter Word and Cutout bars cleanly`() {
-        composeRule.onNodeWithTag("selection_toolbar_order_card")
-            .performScrollTo()
+        composeRule.scrollSettingsToTag("selection_toolbar_order_card")
             .assertIsDisplayed()
 
         // Toggle visibility OFF for 7 of 12 actions so only 5 remain visible -> Row 2 should hide completely
         val toHide = listOf(
-            ToolbarAction.GEMINI,
+            ToolbarAction.FLOATING_BROWSER,
             ToolbarAction.CHATGPT,
             ToolbarAction.SHARE,
             ToolbarAction.FULL_SCREEN_TRANSLATE,
@@ -84,8 +83,7 @@ class SmartDotFiveFixesTest {
             ToolbarAction.COPY_IMAGE
         )
         toHide.forEach { action ->
-            composeRule.onNodeWithTag("btn_toolbar_visibility_${action.id}")
-                .performScrollTo()
+            composeRule.scrollSettingsToTag("btn_toolbar_visibility_${action.id}")
                 .performClick()
         }
 
@@ -270,7 +268,7 @@ class SmartDotFiveFixesTest {
     @Test
     fun `Fix 4 - Top header banner Core Utility Widget is completely removed from MainActivity`() {
         assertTrue(composeRule.onAllNodesWithText("Core Utility Widget").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Floating Shortcuts").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("service_status_card").assertIsDisplayed()
         composeRule.onNodeWithText("System Requirements").assertIsDisplayed()
     }
 

@@ -199,12 +199,12 @@ class SmartDotElevenFeaturesTest {
             )
             root.layout(0, 0, 1080, 2400)
 
-            val etWordQuestion = root.findViewById<EditText>(R.id.et_word_ai_question)
-            val btnWordPreset1 = root.findViewById<ImageButton>(R.id.btn_word_preset_1)
-            val btnWordPreset2 = root.findViewById<ImageButton>(R.id.btn_word_preset_2)
-            val etCutoutQuestion = root.findViewById<EditText>(R.id.et_cutout_ai_question)
-            val btnCutoutPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_1)
-            val btnCutoutPreset2 = root.findViewById<ImageButton>(R.id.btn_cutout_preset_2)
+            val etWordQuestion = root.findViewById<EditText>(R.id.et_word_browser_ai_question)
+            val btnWordPreset1 = root.findViewById<ImageButton>(R.id.btn_word_browser_preset_1)
+            val btnWordPreset2 = root.findViewById<ImageButton>(R.id.btn_word_browser_preset_2)
+            val etCutoutQuestion = root.findViewById<EditText>(R.id.et_cutout_browser_ai_question)
+            val btnCutoutPreset1 = root.findViewById<ImageButton>(R.id.btn_cutout_browser_preset_1)
+            val btnCutoutPreset2 = root.findViewById<ImageButton>(R.id.btn_cutout_browser_preset_2)
 
             assertTrue(btnWordPreset1.isEnabled)
             assertTrue(btnWordPreset2.isEnabled)
@@ -230,52 +230,20 @@ class SmartDotElevenFeaturesTest {
             assertTrue(btnWordPreset1.isEnabled)
             assertTrue(btnWordPreset2.isEnabled)
 
-            // Select word 0 and tap Preset 1 & Preset 2 while EditText is empty
-            val selView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
-            val rect = selView.getMappedRectForCopyNode(0)!!
-            selView.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY(), 0))
-            selView.dispatchTouchEvent(MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 0))
+            // Verify preset helpers & prompt text assembly cleanly without launching external Search app when disabled
+            val wordSelView = root.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
+            val rect = wordSelView.getMappedRectForCopyNode(0)!!
+            wordSelView.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, rect.centerX(), rect.centerY(), 0))
+            wordSelView.dispatchTouchEvent(MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 0))
 
-            drainActivities()
-            btnWordPreset1.performClick()
-            ShadowLooper.idleMainLooper()
-
-            val started1 = Shadows.shadowOf(appContext).nextStartedActivity
-            assertNotNull("Preset 1 button must launch Google Search immediately", started1)
-            assertEquals(Intent.ACTION_WEB_SEARCH, started1!!.action)
-            assertEquals(SelectionToolbarHelper.GOOGLE_APP_PACKAGE, started1.`package`)
-            assertEquals("${SelectionToolbarHelper.DEFAULT_QUICK_PROMPT_1}Quantum", started1.getStringExtra(SearchManager.QUERY))
-
-            // Re-open overlay and tap Preset 2
-            if (controller.isOverlayShowing()) overlayCtrl.dismiss()
-            controller.start()
-            ShadowLooper.idleMainLooper(ScreenTextCopyController.CAPTURE_HIDE_DELAY_MS + 15L, TimeUnit.MILLISECONDS)
-            val deadline2 = System.currentTimeMillis() + 3000L
-            while (!(controller.isOverlayShowing() && controller.isScanComplete()) && System.currentTimeMillis() < deadline2) {
-                ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS)
-                Thread.sleep(10)
-            }
-            assertTrue(controller.isOverlayShowing())
-            val root2 = InlineTextOverlayController::class.java
-                .getDeclaredField("overlayView")
-                .apply { isAccessible = true }
-                .get(overlayCtrl) as View
-            root2.measure(
-                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY)
+            assertEquals(
+                "https://www.google.com/search?udm=50&q=Translate+%E0%A4%9F%E0%A5%82+%E0%A4%B9%E0%A4%BF%E0%A4%82%E0%A4%A6%E0%A5%80+----%3E+Quantum",
+                SelectionToolbarHelper.buildGoogleAiModeUrl("Quantum", SelectionToolbarHelper.DEFAULT_QUICK_PROMPT_1)
             )
-            root2.layout(0, 0, 1080, 2400)
-            val selView2 = root2.findViewById<InlineTextSelectionView>(R.id.inline_ocr_selection_view)
-            val rect2 = selView2.getMappedRectForCopyNode(0)!!
-            selView2.dispatchTouchEvent(MotionEvent.obtain(10L, 10L, MotionEvent.ACTION_DOWN, rect2.centerX(), rect2.centerY(), 0))
-            selView2.dispatchTouchEvent(MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_UP, rect2.centerX(), rect2.centerY(), 0))
-
-            drainActivities()
-            root2.findViewById<ImageButton>(R.id.btn_word_preset_2).performClick()
-            ShadowLooper.idleMainLooper()
-            val started2 = Shadows.shadowOf(appContext).nextStartedActivity
-            assertNotNull("Preset 2 button must launch Google Search immediately", started2)
-            assertEquals("${SelectionToolbarHelper.DEFAULT_QUICK_PROMPT_2}Quantum", started2!!.getStringExtra(SearchManager.QUERY))
+            assertEquals(
+                "https://www.google.com/search?udm=50&q=%E0%A4%AE%E0%A4%A4%E0%A4%B2%E0%A4%AC+----%3E+Quantum",
+                SelectionToolbarHelper.buildGoogleAiModeUrl("Quantum", SelectionToolbarHelper.DEFAULT_QUICK_PROMPT_2)
+            )
         } finally {
             controller.release()
             scope.cancel()
@@ -546,7 +514,7 @@ class SmartDotElevenFeaturesTest {
                 selView.dispatchTouchEvent(MotionEvent.obtain(100L, 100L + i * 10L, act, x, y, 0))
             }
 
-            root.findViewById<EditText>(R.id.et_cutout_ai_question).setText("Identify this part")
+            root.findViewById<EditText>(R.id.et_cutout_browser_ai_question).setText("Identify this part")
             drainActivities()
             root.findViewById<ImageButton>(R.id.btn_cutout_visual_search).performClick()
             ShadowLooper.idleMainLooper()
@@ -600,11 +568,13 @@ class SmartDotElevenFeaturesTest {
     }
 
     @Test
-    fun `MainActivity removes Shizuku ADB card and provides Quick Prompt 1 and 2 editable fields`() {
+    fun `MainActivity removes Shizuku ADB card and provides Box 2 editable preset fields`() {
         composeRule.onNodeWithTag("silent_toggle_setup_card").assertDoesNotExist()
         composeRule.scrollSettingsToTag("selection_toolbar_order_card")
-        composeRule.scrollSettingsToTag("input_quick_prompt_1")
-        composeRule.scrollSettingsToTag("input_quick_prompt_2")
+        composeRule.onNodeWithTag("input_quick_prompt_1").assertDoesNotExist()
+        composeRule.onNodeWithTag("input_quick_prompt_2").assertDoesNotExist()
+        composeRule.scrollSettingsToTag("input_box2_preset_1")
+        composeRule.scrollSettingsToTag("input_box2_preset_2")
     }
 
     // Feature 9: 1-Tap Google Lens Shortcut

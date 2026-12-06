@@ -81,10 +81,9 @@ class SmartDotExtendedFeaturesTest {
         composeRule.scrollSettingsToTag("switch_shake_torch").performClick()
         assertTrue(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false))
 
-        // Gemini API key input & save
-        composeRule.scrollSettingsToTag("input_gemini_api_key").performTextInput("AIzaTestFreeKey")
-        composeRule.scrollSettingsToTag("btn_save_gemini_key").performClick()
-        assertEquals("AIzaTestFreeKey", prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, ""))
+        // Gemini API Key card has been removed from MainActivity Settings
+        composeRule.onNodeWithTag("input_gemini_api_key").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn_save_gemini_key").assertDoesNotExist()
 
         // Persistence buttons exist
         composeRule.scrollSettingsToTag("btn_ignore_battery_opt").assertIsDisplayed()

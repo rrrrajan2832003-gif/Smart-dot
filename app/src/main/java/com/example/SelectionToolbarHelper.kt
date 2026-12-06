@@ -261,6 +261,29 @@ object SelectionToolbarHelper {
         return "https://chatgpt.com/?q=$encoded"
     }
 
+    fun buildBrowserSearchOrOpenUrl(text: String, question: String = ""): String {
+        val cleanQuestion = question.trim()
+        val cleanText = text.trim()
+        if (cleanQuestion.isEmpty() && cleanText.isNotEmpty() && !cleanText.contains(' ') && !cleanText.contains('\n')) {
+            val looksLikeUrl = cleanText.startsWith("http://", ignoreCase = true) ||
+                cleanText.startsWith("https://", ignoreCase = true) ||
+                (cleanText.contains('.') && android.util.Patterns.WEB_URL.matcher(cleanText).matches())
+            if (looksLikeUrl) {
+                return if (cleanText.startsWith("http://", ignoreCase = true) ||
+                    cleanText.startsWith("https://", ignoreCase = true)
+                ) {
+                    cleanText
+                } else {
+                    "https://$cleanText"
+                }
+            }
+        }
+        val combined = combineQuestionForAiSearch(cleanQuestion, cleanText)
+        if (combined.isEmpty()) return "https://www.google.com"
+        val encoded = runCatching { URLEncoder.encode(combined, "UTF-8") }.getOrDefault(combined)
+        return "https://www.google.com/search?q=$encoded"
+    }
+
     enum class ToolbarAction(
         val id: String,
         val label: String,
@@ -303,11 +326,11 @@ object SelectionToolbarHelper {
             iconRes = R.drawable.ic_toolbar_ai_mode,
             contentDesc = "Google AI Mode"
         ),
-        GEMINI(
-            id = "gemini",
-            label = "Gemini",
-            iconRes = R.drawable.ic_toolbar_gemini,
-            contentDesc = "Send to Gemini"
+        FLOATING_BROWSER(
+            id = "floating_browser",
+            label = "Floating Browser",
+            iconRes = R.drawable.ic_toolbar_floating_browser,
+            contentDesc = "Open in Floating Browser"
         ),
         CHATGPT(
             id = "chatgpt",
@@ -341,14 +364,17 @@ object SelectionToolbarHelper {
         );
 
         companion object {
-            fun fromId(id: String): ToolbarAction? = entries.find { it.id == id }
+            fun fromId(id: String): ToolbarAction? = when (id) {
+                "gemini" -> FLOATING_BROWSER
+                else -> entries.find { it.id == id }
+            }
         }
     }
 
     val DEFAULT_ORDER: List<ToolbarAction> = listOf(
         ToolbarAction.SHARE,
         ToolbarAction.GOOGLE_LENS,
-        ToolbarAction.GEMINI,
+        ToolbarAction.FLOATING_BROWSER,
         ToolbarAction.CHATGPT,
         ToolbarAction.SEARCH,
         ToolbarAction.SAVE_IMAGE,

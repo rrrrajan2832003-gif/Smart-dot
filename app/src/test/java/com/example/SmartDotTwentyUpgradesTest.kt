@@ -528,7 +528,7 @@ class SmartDotTwentyUpgradesTest {
         val expectedOrder = listOf(
             ToolbarAction.SHARE,
             ToolbarAction.GOOGLE_LENS,
-            ToolbarAction.GEMINI,
+            ToolbarAction.FLOATING_BROWSER,
             ToolbarAction.CHATGPT,
             ToolbarAction.SEARCH,
             ToolbarAction.SAVE_IMAGE,
@@ -541,7 +541,6 @@ class SmartDotTwentyUpgradesTest {
         )
         assertEquals(expectedOrder, SelectionToolbarHelper.DEFAULT_ORDER)
         assertEquals(expectedOrder, SelectionToolbarHelper.getToolbarOrder(prefs))
-        assertFalse("Box 1 must default to OFF (false)", SelectionToolbarHelper.isShowQuestionBox1Enabled(prefs))
         assertTrue("Box 2 must default to ON (true)", SelectionToolbarHelper.isShowQuestionBox2Enabled(prefs))
     }
 
@@ -647,19 +646,16 @@ class SmartDotTwentyUpgradesTest {
                 .apply { isAccessible = true }
                 .get(overlayCtrl) as View
 
-            val etWordAiQ = overlayRoot.findViewById<EditText>(R.id.et_word_ai_question)
             val etWordBrowserQ = overlayRoot.findViewById<EditText>(R.id.et_word_browser_ai_question)
-            val btnWordClear = overlayRoot.findViewById<ImageButton>(R.id.btn_word_ai_clear)
+            val etCutoutBrowserQ = overlayRoot.findViewById<EditText>(R.id.et_cutout_browser_ai_question)
             val btnWordBrowserClear = overlayRoot.findViewById<ImageButton>(R.id.btn_word_browser_ai_clear)
-            val btnCutoutClear = overlayRoot.findViewById<ImageButton>(R.id.btn_cutout_ai_clear)
             val btnCutoutBrowserClear = overlayRoot.findViewById<ImageButton>(R.id.btn_cutout_browser_ai_clear)
-            assertNotNull(btnWordClear)
+            assertNotNull(etWordBrowserQ)
+            assertNotNull(etCutoutBrowserQ)
             assertNotNull(btnWordBrowserClear)
-            assertNotNull(btnCutoutClear)
             assertNotNull(btnCutoutBrowserClear)
-            // Verify standalone cutout 3rd-row close icon and empty strip are GONE when Box 1 is off
-            assertEquals(View.GONE, overlayRoot.findViewById<View>(R.id.btn_cutout_close).visibility)
-            assertEquals(View.GONE, overlayRoot.findViewById<View>(R.id.inline_cutout_bottom_strip).visibility)
+            assertEquals(0, appContext.resources.getIdentifier("et_word_ai_question", "id", appContext.packageName))
+            assertEquals(0, appContext.resources.getIdentifier("btn_cutout_close", "id", appContext.packageName))
 
             // Verify OCR underscore splitting while preserving trailing punctuation ("pp_hnj." -> "pp", "hnj.")
             val coalesced = ScreenOcrHelper.coalesceLineElementsToTokens(

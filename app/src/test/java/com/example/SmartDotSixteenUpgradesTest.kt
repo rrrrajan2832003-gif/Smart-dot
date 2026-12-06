@@ -201,11 +201,12 @@ class SmartDotSixteenUpgradesTest {
     }
 
     @Test
-    fun `Upgrade 5 - Zero-lag shortcut menu defaults to 0ms instant animation`() {
+    fun `Upgrade 5 - Zero-lag shortcut menu defaults to 0ms instant animation and exposes Sidebar Vertical Position`() {
         val prefs = appContext.getSharedPreferences("SmartDotPrefs", Context.MODE_PRIVATE)
         prefs.edit().remove("menu_anim_speed_ms").commit()
         assertEquals(0, prefs.getInt("menu_anim_speed_ms", 0))
-        composeRule.scrollSettingsToTag("slider_menu_anim_speed").assertIsDisplayed()
+        composeRule.scrollSettingsToTag("slider_sidebar_vertical_position").assertIsDisplayed()
+        composeRule.onNodeWithTag("slider_menu_anim_speed").assertDoesNotExist()
     }
 
     @Test
