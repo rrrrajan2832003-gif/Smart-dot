@@ -31,16 +31,19 @@ object SelectionToolbarHelper {
     const val PREF_QUICK_PROMPT_2 = "quick_prompt_2"
     const val PREF_BOX2_PRESET_1 = "box2_preset_1_text"
     const val PREF_BOX2_PRESET_2 = "box2_preset_2_text"
+    const val PREF_BOX2_PRESET_3 = "box2_preset_3_text"
     const val PREF_BOX1_PRESET_1_ICON = "box1_preset_1_icon"
     const val PREF_BOX1_PRESET_2_ICON = "box1_preset_2_icon"
     const val PREF_BOX2_PRESET_1_ICON = "box2_preset_1_icon"
     const val PREF_BOX2_PRESET_2_ICON = "box2_preset_2_icon"
+    const val PREF_BOX2_PRESET_3_ICON = "box2_preset_3_icon"
     const val PREF_SHOW_QUESTION_BOXES = "show_selection_question_boxes"
     const val PREF_SHOW_QUESTION_BOX_1 = "show_selection_question_box_1"
     const val PREF_SHOW_QUESTION_BOX_2 = "show_selection_question_box_2"
 
     const val DEFAULT_QUICK_PROMPT_1 = "Translate टू हिंदी ----> "
     const val DEFAULT_QUICK_PROMPT_2 = "मतलब ----> "
+    const val DEFAULT_QUICK_PROMPT_3 = "Explain in short ----> "
 
     const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
     const val SEARCH_LITE_PACKAGE = "com.google.android.apps.searchlite"
@@ -157,6 +160,18 @@ object SelectionToolbarHelper {
         prefs.edit().putString(PREF_BOX2_PRESET_2, prompt).apply()
     }
 
+    fun getBox2Preset3Text(context: Context): String =
+        getBox2Preset3Text(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+
+    fun getBox2Preset3Text(prefs: SharedPreferences): String {
+        val value = prefs.getString(PREF_BOX2_PRESET_3, null)
+        return if (value.isNullOrBlank()) DEFAULT_QUICK_PROMPT_3 else value
+    }
+
+    fun saveBox2Preset3Text(prefs: SharedPreferences, prompt: String) {
+        prefs.edit().putString(PREF_BOX2_PRESET_3, prompt).apply()
+    }
+
     fun getBox1Preset1Icon(context: Context): PresetIconOption =
         getBox1Preset1Icon(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
@@ -195,6 +210,16 @@ object SelectionToolbarHelper {
 
     fun saveBox2Preset2Icon(prefs: SharedPreferences, option: PresetIconOption) {
         prefs.edit().putString(PREF_BOX2_PRESET_2_ICON, option.id).apply()
+    }
+
+    fun getBox2Preset3Icon(context: Context): PresetIconOption =
+        getBox2Preset3Icon(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+
+    fun getBox2Preset3Icon(prefs: SharedPreferences): PresetIconOption =
+        PresetIconOption.fromId(prefs.getString(PREF_BOX2_PRESET_3_ICON, null)) ?: PresetIconOption.QUESTION
+
+    fun saveBox2Preset3Icon(prefs: SharedPreferences, option: PresetIconOption) {
+        prefs.edit().putString(PREF_BOX2_PRESET_3_ICON, option.id).apply()
     }
 
     /**

@@ -105,6 +105,7 @@ object FloatingMiniApps {
     const val PREF_SMART_DOT_CALC_HISTORY_LIST = "calc_history_list"
     const val PREF_BROWSER_ADBLOCK = "floating_browser_adblock_enabled"
     const val PREF_BROWSER_PROXY = "floating_browser_proxy_enabled"
+    const val PREF_BROWSER_INCOGNITO = "floating_browser_incognito_enabled"
     const val PREF_YOUTUBE_ADBLOCK = "floating_youtube_adblock_enabled"
     private const val META_AI_URL = "https://www.meta.ai"
 
@@ -190,6 +191,82 @@ object FloatingMiniApps {
                     }
                 }, 350);
             }
+        })();
+    """.trimIndent()
+
+    internal val YOUTUBE_PLAYBACK_KEEPALIVE_JS = """
+        (function() {
+            if (!window.__smartDotYtKeepAliveInstalled) {
+                window.__smartDotYtKeepAliveInstalled = true;
+                window.__smartDotYtShouldKeepPlaying = false;
+                window.__smartDotYtMiniTransitionUntil = 0;
+                try {
+                    Object.defineProperty(document, 'hidden', {
+                        get: function() { return false; },
+                        configurable: true
+                    });
+                    Object.defineProperty(document, 'visibilityState', {
+                        get: function() { return 'visible'; },
+                        configurable: true
+                    });
+                } catch (e) {}
+                document.addEventListener('play', function(ev) {
+                    if (ev && ev.target && ev.target.tagName === 'VIDEO') {
+                        window.__smartDotYtShouldKeepPlaying = true;
+                    }
+                }, true);
+                document.addEventListener('playing', function(ev) {
+                    if (ev && ev.target && ev.target.tagName === 'VIDEO') {
+                        window.__smartDotYtShouldKeepPlaying = true;
+                    }
+                }, true);
+                document.addEventListener('ended', function(ev) {
+                    if (ev && ev.target && ev.target.tagName === 'VIDEO') {
+                        window.__smartDotYtShouldKeepPlaying = false;
+                    }
+                }, true);
+                document.addEventListener('pause', function(ev) {
+                    var v = ev && ev.target;
+                    if (!v || v.tagName !== 'VIDEO' || v.ended) return;
+                    if (Date.now() <= (window.__smartDotYtMiniTransitionUntil || 0)) {
+                        if (window.__smartDotYtShouldKeepPlaying) {
+                            try {
+                                var p = v.play();
+                                if (p && typeof p.catch === 'function') p.catch(function(){});
+                            } catch (e) {}
+                        }
+                    } else {
+                        window.__smartDotYtShouldKeepPlaying = false;
+                    }
+                }, true);
+            }
+            var cur = document.querySelector('video');
+            if (cur && !cur.paused && !cur.ended) {
+                window.__smartDotYtShouldKeepPlaying = true;
+            }
+        })();
+    """.trimIndent()
+
+    internal val YOUTUBE_PRESERVE_MINI_PLAYBACK_JS = """
+        (function() {
+            var until = Date.now() + 1800;
+            window.__smartDotYtMiniTransitionUntil = Math.max(window.__smartDotYtMiniTransitionUntil || 0, until);
+            var v = document.querySelector('video');
+            if (!v || v.ended) return 'no_video';
+            if (!v.paused) {
+                window.__smartDotYtShouldKeepPlaying = true;
+                return 'playing';
+            }
+            if (window.__smartDotYtShouldKeepPlaying) {
+                try {
+                    var p = v.play();
+                    if (p && typeof p.catch === 'function') p.catch(function(){});
+                    return 'resumed';
+                } catch (e) {
+                    return 'resume_err';
+                }
+            }
+            return 'paused_by_user';
         })();
     """.trimIndent()
 
@@ -328,7 +405,36 @@ object FloatingMiniApps {
         }.getOrElse { emptyList() }
     }
 
+    fun isBrowserIncognitoEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(PREF_BROWSER_INCOGNITO, false)
+    }
+
+    fun setBrowserIncognitoEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(PREF_BROWSER_INCOGNITO, enabled).apply()
+    }
+
+    internal fun applyIncognitoWebSettings(context: Context, webView: WebView, incognito: Boolean) {
+        webView.settings.apply {
+            cacheMode = if (incognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            @Suppress("DEPRECATION")
+            saveFormData = !incognito
+        }
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptThirdPartyCookies(webView, !incognito)
+        }
+    }
+
+    internal fun clearIncognitoWebData(webView: WebView) {
+        runCatching { webView.clearHistory() }
+        runCatching { webView.clearFormData() }
+        runCatching { webView.clearCache(true) }
+    }
+
     fun addBrowserHistory(context: Context, title: String, url: String) {
+        if (isBrowserIncognitoEnabled(context)) return
         val cleanUrl = url.trim()
         if (cleanUrl.isEmpty() || cleanUrl == "about:blank") return
         val current = getBrowserHistory(context).filterNot { it.url.equals(cleanUrl, ignoreCase = true) }.toMutableList()
@@ -1112,6 +1218,7 @@ object FloatingMiniApps {
             var isDesktopMode = false
             var isAdBlockEnabled = prefs.getBoolean(PREF_BROWSER_ADBLOCK, true)
             var isProxyModeEnabled = prefs.getBoolean(PREF_BROWSER_PROXY, false)
+            var isIncognitoMode = isBrowserIncognitoEnabled(context)
             var allowProgressBar = !skipInitialReload
 
             val progressBar = android.widget.ProgressBar(
@@ -1543,6 +1650,7 @@ object FloatingMiniApps {
                         if (newIdx == activeTabIdx) updateLoadingProgress(pct)
                     }
                 )
+                applyIncognitoWebSettings(context, wv, isBrowserIncognitoEnabled(context))
                 tabs.add(BrowserTab("Tab ${newIdx + 1}", wv, url))
                 webHost.addView(
                     wv,
@@ -1616,6 +1724,7 @@ object FloatingMiniApps {
 
             var browserMenuInitialized = false
             refreshMenuItems = {
+                isIncognitoMode = isBrowserIncognitoEnabled(context)
                 val isBookmarkedNow = isBookmarked(context, activeCurrentUrl())
                 val starLabel = if (isBookmarkedNow) "★ Bookmarked" else "☆ Bookmark Page"
                 val starColor = if (isBookmarkedNow) Color.parseColor("#FBBF24") else Color.parseColor("#F8FAFC")
@@ -1624,11 +1733,14 @@ object FloatingMiniApps {
                 val adColor = if (isAdBlockEnabled) Color.parseColor("#34D399") else Color.parseColor("#94A3B8")
                 val proxyLabel = if (isProxyModeEnabled) "🌐 Web Proxy: ON" else "🌐 Web Proxy: OFF"
                 val proxyColor = if (isProxyModeEnabled) Color.parseColor("#38BDF8") else Color.parseColor("#94A3B8")
+                val incognitoLabel = if (isIncognitoMode) "🕵 Incognito: ON" else "🕵 Incognito: OFF"
+                val incognitoColor = if (isIncognitoMode) Color.parseColor("#C084FC") else Color.parseColor("#94A3B8")
                 if (browserMenuInitialized) {
                     managed.updateMenuItemLabel("fw_browser_bookmark_star", starLabel, starColor)
                     managed.updateMenuItemLabel("fw_browser_mode_toggle", modeLabel, accentColor)
                     managed.updateMenuItemLabel("fw_browser_adblock_toggle", adLabel, adColor)
                     managed.updateMenuItemLabel("fw_browser_proxy_toggle", proxyLabel, proxyColor)
+                    managed.updateMenuItemLabel("fw_browser_incognito_toggle", incognitoLabel, incognitoColor)
                 } else {
                     browserMenuInitialized = true
                     managed.setMenuItems(
@@ -1769,6 +1881,28 @@ object FloatingMiniApps {
                                 val currentUrl = activeCurrentUrl().ifBlank { "https://www.google.com" }
                                 loadUrlInActiveTab(currentUrl)
                                 refreshMenuItems()
+                            },
+                            FloatingWindowManager.WindowMenuItem(
+                                id = "incognito_toggle",
+                                label = incognitoLabel,
+                                tag = "fw_browser_incognito_toggle",
+                                closeOnTap = false,
+                                textColor = incognitoColor
+                            ) {
+                                isIncognitoMode = !isBrowserIncognitoEnabled(context)
+                                setBrowserIncognitoEnabled(context, isIncognitoMode)
+                                tabs.forEach { tab ->
+                                    applyIncognitoWebSettings(context, tab.webView, isIncognitoMode)
+                                    if (isIncognitoMode) {
+                                        clearIncognitoWebData(tab.webView)
+                                    }
+                                }
+                                refreshMenuItems()
+                                Toast.makeText(
+                                    context,
+                                    if (isIncognitoMode) "Incognito Mode ON" else "Incognito Mode OFF",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         )
                     )
@@ -1900,6 +2034,7 @@ object FloatingMiniApps {
             if (isMetaAiStart) {
                 configureMetaAiWebViewSettings(firstWebView)
             }
+            applyIncognitoWebSettings(context, firstWebView, isIncognitoMode)
 
             if (skipInitialReload) {
                 allowProgressBar = false
@@ -1930,6 +2065,8 @@ object FloatingMiniApps {
             refreshMenuItems()
 
             browserNavigators[managed.rootView] = { navReq ->
+                isIncognitoMode = isBrowserIncognitoEnabled(context)
+                tabs.forEach { applyIncognitoWebSettings(context, it.webView, isIncognitoMode) }
                 if (navReq.imageUri != null) {
                     pendingBrowserUploadImageUri = navReq.imageUri
                 }
@@ -2074,7 +2211,11 @@ object FloatingMiniApps {
                 pendingBrowserUploadImageUri = null
                 pendingBrowserUploadImageBase64 = null
                 pendingBrowserUploadPromptText = null
+                val clearIncognitoOnClose = isIncognitoMode || isBrowserIncognitoEnabled(context)
                 tabs.forEach { tab ->
+                    if (clearIncognitoOnClose) {
+                        clearIncognitoWebData(tab.webView)
+                    }
                     if (retainedWebViews.contains(tab.webView)) {
                         runCatching { (tab.webView.parent as? ViewGroup)?.removeView(tab.webView) }
                     } else {
@@ -2858,7 +2999,9 @@ object FloatingMiniApps {
                         onUrlFinished(url)
                     }
                     onTitleChanged(view?.title.orEmpty())
-                    runCatching { CookieManager.getInstance().flush() }
+                    if (!isBrowserIncognitoEnabled(context)) {
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
                     view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
                     if (isAdBlockEnabled() && view != null && url?.contains("youtube.com", ignoreCase = true) == true) {
                         view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
@@ -3026,6 +3169,14 @@ object FloatingMiniApps {
                     url.contains("youtube.com/shorts/")
             }
 
+            fun preserveYouTubePlaybackForMiniTransition() {
+                runCatching {
+                    webView.onResume()
+                    webView.evaluateJavascript(YOUTUBE_PLAYBACK_KEEPALIVE_JS, null)
+                    webView.evaluateJavascript(YOUTUBE_PRESERVE_MINI_PLAYBACK_JS, null)
+                }
+            }
+
             fun expandFromMiniPlayer() {
                 isMiniMode = false
                 playerContainer.isMiniMode = false
@@ -3039,12 +3190,16 @@ object FloatingMiniApps {
                 playerContainer.elevation = 0f
                 feedWebView.visibility = View.GONE
                 miniControlsBar.visibility = View.GONE
-                btnMiniDockPill.visibility = View.VISIBLE
+                btnMiniDockPill.visibility = View.GONE
                 playerContainer.bringToFront()
                 refreshYtMenu()
             }
 
             fun enterMiniPlayer() {
+                preserveYouTubePlaybackForMiniTransition()
+                // Keep feedWebView from stealing input/audio focus during player resize
+                feedWebView.isFocusable = false
+                feedWebView.isFocusableInTouchMode = false
                 if (!feedLoaded) {
                     feedLoaded = true
                     feedWebView.loadUrl("https://m.youtube.com")
@@ -3073,8 +3228,19 @@ object FloatingMiniApps {
                 feedWebView.visibility = View.VISIBLE
                 btnMiniDockPill.visibility = View.GONE
                 miniControlsBar.visibility = View.VISIBLE
-                playerContainer.bringToFront()
+                if (rootBox.getChildAt(rootBox.childCount - 1) !== playerContainer) {
+                    playerContainer.bringToFront()
+                }
                 refreshYtMenu()
+                preserveYouTubePlaybackForMiniTransition()
+                webView.post { preserveYouTubePlaybackForMiniTransition() }
+                webView.postDelayed({
+                    preserveYouTubePlaybackForMiniTransition()
+                    feedWebView.isFocusable = true
+                    feedWebView.isFocusableInTouchMode = true
+                }, 180L)
+                webView.postDelayed({ preserveYouTubePlaybackForMiniTransition() }, 450L)
+                webView.postDelayed({ preserveYouTubePlaybackForMiniTransition() }, 850L)
             }
 
             fun closeMiniPlayerToFeed() {
@@ -3136,6 +3302,7 @@ object FloatingMiniApps {
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        view?.evaluateJavascript(YOUTUBE_PLAYBACK_KEEPALIVE_JS, null)
                         if (isYtAdBlockEnabled && view != null) {
                             view.evaluateJavascript(YOUTUBE_AD_SKIP_JS, null)
                         }
@@ -3262,6 +3429,7 @@ object FloatingMiniApps {
                 tag = "fw_youtube_mini_toggle"
                 text = "▽ Mini"
                 contentDescription = "Minimize to Mini-Player"
+                visibility = View.GONE
                 textSize = 10.5f
                 setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                 setTextColor(Color.WHITE)
@@ -5559,16 +5727,20 @@ object FloatingMiniApps {
             requiresTextInput = true
         ) { managed ->
             var isDesktopMode = false
+            var isIncognitoMode = isBrowserIncognitoEnabled(context)
             val webView = WebView(context).apply {
                 tag = "fw_ai_webview_$aiModeId"
                 setBackgroundColor(Color.WHITE)
                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 configureWebViewCommon(context, this, desktopMode = false)
+                applyIncognitoWebSettings(context, this, isIncognitoMode)
                 addJavascriptInterface(ClipboardImageBridge(context), "SmartDotClipboardBridge")
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        runCatching { CookieManager.getInstance().flush() }
+                        if (!isBrowserIncognitoEnabled(context)) {
+                            runCatching { CookieManager.getInstance().flush() }
+                        }
                         view?.evaluateJavascript(CLIPBOARD_PASTE_LISTENER_JS, null)
                     }
                 }
@@ -5592,9 +5764,13 @@ object FloatingMiniApps {
             lateinit var refreshAiMenu: () -> Unit
             var aiMenuInitialized = false
             refreshAiMenu = {
+                isIncognitoMode = isBrowserIncognitoEnabled(context)
                 val modeLabel = if (isDesktopMode) "Mode: Desktop" else "Mode: Mobile"
+                val incognitoLabel = if (isIncognitoMode) "🕵 Incognito: ON" else "🕵 Incognito: OFF"
+                val incognitoColor = if (isIncognitoMode) Color.parseColor("#C084FC") else Color.parseColor("#94A3B8")
                 if (aiMenuInitialized) {
                     managed.updateMenuItemLabel("fw_ai_mode_toggle_$aiModeId", modeLabel, accentColor)
+                    managed.updateMenuItemLabel("fw_ai_incognito_toggle_$aiModeId", incognitoLabel, incognitoColor)
                 } else {
                     aiMenuInitialized = true
                     managed.setMenuItems(
@@ -5632,6 +5808,26 @@ object FloatingMiniApps {
                                 webView.settings.userAgentString = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
                                 webView.reload()
                                 refreshAiMenu()
+                            },
+                            FloatingWindowManager.WindowMenuItem(
+                                id = "incognito_toggle",
+                                label = incognitoLabel,
+                                tag = "fw_ai_incognito_toggle_$aiModeId",
+                                closeOnTap = false,
+                                textColor = incognitoColor
+                            ) {
+                                isIncognitoMode = !isBrowserIncognitoEnabled(context)
+                                setBrowserIncognitoEnabled(context, isIncognitoMode)
+                                applyIncognitoWebSettings(context, webView, isIncognitoMode)
+                                if (isIncognitoMode) {
+                                    clearIncognitoWebData(webView)
+                                }
+                                refreshAiMenu()
+                                Toast.makeText(
+                                    context,
+                                    if (isIncognitoMode) "Incognito Mode ON" else "Incognito Mode OFF",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         )
                     )
@@ -5654,7 +5850,11 @@ object FloatingMiniApps {
                 cancelPendingInAppFileCallback(managed)
                 ViewerPickerActivity.pendingWebFileCallback?.onReceiveValue(null)
                 ViewerPickerActivity.pendingWebFileCallback = null
-                runCatching { CookieManager.getInstance().flush() }
+                if (isIncognitoMode || isBrowserIncognitoEnabled(context)) {
+                    clearIncognitoWebData(webView)
+                } else {
+                    runCatching { CookieManager.getInstance().flush() }
+                }
                 runCatching {
                     webView.stopLoading()
                     webView.destroy()

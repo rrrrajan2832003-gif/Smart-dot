@@ -2195,8 +2195,9 @@ class FloatingService : Service() {
                 "none" -> return
                 "floating_browser" -> {
                     activePopupWindow?.dismiss()
-                    val rawCached = getOrCreateCachedBrowserWebView()
-                    val canReuseCached = rawCached.parent == null
+                    val incognito = FloatingMiniApps.isBrowserIncognitoEnabled(this)
+                    val rawCached = if (incognito) null else getOrCreateCachedBrowserWebView()
+                    val canReuseCached = rawCached != null && rawCached.parent == null
                     FloatingMiniApps.openFloatingBrowser(
                         context = this,
                         manager = getOrCreateFloatingWindowManager(),
@@ -2270,8 +2271,9 @@ class FloatingService : Service() {
                 }
                 "google_ai_mode" -> {
                     activePopupWindow?.dismiss()
-                    val rawCached = getOrCreateCachedGoogleAiWebView()
-                    val canReuseCached = rawCached.parent == null
+                    val incognito = FloatingMiniApps.isBrowserIncognitoEnabled(this)
+                    val rawCached = if (incognito) null else getOrCreateCachedGoogleAiWebView()
+                    val canReuseCached = rawCached != null && rawCached.parent == null
                     FloatingMiniApps.openFloatingBrowser(
                         context = this,
                         manager = getOrCreateFloatingWindowManager(),
@@ -3136,6 +3138,27 @@ class FloatingService : Service() {
                         cutoutBitmap = cutoutBitmap,
                         stackNewInstance = true
                     )
+                    "floating_browser" -> {
+                        val cleanQuestion = question.trim()
+                        val url = SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(textOrQuery, cleanQuestion)
+                        val imageUri = cutoutBitmap?.let { bmp ->
+                            SelectionToolbarHelper.writeCutoutToCacheUri(this, bmp, fileName = "cutout.png")
+                        }
+                        val imageBase64 = cutoutBitmap?.let { bmp ->
+                            FloatingMiniApps.encodeBitmapToPngBase64(bmp)
+                        }
+                        FloatingMiniApps.openFloatingBrowser(
+                            context = this,
+                            manager = fwm,
+                            accentColor = accent,
+                            initialUrl = url,
+                            navigateIfOpen = false,
+                            preloadImageUri = imageUri,
+                            preloadImageBase64 = imageBase64,
+                            preloadPromptText = cleanQuestion.ifEmpty { null },
+                            stackNewInstance = true
+                        )
+                    }
                     else -> FloatingMiniApps.openGoogleAiModeInBrowser(
                         context = this,
                         manager = fwm,

@@ -484,8 +484,10 @@ fun SmartDotScreen(
     }
     var box2Preset1 by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset1Text(prefs)) }
     var box2Preset2 by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset2Text(prefs)) }
+    var box2Preset3 by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset3Text(prefs)) }
     var box2Preset1Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset1Icon(prefs)) }
     var box2Preset2Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset2Icon(prefs)) }
+    var box2Preset3Icon by remember { mutableStateOf(SelectionToolbarHelper.getBox2Preset3Icon(prefs)) }
 
     val colorsPalette = remember {
         listOf(
@@ -692,7 +694,7 @@ fun SmartDotScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (isServiceRunning) "Assistant Active" else "Floating Shortcuts",
+                    text = if (isServiceRunning) "Assistant Active" else "Smart Shortcuts: All Features",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFE2E8F0),
@@ -2338,6 +2340,23 @@ fun SmartDotScreen(
                     },
                     iconTagPrefix = "btn_preset_icon_box2_2"
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                PresetButtonEditorCard(
+                    title = "Box 2 - Button 3",
+                    promptValue = box2Preset3,
+                    onPromptChange = { updated ->
+                        box2Preset3 = updated
+                        SelectionToolbarHelper.saveBox2Preset3Text(prefs, updated)
+                    },
+                    inputTag = "input_box2_preset_3",
+                    selectedIcon = box2Preset3Icon,
+                    onIconSelected = { option ->
+                        box2Preset3Icon = option
+                        SelectionToolbarHelper.saveBox2Preset3Icon(prefs, option)
+                    },
+                    iconTagPrefix = "btn_preset_icon_box2_3"
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -2345,8 +2364,10 @@ fun SmartDotScreen(
                     onClick = {
                         SelectionToolbarHelper.saveBox2Preset1Text(prefs, box2Preset1)
                         SelectionToolbarHelper.saveBox2Preset2Text(prefs, box2Preset2)
+                        SelectionToolbarHelper.saveBox2Preset3Text(prefs, box2Preset3)
                         SelectionToolbarHelper.saveBox2Preset1Icon(prefs, box2Preset1Icon)
                         SelectionToolbarHelper.saveBox2Preset2Icon(prefs, box2Preset2Icon)
+                        SelectionToolbarHelper.saveBox2Preset3Icon(prefs, box2Preset3Icon)
                         Toast.makeText(
                             context,
                             context.getString(R.string.quick_prompts_saved),
@@ -2563,7 +2584,7 @@ fun AboutAppScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 
                 Text(
-                    text = "Floating Shortcuts",
+                    text = "Smart Shortcuts: All Features",
                     style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
@@ -2614,7 +2635,7 @@ fun AboutAppScreen(
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
                 Text(
-                    text = "Floating Shortcuts is a customizable floating assistant that provides quick access to apps, shortcuts, accessibility actions, quick settings, screenshots, and productivity tools through a floating dot and sidebar.",
+                    text = "Smart Shortcuts: All Features is a customizable floating assistant that provides quick access to apps, shortcuts, accessibility actions, quick settings, screenshots, and productivity tools through a floating dot and sidebar.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFCBD5E1),
                     lineHeight = 22.sp

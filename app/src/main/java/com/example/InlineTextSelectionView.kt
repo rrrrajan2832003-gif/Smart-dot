@@ -849,27 +849,15 @@ class InlineTextSelectionView @JvmOverloads constructor(
                     // Moved slightly past single-tap threshold without crossing highlighter drag
                     val hitId = findTappedNodeId(event.x, event.y) ?: downHitNodeId
                     if (hitId != null) {
-                        selectedWordIds.clear()
-                        selectedWordIds.add(hitId)
-                        invalidate()
-                        emitCurrentSelectionToController()
+                        toggleTappedNodeSelection(hitId)
                     }
                     return true
                 }
-                // Single tap (< 15px move) -> select strictly THAT ONE word (exact box or closest within 12dp)
+                // Single tap (< 15px move) -> toggle that specific word without clearing other selected words
                 performClick()
                 val hitId = findTappedNodeId(event.x, event.y) ?: downHitNodeId
                 if (hitId != null) {
-                    if (selectedWordIds.size == 1 && selectedWordIds.contains(hitId)) {
-                        selectedWordIds.clear()
-                        invalidate()
-                        onCopySelectionChanged?.invoke("", null)
-                    } else {
-                        selectedWordIds.clear()
-                        selectedWordIds.add(hitId)
-                        invalidate()
-                        emitCurrentSelectionToController()
-                    }
+                    toggleTappedNodeSelection(hitId)
                 } else if (selectedWordIds.isNotEmpty()) {
                     clearSelection()
                 }
@@ -888,6 +876,16 @@ class InlineTextSelectionView @JvmOverloads constructor(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun toggleTappedNodeSelection(hitId: Int) {
+        if (selectedWordIds.contains(hitId)) {
+            selectedWordIds.remove(hitId)
+        } else {
+            selectedWordIds.add(hitId)
+        }
+        invalidate()
+        emitCurrentSelectionToController()
     }
 
     private fun detectCutoutHitMode(box: RectF, x: Float, y: Float): CutoutDragMode {

@@ -388,7 +388,7 @@ class SmartDotTwentyOneUpgradesTest {
     }
 
     @Test
-    fun `Fix 8 - Floating YouTube has feed WebView behind player, Mini toggle shrinks to bottom-right 164x96dp PiP, and Expand restores`() {
+    fun `Fix 8 - Floating YouTube hides top Mini pill (View GONE) and Mini-Player menu toggle shrinks to bottom-right 164x96dp PiP`() {
         val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val fwm = FloatingWindowManager(appContext, wm)
         try {
@@ -399,6 +399,7 @@ class SmartDotTwentyOneUpgradesTest {
             val miniControls = win.rootView.findViewWithTag<View>("fw_youtube_mini_controls")
             val btnMiniExpand = win.rootView.findViewWithTag<View>("fw_youtube_mini_expand")
             val btnMiniClose = win.rootView.findViewWithTag<View>("fw_youtube_mini_close")
+            val menuMiniToggle = win.rootView.findViewWithTag<View>("fw_youtube_menu_mini_toggle")
 
             assertNotNull(feedWeb)
             assertNotNull(playerContainer)
@@ -406,9 +407,11 @@ class SmartDotTwentyOneUpgradesTest {
             assertNotNull(miniControls)
             assertNotNull(btnMiniExpand)
             assertNotNull(btnMiniClose)
+            assertNotNull(menuMiniToggle)
             assertEquals(View.GONE, miniControls.visibility)
+            assertEquals(View.GONE, miniToggle.visibility)
 
-            miniToggle.performClick()
+            menuMiniToggle.performClick()
             ShadowLooper.idleMainLooper()
 
             assertEquals(View.VISIBLE, miniControls.visibility)
@@ -422,7 +425,7 @@ class SmartDotTwentyOneUpgradesTest {
             assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, playerContainer.layoutParams.width)
             assertEquals(FrameLayout.LayoutParams.MATCH_PARENT, playerContainer.layoutParams.height)
             assertEquals(View.GONE, miniControls.visibility)
-            assertEquals(View.VISIBLE, miniToggle.visibility)
+            assertEquals(View.GONE, miniToggle.visibility)
         } finally {
             fwm.closeAllWindows()
         }
