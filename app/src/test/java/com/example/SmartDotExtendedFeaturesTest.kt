@@ -265,8 +265,11 @@ class SmartDotExtendedFeaturesTest {
             isAccessible = true
         }
         executeAction.invoke(service, "screen_record")
-        val consentIntent = Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
-        assertEquals(ScreenRecordPermissionActivity::class.java.name, consentIntent?.component?.className)
+        val fwmField = FloatingService::class.java.getDeclaredField("floatingWindowManager").apply {
+            isAccessible = true
+        }
+        val fwm = fwmField.get(service) as FloatingWindowManager
+        assertNotNull("screen_record now opens Floating MP3 Audio Recorder window", fwm.getWindow(FloatingAudioRecorder.WINDOW_ID))
         controller.destroy()
     }
 

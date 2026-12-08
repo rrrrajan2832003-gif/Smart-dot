@@ -143,7 +143,6 @@ val ACTION_LIST = listOf(
     AvailableAction("screen_copy", "Screen Text Copy", "System Shortcuts", "Tap any visible text on screen to copy instantly"),
     AvailableAction("screen_translate", "Screen Translate", "System Shortcuts", "Tap any text on screen for instant offline translation"),
     AvailableAction("paste", "Paste", "System Shortcuts", "Paste latest clipboard content into the currently focused input field"),
-    AvailableAction("screen_record", "Screen Record", "System Shortcuts", "Record screen video to Movies/SmartDot"),
     AvailableAction("ask_ai", "AI Assistant (Ask AI)", "System Shortcuts", "Open Ask AI & AI Screen Summary panel"),
     AvailableAction("google_ai_mode", "Google AI Mode", "System Shortcuts", "Launch Google AI Mode inside floating window"),
     AvailableAction("gemini", "Gemini AI", "System Shortcuts", "Open Google Gemini inside floating browser window"),
@@ -164,7 +163,7 @@ val ACTION_LIST = listOf(
 
     // Device & Media Controls
     AvailableAction("flashlight", "Flashlight", "Quick Preferences", "Toggle camera LED torch flashlight"),
-    AvailableAction("audio_record", "Audio Record", "Quick Preferences", "Start or stop voice & audio recording in background"),
+    AvailableAction("audio_record", "MP3 Audio Recorder", "Floating Mini-Apps", "Floating MP3 recorder with 200% System Sound boost & Mic toggles"),
     AvailableAction("wifi", "WiFi Settings", "Quick Preferences", "Silent instant Wi-Fi toggle or Settings Panel"),
     AvailableAction("mobile_data", "Mobile Data settings", "Quick Preferences", "Silent Mobile Data toggle or Connectivity Panel"),
     AvailableAction("bluetooth", "Bluetooth settings", "Quick Preferences", "Silent Bluetooth toggle or Bluetooth settings"),
@@ -259,7 +258,7 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "screen_copy" -> "Text Copy"
         "screen_translate" -> "Translate"
         "paste" -> "Paste"
-        "screen_record" -> "Screen Rec"
+        "screen_record" -> "MP3 Recorder"
         "ask_ai" -> "Ask AI"
         "notifications" -> "Notif"
         "quick_settings" -> "Quick Set"
@@ -271,7 +270,7 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "voice_assistant" -> "Assistant"
         "about_app" -> "About"
         "flashlight" -> "Torch"
-        "audio_record" -> "Audio Rec"
+        "audio_record" -> "MP3 Recorder"
         "wifi" -> "WiFi"
         "mobile_data" -> "Mobile Data"
         "bluetooth" -> "Bluetooth"

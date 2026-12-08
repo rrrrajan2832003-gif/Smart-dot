@@ -48,7 +48,6 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
 
     private var armedBottomBand = false
     private var armedBottomLeftCorner = false
-    private var armedMaximizedHoriz = false
     private var handled = false
     private var downRawX = 0f
     private var downRawY = 0f
@@ -85,12 +84,11 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
             return true
         }
 
-        val hasEdgeOrRestore = onBottomSwipeUpClose != null ||
+        val hasEdgeOrShrink = onBottomSwipeUpClose != null ||
             onBottomSwipeDownMaximize != null ||
-            onBottomLeftDiagonalShrink != null ||
-            (onMaximizedRestoreGesture != null && isMaximizedProvider?.invoke() == true)
+            onBottomLeftDiagonalShrink != null
 
-        if (hasEdgeOrRestore) {
+        if (hasEdgeOrShrink) {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     val effH = if (height > 0) height else (layoutParams?.height ?: 0)
@@ -106,13 +104,12 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
                     armedBottomBand = (onBottomSwipeUpClose != null || onBottomSwipeDownMaximize != null) &&
                         inBottomBand && !inResizeCorner
                     armedBottomLeftCorner = (onBottomLeftDiagonalShrink != null) && inBottomLeftCorner
-                    armedMaximizedHoriz = (onMaximizedRestoreGesture != null && isMaximizedProvider?.invoke() == true)
                     handled = false
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if ((armedBottomBand || armedBottomLeftCorner || armedMaximizedHoriz) && !handled) {
+                    if ((armedBottomBand || armedBottomLeftCorner) && !handled) {
                         val dy = ev.rawY - downRawY
                         val dx = ev.rawX - downRawX
 
@@ -128,21 +125,7 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
                             return true
                         }
 
-                        // 2. When maximized, horizontal left-to-right swipe (dx > 90px, abs(dy) < 50px) restores previous bounds
-                        if (armedMaximizedHoriz &&
-                            isMaximizedProvider?.invoke() == true &&
-                            dx > horizontalRestoreThresholdPx &&
-                            abs(dy) < horizontalMaxVerticalDriftPx &&
-                            !armedBottomLeftCorner
-                        ) {
-                            handled = true
-                            disarmAll()
-                            onMaximizedRestoreGesture?.invoke()
-                            sendCancelToChildren(ev)
-                            return true
-                        }
-
-                        // 3. Bottom edge vertical swipe up (close) / down (maximize)
+                        // 2. Bottom edge vertical swipe up (close) / down (maximize)
                         // If touch started in the bottom-left corner and user is moving up-right, yield slightly
                         // so a diagonal shrink gesture isn't prematurely treated as a vertical close swipe.
                         val waitingForDiagonal = armedBottomLeftCorner && dx > 20f && dy < 0f
@@ -184,7 +167,6 @@ class BottomEdgeSwipeLinearLayout @JvmOverloads constructor(
     private fun disarmAll() {
         armedBottomBand = false
         armedBottomLeftCorner = false
-        armedMaximizedHoriz = false
         handled = false
     }
 

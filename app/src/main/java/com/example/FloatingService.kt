@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlarmManager
@@ -247,6 +248,7 @@ class FloatingService : Service() {
         const val EXTRA_RECORD_RESULT_CODE = "extra_record_result_code"
         const val EXTRA_RECORD_DATA = "extra_record_data"
         const val EXTRA_RECORD_WITH_AUDIO = "extra_record_with_audio"
+        const val EXTRA_RECORD_PURPOSE = "extra_record_purpose"
         const val PREF_SHAKE_TORCH_ENABLED = "shake_torch_enabled"
         const val PREF_SHAKE_SENSITIVITY = "shake_sensitivity_threshold"
         const val PREF_HIDE_SHORTCUT_LABELS = "hide_shortcut_labels"
@@ -407,12 +409,15 @@ class FloatingService : Service() {
             @Suppress("DEPRECATION")
             intent?.getParcelableExtra(EXTRA_RECORD_DATA)
         }
+        val recordPurpose = intent?.getStringExtra(EXTRA_RECORD_PURPOSE).orEmpty()
+        val withAudioExtra = intent?.getBooleanExtra(EXTRA_RECORD_WITH_AUDIO, false) == true
         val canStartProjectionFgs = isScreenRecordResult &&
             recordResultCode == Activity.RESULT_OK &&
             recordData != null
         val a11yActive = SmartDotAccessibilityService.isAccessibilityServiceEnabled(this)
+        val isAudioCaptureActive = FloatingAudioRecorder.state != FloatingAudioRecorder.RecorderState.IDLE
         if (intent?.action == ACTION_CLEAR_IDLE_NOTIFICATION) {
-            if (a11yActive && screenRecorderManager?.isRecording != true) {
+            if (a11yActive && screenRecorderManager?.isRecording != true && !isAudioCaptureActive) {
                 clearIdleForegroundNotification()
             }
             if (isRunning) {
@@ -420,16 +425,25 @@ class FloatingService : Service() {
             }
         }
 
-        val isRecordingActive = canStartProjectionFgs || (screenRecorderManager?.isRecording == true)
+        val isRecordingActive = canStartProjectionFgs || (screenRecorderManager?.isRecording == true) || isAudioCaptureActive
         if (isRecordingActive || !a11yActive) {
             try {
                 val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    if (canStartProjectionFgs) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                    } else {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    var computed = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    if (canStartProjectionFgs ||
+                        screenRecorderManager?.isRecording == true ||
+                        (isAudioCaptureActive && FloatingAudioRecorder.isSystemSoundEnabled && FloatingAudioRecorder.hasActiveProjection())
+                    ) {
+                        computed = computed or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                     }
+                    val hasMicPerm = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasMicPerm && (withAudioExtra || (isAudioCaptureActive && FloatingAudioRecorder.isMicEnabled))) {
+                        computed = computed or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    }
+                    computed
                 } else {
                     0
                 }
@@ -466,8 +480,11 @@ class FloatingService : Service() {
 
         if (isScreenRecordResult) {
             if (canStartProjectionFgs && recordData != null) {
-                val withAudio = intent?.getBooleanExtra(EXTRA_RECORD_WITH_AUDIO, false) == true
-                startScreenRecordingSession(recordResultCode, recordData, withAudio)
+                if (recordPurpose == FloatingAudioRecorder.PURPOSE_AUDIO_CAPTURE) {
+                    FloatingAudioRecorder.onMediaProjectionGranted(this, recordResultCode, recordData)
+                } else {
+                    startScreenRecordingSession(recordResultCode, recordData, withAudioExtra)
+                }
             } else {
                 Toast.makeText(this, getString(R.string.screen_record_failed), Toast.LENGTH_SHORT).show()
             }
@@ -2263,11 +2280,11 @@ class FloatingService : Service() {
                 }
                 "find_song" -> {
                     activePopupWindow?.dismiss()
-                    FloatingMiniApps.openFloatingSongListener(this, getOrCreateFloatingWindowManager(), getConfiguredAccentColor())
+                    FloatingMiniApps.launchFindSong(this, getOrCreateFloatingWindowManager(), getConfiguredAccentColor())
                 }
                 "audio_record" -> {
                     activePopupWindow?.dismiss()
-                    AudioRecorderHelper.toggleRecording(this)
+                    openFloatingAudioRecorder()
                 }
                 "google_ai_mode" -> {
                     activePopupWindow?.dismiss()
@@ -2375,7 +2392,7 @@ class FloatingService : Service() {
                 "screen_copy" -> startScreenTextCopy()
                 "screen_translate" -> startScreenTranslate()
                 "paste" -> triggerPasteShortcut()
-                "screen_record" -> triggerScreenRecording()
+                "screen_record" -> openFloatingAudioRecorder()
                 "ask_ai" -> {
                     if (!switchActivePopupToAiTab()) {
                         if (isPopupAlignedToEdge) showSidebarPanel() else showAssistantSidebar()
@@ -3139,25 +3156,29 @@ class FloatingService : Service() {
                         stackNewInstance = true
                     )
                     "floating_browser" -> {
-                        val cleanQuestion = question.trim()
-                        val url = SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(textOrQuery, cleanQuestion)
-                        val imageUri = cutoutBitmap?.let { bmp ->
-                            SelectionToolbarHelper.writeCutoutToCacheUri(this, bmp, fileName = "cutout.png")
+                        if (cutoutBitmap != null) {
+                            FloatingMiniApps.openGoogleImageSearchInBrowser(
+                                context = this,
+                                manager = fwm,
+                                accentColor = accent,
+                                fallbackQuery = textOrQuery,
+                                question = question,
+                                cutoutBitmap = cutoutBitmap,
+                                stackNewInstance = true
+                            )
+                        } else {
+                            val cleanQuestion = question.trim()
+                            val url = SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(textOrQuery, cleanQuestion)
+                            FloatingMiniApps.openFloatingBrowser(
+                                context = this,
+                                manager = fwm,
+                                accentColor = accent,
+                                initialUrl = url,
+                                navigateIfOpen = false,
+                                preloadPromptText = cleanQuestion.ifEmpty { null },
+                                stackNewInstance = true
+                            )
                         }
-                        val imageBase64 = cutoutBitmap?.let { bmp ->
-                            FloatingMiniApps.encodeBitmapToPngBase64(bmp)
-                        }
-                        FloatingMiniApps.openFloatingBrowser(
-                            context = this,
-                            manager = fwm,
-                            accentColor = accent,
-                            initialUrl = url,
-                            navigateIfOpen = false,
-                            preloadImageUri = imageUri,
-                            preloadImageBase64 = imageBase64,
-                            preloadPromptText = cleanQuestion.ifEmpty { null },
-                            stackNewInstance = true
-                        )
                     }
                     else -> FloatingMiniApps.openGoogleAiModeInBrowser(
                         context = this,
@@ -3850,8 +3871,53 @@ class FloatingService : Service() {
     }
 
     // -------------------------------------------------------------
-    // MediaProjection Screen Recording + Floating Stop Pill
+    // Floating MP3 Audio Recorder & MediaProjection Consent
     // -------------------------------------------------------------
+    private fun openFloatingAudioRecorder() {
+        activePopupWindow?.dismiss()
+        FloatingAudioRecorder.openWindow(
+            context = this,
+            manager = getOrCreateFloatingWindowManager(),
+            accentColor = getConfiguredAccentColor(),
+            onEnsureFgsForAudio = { needsProjection, needsMic ->
+                ensureAudioRecorderForeground(needsProjection, needsMic)
+            }
+        )
+    }
+
+    private fun ensureAudioRecorderForeground(needsProjection: Boolean, needsMic: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (needsProjection && FloatingAudioRecorder.hasActiveProjection()) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+            val hasMic = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (needsMic && hasMic) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    FLOATING_FG_NOTIF_ID,
+                    getForegroundNotification(),
+                    fgsType
+                )
+            }
+        } else {
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    FLOATING_FG_NOTIF_ID,
+                    getForegroundNotification(),
+                    0
+                )
+            }
+        }
+    }
+
     private fun triggerScreenRecording() {
         activePopupWindow?.dismiss()
         val existingManager = screenRecorderManager
@@ -5059,6 +5125,7 @@ class FloatingService : Service() {
         cancelShakeHeartbeatAlarm(this)
         releaseShakeWakeLock()
         AudioRecorderHelper.stopRecording(this, showToasts = false)
+        FloatingAudioRecorder.release(this)
         FloatingGalleryMusicHelper.onBackgroundPlaybackChanged = null
         stopMusicPlaybackAndCancelNotification()
         removeStopRecordingPill()

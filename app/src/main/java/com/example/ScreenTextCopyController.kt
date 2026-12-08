@@ -797,7 +797,8 @@ class ScreenTextCopyController(
         val fallbackText = overlappingNodes.joinToString(" ") { it.text }.trim()
         val cropped = cropCutoutBitmap(boxRect, viewW, viewH)
         try {
-            openAiInFloatingBrowser("floating_browser", fallbackText, cleanQuestion, cropped)
+            val queryForBrowser = if (cropped != null) "" else fallbackText
+            openAiInFloatingBrowser("floating_browser", queryForBrowser, cleanQuestion, cropped)
         } finally {
             runCatching { if (cropped != null && !cropped.isRecycled) cropped.recycle() }
         }

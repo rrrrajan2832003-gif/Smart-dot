@@ -17,7 +17,7 @@ object ScreenOffGestureHelper {
 
     val SHAKE_ACTION_OPTIONS: List<QuickTriggerAction> = listOf(
         QuickTriggerAction("flashlight", "Flashlight"),
-        QuickTriggerAction("audio_record", "Audio Record"),
+        QuickTriggerAction("audio_record", "MP3 Recorder"),
         QuickTriggerAction("floating_music", "Floating Music"),
         QuickTriggerAction("find_song", "Find Song"),
         QuickTriggerAction("floating_notes", "Quick Note")

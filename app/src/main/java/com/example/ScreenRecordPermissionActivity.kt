@@ -17,7 +17,13 @@ import androidx.core.content.ContextCompat
  */
 class ScreenRecordPermissionActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_PURPOSE = "extra_purpose"
+        const val EXTRA_REQUEST_MIC = "extra_request_mic"
+    }
+
     private var includeMicAudio = false
+    private var purpose: String = ""
 
     private val audioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -34,6 +40,9 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
             putExtra(FloatingService.EXTRA_RECORD_RESULT_CODE, result.resultCode)
             putExtra(FloatingService.EXTRA_RECORD_DATA, result.data)
             putExtra(FloatingService.EXTRA_RECORD_WITH_AUDIO, includeMicAudio)
+            if (purpose.isNotEmpty()) {
+                putExtra(FloatingService.EXTRA_RECORD_PURPOSE, purpose)
+            }
         }
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             ContextCompat.startForegroundService(this, serviceIntent)
@@ -47,6 +56,14 @@ class ScreenRecordPermissionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        purpose = intent?.getStringExtra(EXTRA_PURPOSE).orEmpty()
+        val requestMic = intent?.getBooleanExtra(EXTRA_REQUEST_MIC, true) ?: true
+
+        if (!requestMic) {
+            includeMicAudio = false
+            launchMediaProjectionPrompt()
+            return
+        }
 
         val hasAudio = ContextCompat.checkSelfPermission(
             this,

@@ -237,11 +237,11 @@ class SmartDotElevenFeaturesTest {
             wordSelView.dispatchTouchEvent(MotionEvent.obtain(10L, 25L, MotionEvent.ACTION_UP, rect.centerX(), rect.centerY(), 0))
 
             assertEquals(
-                "https://www.google.com/search?udm=50&q=Translate+%E0%A4%9F%E0%A5%82+%E0%A4%B9%E0%A4%BF%E0%A4%82%E0%A4%A6%E0%A5%80+----%3E+Quantum",
+                "https://www.google.com/search?udm=50&q=Translate+to+%E0%A4%B9%E0%A4%BF%E0%A4%82%E0%A4%A6%E0%A5%80+----+Quantum",
                 SelectionToolbarHelper.buildGoogleAiModeUrl("Quantum", SelectionToolbarHelper.DEFAULT_QUICK_PROMPT_1)
             )
             assertEquals(
-                "https://www.google.com/search?udm=50&q=%E0%A4%AE%E0%A4%A4%E0%A4%B2%E0%A4%AC+----%3E+Quantum",
+                "https://www.google.com/search?udm=50&q=%E0%A4%87%E0%A4%B8%E0%A4%95%E0%A4%BE+%E0%A4%AE%E0%A4%A4%E0%A4%B2%E0%A4%AC+%3F+----+Quantum",
                 SelectionToolbarHelper.buildGoogleAiModeUrl("Quantum", SelectionToolbarHelper.DEFAULT_QUICK_PROMPT_2)
             )
         } finally {

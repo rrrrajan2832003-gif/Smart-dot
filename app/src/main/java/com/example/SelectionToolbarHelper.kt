@@ -41,9 +41,9 @@ object SelectionToolbarHelper {
     const val PREF_SHOW_QUESTION_BOX_1 = "show_selection_question_box_1"
     const val PREF_SHOW_QUESTION_BOX_2 = "show_selection_question_box_2"
 
-    const val DEFAULT_QUICK_PROMPT_1 = "Translate टू हिंदी ----> "
-    const val DEFAULT_QUICK_PROMPT_2 = "मतलब ----> "
-    const val DEFAULT_QUICK_PROMPT_3 = "Explain in short ----> "
+    const val DEFAULT_QUICK_PROMPT_1 = "Translate to हिंदी ----"
+    const val DEFAULT_QUICK_PROMPT_2 = "इसका मतलब ? ----"
+    const val DEFAULT_QUICK_PROMPT_3 = "शॉर्ट में बताओ ----"
 
     const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
     const val SEARCH_LITE_PACKAGE = "com.google.android.apps.searchlite"
@@ -216,7 +216,7 @@ object SelectionToolbarHelper {
         getBox2Preset3Icon(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
     fun getBox2Preset3Icon(prefs: SharedPreferences): PresetIconOption =
-        PresetIconOption.fromId(prefs.getString(PREF_BOX2_PRESET_3_ICON, null)) ?: PresetIconOption.QUESTION
+        PresetIconOption.fromId(prefs.getString(PREF_BOX2_PRESET_3_ICON, null)) ?: PresetIconOption.SUMMARY
 
     fun saveBox2Preset3Icon(prefs: SharedPreferences, option: PresetIconOption) {
         prefs.edit().putString(PREF_BOX2_PRESET_3_ICON, option.id).apply()
@@ -308,6 +308,8 @@ object SelectionToolbarHelper {
         val encoded = runCatching { URLEncoder.encode(combined, "UTF-8") }.getOrDefault(combined)
         return "https://www.google.com/search?q=$encoded"
     }
+
+    fun buildBrowserImageSearchUrl(): String = "https://www.google.com/?olud"
 
     enum class ToolbarAction(
         val id: String,

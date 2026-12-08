@@ -270,19 +270,13 @@ class SmartDotTwentyUpgradesTest {
             )
             root.layout(0, 0, maxW, maxH)
 
-            // 1) Left-to-right horizontal swipe when maximized restores exact saved size & position
+            // 1) Left-to-right horizontal swipe when maximized must NOT restore (keeps scrolling/navigation safe)
             root.dispatchTouchEvent(MotionEvent.obtain(100L, 100L, MotionEvent.ACTION_DOWN, 200f, 300f, 0))
             root.dispatchTouchEvent(MotionEvent.obtain(100L, 130L, MotionEvent.ACTION_MOVE, 340f, 310f, 0))
             root.dispatchTouchEvent(MotionEvent.obtain(100L, 150L, MotionEvent.ACTION_UP, 360f, 310f, 0))
-            assertFalse("Left-to-right swipe must restore from maximized", win.isMaximized)
-            assertEquals(origW, win.layoutParams.width)
-            assertEquals(origH, win.layoutParams.height)
-            assertEquals(origX, win.layoutParams.x)
-            assertEquals(origY, win.layoutParams.y)
+            assertTrue("Left-to-right swipe must NOT restore from maximized", win.isMaximized)
 
-            // Re-maximize then test Double-Tap on non-input header area
-            fwm.toggleFullscreen(win)
-            assertTrue(win.isMaximized)
+            // Double-Tap on non-input header area restores exact saved size & position
             root.dispatchTouchEvent(MotionEvent.obtain(200L, 200L, MotionEvent.ACTION_DOWN, 180f, 15f, 0))
             root.dispatchTouchEvent(MotionEvent.obtain(200L, 220L, MotionEvent.ACTION_UP, 180f, 15f, 0))
             root.dispatchTouchEvent(MotionEvent.obtain(200L, 260L, MotionEvent.ACTION_DOWN, 180f, 15f, 0))

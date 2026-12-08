@@ -271,6 +271,18 @@ object FloatingMiniApps {
     """.trimIndent()
 
     internal const val SONG_RECOGNIZER_URL = "https://www.aha-music.com/identify-songs-music-recognition-online"
+    const val PREF_FIND_SONG_TARGET = "find_song_target"
+    internal const val SMART_DOT_PASTE_IMAGE_MENU_ID = 0x53445049
+    @Volatile
+    private var lastClipboardPasteActionMs: Long = 0L
+
+    private fun shouldThrottlePasteAction(nowMs: Long = android.os.SystemClock.uptimeMillis()): Boolean {
+        if (nowMs > 0L && lastClipboardPasteActionMs > 0L && (nowMs - lastClipboardPasteActionMs) < 600L) {
+            return true
+        }
+        lastClipboardPasteActionMs = nowMs
+        return false
+    }
 
     private var activeYouTubeQueryLoader: ((query: String, autoPlay: Boolean) -> Unit)? = null
 
@@ -550,10 +562,121 @@ object FloatingMiniApps {
             .edit().remove(PREF_SMART_DOT_CALC_HISTORY_LIST).apply()
     }
 
-    private class KeepAliveWebView(context: Context) : WebView(context) {
+    internal class KeepAliveWebView(
+        context: Context,
+        private val enableClipboardImageActionMode: Boolean = false
+    ) : WebView(context) {
         override fun onWindowVisibilityChanged(visibility: Int) {
             // Keep WebView active even when minimized to bubble for background audio/playback
             super.onWindowVisibilityChanged(View.VISIBLE)
+        }
+
+        internal fun wrapActionModeCallback(callback: ActionMode.Callback?): ActionMode.Callback? {
+            if (callback == null || !enableClipboardImageActionMode) return callback
+            fun handleMenuPrepare(menu: Menu?) {
+                if (menu == null) return
+                evaluateJavascript("window.__smartDotHidePasteChip && window.__smartDotHidePasteChip();", null)
+                val hasImg = hasClipboardImageQuick(context)
+                if (!hasImg) return
+                var alreadyHasPaste = false
+                for (i in 0 until menu.size()) {
+                    val item = menu.getItem(i)
+                    val titleStr = item?.title?.toString()?.trim().orEmpty()
+                    if (item?.itemId == android.R.id.paste ||
+                        item?.itemId == SMART_DOT_PASTE_IMAGE_MENU_ID ||
+                        titleStr.equals("Paste", ignoreCase = true)
+                    ) {
+                        alreadyHasPaste = true
+                        break
+                    }
+                }
+                if (!alreadyHasPaste) {
+                    menu.add(Menu.NONE, SMART_DOT_PASTE_IMAGE_MENU_ID, 0, "Paste").apply {
+                        setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    }
+                }
+            }
+
+            fun handleItemClick(mode: ActionMode?, item: MenuItem?): Boolean {
+                if (item == null) return false
+                val isPasteItem = item.itemId == SMART_DOT_PASTE_IMAGE_MENU_ID ||
+                    item.itemId == android.R.id.paste ||
+                    item.title?.toString()?.trim().equals("Paste", ignoreCase = true)
+                if (isPasteItem && hasClipboardImageQuick(context)) {
+                    if (!shouldThrottlePasteAction()) {
+                        val b64 = readClipboardImageBase64(context)
+                        if (!b64.isNullOrEmpty()) {
+                            evaluateJavascript(getBase64ClipboardPasteScript(b64), null)
+                            mode?.finish()
+                            return true
+                        }
+                    } else {
+                        mode?.finish()
+                        return true
+                    }
+                }
+                return false
+            }
+
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && callback is ActionMode.Callback2) {
+                object : ActionMode.Callback2() {
+                    override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                        val created = callback.onCreateActionMode(mode, menu)
+                        handleMenuPrepare(menu)
+                        return created || hasClipboardImageQuick(context)
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                        val prepared = callback.onPrepareActionMode(mode, menu)
+                        handleMenuPrepare(menu)
+                        return prepared || hasClipboardImageQuick(context)
+                    }
+
+                    override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+                        if (handleItemClick(mode, item)) return true
+                        return callback.onActionItemClicked(mode, item)
+                    }
+
+                    override fun onDestroyActionMode(mode: ActionMode?) {
+                        callback.onDestroyActionMode(mode)
+                    }
+
+                    override fun onGetContentRect(mode: ActionMode?, view: View?, outRect: android.graphics.Rect?) {
+                        callback.onGetContentRect(mode, view, outRect)
+                    }
+                }
+            } else {
+                object : ActionMode.Callback {
+                    override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                        val created = callback.onCreateActionMode(mode, menu)
+                        handleMenuPrepare(menu)
+                        return created || hasClipboardImageQuick(context)
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                        val prepared = callback.onPrepareActionMode(mode, menu)
+                        handleMenuPrepare(menu)
+                        return prepared || hasClipboardImageQuick(context)
+                    }
+
+                    override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+                        if (handleItemClick(mode, item)) return true
+                        return callback.onActionItemClicked(mode, item)
+                    }
+
+                    override fun onDestroyActionMode(mode: ActionMode?) {
+                        callback.onDestroyActionMode(mode)
+                    }
+                }
+            }
+        }
+
+        override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {
+            return super.startActionMode(wrapActionModeCallback(callback))
+        }
+
+        override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+            return super.startActionMode(wrapActionModeCallback(callback), type)
         }
     }
 
@@ -1818,11 +1941,13 @@ object FloatingMiniApps {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val imgB64 = readClipboardImageBase64(context)
                                 if (!imgB64.isNullOrEmpty()) {
-                                    tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
-                                        getBase64ClipboardPasteScript(imgB64),
-                                        null
-                                    )
-                                    Toast.makeText(context, "Pasted clipboard image", Toast.LENGTH_SHORT).show()
+                                    if (!shouldThrottlePasteAction()) {
+                                        tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
+                                            getBase64ClipboardPasteScript(imgB64),
+                                            null
+                                        )
+                                        Toast.makeText(context, "Pasted clipboard image", Toast.LENGTH_SHORT).show()
+                                    }
                                 } else {
                                     val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
                                     if (clipText.isNotEmpty()) {
@@ -1835,11 +1960,13 @@ object FloatingMiniApps {
                             FloatingWindowManager.WindowMenuItem("paste_image", "🖼 Paste Clipboard Image", "fw_browser_paste_image") {
                                 val imgB64 = readClipboardImageBase64(context)
                                 if (!imgB64.isNullOrEmpty()) {
-                                    tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
-                                        getBase64ClipboardPasteScript(imgB64),
-                                        null
-                                    )
-                                    Toast.makeText(context, "Image pasted into page", Toast.LENGTH_SHORT).show()
+                                    if (!shouldThrottlePasteAction()) {
+                                        tabs.getOrNull(activeTabIdx)?.webView?.evaluateJavascript(
+                                            getBase64ClipboardPasteScript(imgB64),
+                                            null
+                                        )
+                                        Toast.makeText(context, "Image pasted into page", Toast.LENGTH_SHORT).show()
+                                    }
                                 } else {
                                     Toast.makeText(context, "No image in clipboard", Toast.LENGTH_SHORT).show()
                                 }
@@ -1913,8 +2040,10 @@ object FloatingMiniApps {
                 val activeWv = tabs.getOrNull(activeTabIdx)?.webView
                 val imgB64 = readClipboardImageBase64(context)
                 if (!imgB64.isNullOrEmpty() && activeWv != null) {
-                    activeWv.evaluateJavascript(getBase64ClipboardPasteScript(imgB64), null)
-                    Toast.makeText(context, "Image pasted into page", Toast.LENGTH_SHORT).show()
+                    if (!shouldThrottlePasteAction()) {
+                        activeWv.evaluateJavascript(getBase64ClipboardPasteScript(imgB64), null)
+                        Toast.makeText(context, "Image pasted into page", Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
@@ -2667,6 +2796,47 @@ object FloatingMiniApps {
         )
     }
 
+    fun openGoogleImageSearchInBrowser(
+        context: Context,
+        manager: FloatingWindowManager,
+        accentColor: Int,
+        fallbackQuery: String = "",
+        question: String = "",
+        cutoutBitmap: Bitmap? = null,
+        stackNewInstance: Boolean = false
+    ): FloatingWindowManager.ManagedWindow? {
+        val cleanQuestion = question.trim()
+        val imageUri = cutoutBitmap?.let { bmp ->
+            SelectionToolbarHelper.writeCutoutToCacheUri(context, bmp, fileName = "cutout.png")
+        }
+        val imageBase64 = cutoutBitmap?.let { bmp ->
+            encodeBitmapToPngBase64(bmp)
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (imageUri != null) {
+            runCatching {
+                cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "Cutout Image", imageUri))
+            }
+        }
+        val hasCutoutImage = imageUri != null || !imageBase64.isNullOrBlank()
+        val url = if (hasCutoutImage) {
+            SelectionToolbarHelper.buildBrowserImageSearchUrl()
+        } else {
+            SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(fallbackQuery, cleanQuestion)
+        }
+        return openFloatingBrowser(
+            context = context,
+            manager = manager,
+            accentColor = accentColor,
+            initialUrl = url,
+            navigateIfOpen = !stackNewInstance,
+            preloadImageUri = imageUri,
+            preloadImageBase64 = imageBase64,
+            preloadPromptText = cleanQuestion.ifEmpty { null },
+            stackNewInstance = stackNewInstance
+        )
+    }
+
     internal fun getBase64UploadAndPromptScript(base64Png: String, promptText: String): String {
         val safeBase64 = JSONObject.quote(base64Png)
         val safePrompt = JSONObject.quote(promptText)
@@ -2682,7 +2852,7 @@ object FloatingMiniApps {
                 }) || inputs[0];
                 if (!imgInput) {
                     var triggers = document.querySelectorAll(
-                        'button[aria-label*="image" i], button[aria-label*="upload" i], button[aria-label*="photo" i], button[aria-label*="attach" i], [data-testid*="attach" i], [data-testid*="upload" i]'
+                        'button[aria-label*="Search by image" i], [role="button"][aria-label*="Search by image" i], [aria-label*="Google Lens" i], button[aria-label*="image" i], button[aria-label*="upload" i], button[aria-label*="photo" i], button[aria-label*="attach" i], [role="button"][aria-label*="upload" i], [data-testid*="attach" i], [data-testid*="upload" i]'
                     );
                     if (triggers.length > 0 && !window.__smartDotTriggerOpened) {
                         window.__smartDotTriggerOpened = true;
@@ -2704,7 +2874,7 @@ object FloatingMiniApps {
                 imgInput.dispatchEvent(new Event('change', { bubbles: true }));
                 window.__smartDotCutoutInjected = true;
                 if (promptStr && promptStr.trim().length > 0) {
-                    var box = document.querySelector('textarea#prompt-textarea, textarea[name="q"], div[contenteditable="true"], textarea');
+                    var box = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea');
                     if (box) {
                         box.focus();
                         if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
@@ -2720,12 +2890,75 @@ object FloatingMiniApps {
                         box.dispatchEvent(new Event('input', { bubbles: true }));
                         box.dispatchEvent(new Event('change', { bubbles: true }));
                     }
-                    setTimeout(function() {
-                        var submitBtn = document.querySelector('button[data-testid="send-button"], button[type="submit"], button[aria-label*="Send" i], button[aria-label*="Search" i], button[aria-label*="Submit" i]');
-                        if (submitBtn && !submitBtn.disabled) {
-                            submitBtn.click();
+                }
+                if (!window.__smartDotAutoSendScheduled) {
+                    window.__smartDotAutoSendScheduled = true;
+                    var startTs = Date.now();
+                    var sent = false;
+                    var obs = null;
+                    function tryAutoSend() {
+                        if (sent || window.__smartDotAutoSent) return true;
+                        var elapsed = Date.now() - startTs;
+                        if (elapsed < 600) return false;
+                        var sendSelectors = [
+                            'button[data-testid="send-button"]',
+                            'button[aria-label*="Send" i]',
+                            'button[aria-label*="Submit" i]',
+                            'button[aria-label*="Search" i]',
+                            '[role="button"][aria-label*="Send" i]',
+                            '[role="button"][aria-label*="Submit" i]',
+                            '[role="button"][aria-label*="Search" i]',
+                            'button[type="submit"]',
+                            'button.send-button'
+                        ];
+                        for (var s = 0; s < sendSelectors.length; s++) {
+                            var candidates = document.querySelectorAll(sendSelectors[s]);
+                            for (var c = 0; c < candidates.length; c++) {
+                                var submitBtn = candidates[c];
+                                var isDisabled = submitBtn.disabled || submitBtn.getAttribute('aria-disabled') === 'true';
+                                if (!isDisabled) {
+                                    sent = true;
+                                    window.__smartDotAutoSent = true;
+                                    submitBtn.click();
+                                    return true;
+                                }
+                            }
                         }
-                    }, 350);
+                        if (elapsed >= 1200) {
+                            var box2 = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea');
+                            if (box2) {
+                                sent = true;
+                                window.__smartDotAutoSent = true;
+                                box2.focus();
+                                try {
+                                    box2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                                    box2.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                                    box2.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                                } catch (_) {}
+                                var form = box2.closest ? box2.closest('form') : null;
+                                if (form && typeof form.requestSubmit === 'function') {
+                                    try { form.requestSubmit(); } catch (_) {}
+                                }
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    var poll = setInterval(function() {
+                        if (tryAutoSend() || (Date.now() - startTs) > 6500) {
+                            clearInterval(poll);
+                            if (obs) try { obs.disconnect(); } catch (_) {}
+                        }
+                    }, 200);
+                    try {
+                        obs = new MutationObserver(function() {
+                            if (tryAutoSend()) {
+                                clearInterval(poll);
+                                obs.disconnect();
+                            }
+                        });
+                        obs.observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true });
+                    } catch (_) {}
                 }
                 return 'injected';
             })();
@@ -2746,7 +2979,7 @@ object FloatingMiniApps {
                 return 'clicked_input';
             }
             var triggers = document.querySelectorAll(
-                'button[aria-label*="image" i], button[aria-label*="upload" i], button[aria-label*="photo" i], button[aria-label*="attach" i], [data-testid*="attach" i], [data-testid*="upload" i]'
+                'button[aria-label*="Search by image" i], [role="button"][aria-label*="Search by image" i], [aria-label*="Google Lens" i], button[aria-label*="image" i], button[aria-label*="upload" i], button[aria-label*="photo" i], button[aria-label*="attach" i], [data-testid*="attach" i], [data-testid*="upload" i]'
             );
             if (triggers.length > 0) {
                 window.__smartDotUploadTriggered = true;
@@ -2762,6 +2995,22 @@ object FloatingMiniApps {
             return 'none';
         })();
     """.trimIndent()
+
+    internal fun hasClipboardImageQuick(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return false
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            val isImageClip = mime.startsWith("image/", ignoreCase = true) ||
+                clip.description.hasMimeType("image/*") ||
+                uri.toString().lowercase(Locale.ROOT).let {
+                    it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".webp") || it.contains("cutout")
+                }
+            if (isImageClip) return true
+        }
+        return false
+    }
 
     internal fun readClipboardImageBase64(context: Context): String? {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
@@ -2795,6 +3044,11 @@ object FloatingMiniApps {
             (function() {
                 var b64 = $safeBase64;
                 if (!b64) return 'empty';
+                var now = Date.now();
+                if (window.__smartDotLastPasteTs && (now - window.__smartDotLastPasteTs) < 600) {
+                    return 'debounced';
+                }
+                window.__smartDotLastPasteTs = now;
                 var binary = atob(b64);
                 var len = binary.length;
                 var bytes = new Uint8Array(len);
@@ -2805,19 +3059,6 @@ object FloatingMiniApps {
                 var dt = new DataTransfer();
                 dt.items.add(file);
 
-                var target = document.activeElement;
-                if (!target || target === document.body) {
-                    target = document.querySelector('textarea#prompt-textarea, textarea[name="q"], div[contenteditable="true"], textarea, input');
-                }
-                var dispatchedPaste = false;
-                try {
-                    var pasteEvt = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
-                    try {
-                        Object.defineProperty(pasteEvt, 'clipboardData', { value: dt, configurable: true });
-                    } catch (e1) {}
-                    dispatchedPaste = (target || document).dispatchEvent(pasteEvt);
-                } catch (e2) {}
-
                 var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
                 var imgInput = inputs.find(function(i) {
                     var acc = (i.getAttribute('accept') || '').toLowerCase();
@@ -2827,7 +3068,24 @@ object FloatingMiniApps {
                     imgInput.files = dt.files;
                     imgInput.dispatchEvent(new Event('input', { bubbles: true }));
                     imgInput.dispatchEvent(new Event('change', { bubbles: true }));
-                    return 'pasted_and_uploaded';
+                    return 'uploaded_via_input';
+                }
+
+                var target = document.activeElement;
+                if (!target || target === document.body) {
+                    target = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea, input');
+                }
+                var dispatchedPaste = false;
+                window.__smartDotInternalPasteDispatch = true;
+                try {
+                    var pasteEvt = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                    try {
+                        Object.defineProperty(pasteEvt, 'clipboardData', { value: dt, configurable: true });
+                    } catch (e1) {}
+                    dispatchedPaste = (target || document).dispatchEvent(pasteEvt);
+                } catch (e2) {
+                } finally {
+                    window.__smartDotInternalPasteDispatch = false;
                 }
                 return dispatchedPaste ? 'pasted_event' : 'dispatched';
             })();
@@ -2838,44 +3096,145 @@ object FloatingMiniApps {
         (function() {
             if (window.__smartDotPasteBridgeInstalled) return;
             window.__smartDotPasteBridgeInstalled = true;
+            window.__smartDotHidePasteChip = function() {
+                var chip = document.getElementById('__smartDotPasteChip');
+                if (chip && chip.parentNode) chip.parentNode.removeChild(chip);
+            };
+            function findImageInput() {
+                var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+                return inputs.find(function(inp) {
+                    var acc = (inp.getAttribute('accept') || '').toLowerCase();
+                    return acc.indexOf('image') !== -1 || acc === '' || acc.indexOf('*') !== -1;
+                }) || inputs[0];
+            }
+            function injectImageFileSingle(file, fallbackTarget) {
+                var dt = new DataTransfer();
+                dt.items.add(file);
+                var imgInput = findImageInput();
+                if (imgInput) {
+                    imgInput.files = dt.files;
+                    imgInput.dispatchEvent(new Event('input', { bubbles: true }));
+                    imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    return 'uploaded_via_input';
+                }
+                window.__smartDotInternalPasteDispatch = true;
+                try {
+                    var synth = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                    try { Object.defineProperty(synth, 'clipboardData', { value: dt, configurable: true }); } catch (_) {}
+                    (fallbackTarget || document).dispatchEvent(synth);
+                } finally {
+                    window.__smartDotInternalPasteDispatch = false;
+                }
+                return 'pasted_event';
+            }
+            function base64ToPngFile(b64) {
+                var binary = atob(b64);
+                var bytes = new Uint8Array(binary.length);
+                for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                return new File([bytes], 'pasted_image.png', { type: 'image/png' });
+            }
+            function extractClipboardImageFile(cd) {
+                if (!cd) return null;
+                if (cd.files && cd.files.length > 0) {
+                    for (var f = 0; f < cd.files.length; f++) {
+                        var file = cd.files[f];
+                        if (!file.type || file.type.indexOf('image/') === 0) return file;
+                    }
+                }
+                if (cd.items && cd.items.length > 0) {
+                    for (var k = 0; k < cd.items.length; k++) {
+                        var item = cd.items[k];
+                        if (item.kind === 'file' && (!item.type || item.type.indexOf('image/') === 0)) {
+                            var blob = item.getAsFile ? item.getAsFile() : null;
+                            if (blob) return blob;
+                        }
+                    }
+                }
+                return null;
+            }
             document.addEventListener('paste', function(e) {
                 try {
-                    var items = (e.clipboardData && e.clipboardData.files) ? e.clipboardData.files : [];
-                    if (items && items.length > 0) return;
+                    if (window.__smartDotInternalPasteDispatch) return;
+                    var now = Date.now();
+                    if (window.__smartDotLastPasteTs && (now - window.__smartDotLastPasteTs) < 600) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        return;
+                    }
+                    var clipFile = extractClipboardImageFile(e.clipboardData);
+                    if (clipFile) {
+                        var imgInput = findImageInput();
+                        if (imgInput) {
+                            e.preventDefault();
+                            e.stopImmediatePropagation();
+                            window.__smartDotLastPasteTs = now;
+                            var dt = new DataTransfer();
+                            dt.items.add(clipFile);
+                            imgInput.files = dt.files;
+                            imgInput.dispatchEvent(new Event('input', { bubbles: true }));
+                            imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                        } else {
+                            window.__smartDotLastPasteTs = now;
+                        }
+                        return;
+                    }
                     if (window.SmartDotClipboardBridge && window.SmartDotClipboardBridge.hasClipboardImage()) {
                         var b64 = window.SmartDotClipboardBridge.getClipboardImageBase64();
                         if (b64 && b64.length > 0) {
                             e.preventDefault();
-                            var binary = atob(b64);
-                            var bytes = new Uint8Array(binary.length);
-                            for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-                            var file = new File([bytes], 'pasted_image.png', { type: 'image/png' });
-                            var dt = new DataTransfer();
-                            dt.items.add(file);
-                            var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-                            var imgInput = inputs.find(function(inp) {
-                                var acc = (inp.getAttribute('accept') || '').toLowerCase();
-                                return acc.indexOf('image') !== -1 || acc === '' || acc.indexOf('*') !== -1;
-                            }) || inputs[0];
-                            if (imgInput) {
-                                imgInput.files = dt.files;
-                                imgInput.dispatchEvent(new Event('input', { bubbles: true }));
-                                imgInput.dispatchEvent(new Event('change', { bubbles: true }));
-                            } else {
-                                var synth = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
-                                try { Object.defineProperty(synth, 'clipboardData', { value: dt, configurable: true }); } catch (_) {}
-                                (e.target || document).dispatchEvent(synth);
-                            }
+                            e.stopImmediatePropagation();
+                            window.__smartDotLastPasteTs = now;
+                            injectImageFileSingle(base64ToPngFile(b64), e.target);
                         }
                     }
                 } catch (_) {}
+            }, true);
+            document.addEventListener('contextmenu', function(e) {
+                try {
+                    var el = e.target;
+                    var isEditable = el && (
+                        el.tagName === 'TEXTAREA' ||
+                        el.tagName === 'INPUT' ||
+                        el.isContentEditable ||
+                        (el.closest && el.closest('textarea, input, [contenteditable="true"]'))
+                    );
+                    if (!isEditable) return;
+                    if (!window.SmartDotClipboardBridge || !window.SmartDotClipboardBridge.hasClipboardImage()) return;
+                    window.__smartDotHidePasteChip();
+                    var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { top: 48, left: 24 };
+                    setTimeout(function() {
+                        if (document.getElementById('__smartDotPasteChip')) return;
+                        var chip = document.createElement('button');
+                        chip.id = '__smartDotPasteChip';
+                        chip.type = 'button';
+                        chip.textContent = 'Paste';
+                        chip.style.cssText = 'position:fixed;z-index:2147483647;padding:6px 14px;border-radius:16px;border:1px solid #38BDF8;background:#0F172A;color:#FFFFFF;font-size:13px;font-weight:600;box-shadow:0 4px 12px rgba(0,0,0,0.45);top:' + Math.max(8, (rect.top || 48) - 42) + 'px;left:' + Math.max(12, Math.min(window.innerWidth - 96, (rect.left || 24))) + 'px;';
+                        chip.addEventListener('click', function(ev) {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            window.__smartDotHidePasteChip();
+                            var now2 = Date.now();
+                            if (window.__smartDotLastPasteTs && (now2 - window.__smartDotLastPasteTs) < 600) return;
+                            var b64 = window.SmartDotClipboardBridge.getClipboardImageBase64();
+                            if (b64 && b64.length > 0) {
+                                window.__smartDotLastPasteTs = now2;
+                                injectImageFileSingle(base64ToPngFile(b64), el);
+                            }
+                        }, true);
+                        (document.body || document.documentElement).appendChild(chip);
+                    }, 120);
+                } catch (_) {}
+            }, true);
+            document.addEventListener('pointerdown', function(e) {
+                var chip = document.getElementById('__smartDotPasteChip');
+                if (chip && e.target !== chip) window.__smartDotHidePasteChip();
             }, true);
         })();
     """.trimIndent()
 
     private class ClipboardImageBridge(private val context: Context) {
         @JavascriptInterface
-        fun hasClipboardImage(): Boolean = !readClipboardImageBase64(context).isNullOrEmpty()
+        fun hasClipboardImage(): Boolean = hasClipboardImageQuick(context)
 
         @JavascriptInterface
         fun getClipboardImageBase64(): String = readClipboardImageBase64(context).orEmpty()
@@ -2895,7 +3254,7 @@ object FloatingMiniApps {
     ): WebView {
         return configureBrowserWebViewInstance(
             context = context,
-            webView = WebView(context),
+            webView = KeepAliveWebView(context, enableClipboardImageActionMode = true),
             managedWindow = managedWindow,
             etUrl = etUrl,
             desktopMode = desktopMode,
@@ -3014,8 +3373,22 @@ object FloatingMiniApps {
                             if (res?.contains("injected") == true) {
                                 pendingBrowserUploadImageBase64 = null
                                 pendingBrowserUploadPromptText = null
+                                pendingBrowserUploadImageUri = null
                             }
                         }
+                        view.postDelayed({
+                            val retryB64 = pendingBrowserUploadImageBase64
+                            if (!retryB64.isNullOrEmpty()) {
+                                val retryJs = getBase64UploadAndPromptScript(retryB64, pendingBrowserUploadPromptText.orEmpty())
+                                view.evaluateJavascript(retryJs) { r ->
+                                    if (r?.contains("injected") == true) {
+                                        pendingBrowserUploadImageBase64 = null
+                                        pendingBrowserUploadPromptText = null
+                                        pendingBrowserUploadImageUri = null
+                                    }
+                                }
+                            }
+                        }, 800L)
                         view.postDelayed({
                             val retryB64 = pendingBrowserUploadImageBase64
                             if (!retryB64.isNullOrEmpty()) {
@@ -3023,9 +3396,10 @@ object FloatingMiniApps {
                                 view.evaluateJavascript(retryJs) {
                                     pendingBrowserUploadImageBase64 = null
                                     pendingBrowserUploadPromptText = null
+                                    pendingBrowserUploadImageUri = null
                                 }
                             }
-                        }, 1500L)
+                        }, 1800L)
                     } else if (pendingBrowserUploadImageUri != null && view != null) {
                         val js = getAutoUploadTriggerScript()
                         view.evaluateJavascript(js, null)
@@ -3817,11 +4191,209 @@ object FloatingMiniApps {
         }
     }
 
+    fun getFindSongTarget(context: Context): String {
+        val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(PREF_FIND_SONG_TARGET, "youtube") ?: "youtube"
+        return if (raw == "google") "google" else "youtube"
+    }
+
+    fun setFindSongTarget(context: Context, target: String) {
+        val clean = if (target == "google") "google" else "youtube"
+        context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_FIND_SONG_TARGET, clean)
+            .apply()
+    }
+
+    fun openRecognizedSongInFloatingTarget(
+        context: Context,
+        manager: FloatingWindowManager,
+        accentColor: Int,
+        query: String
+    ): FloatingWindowManager.ManagedWindow? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        return if (getFindSongTarget(context) == "google") {
+            openFloatingBrowser(
+                context = context,
+                manager = manager,
+                accentColor = accentColor,
+                initialUrl = SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(clean),
+                navigateIfOpen = false,
+                stackNewInstance = true
+            )
+        } else {
+            openFloatingYouTube(
+                context = context,
+                manager = manager,
+                accentColor = accentColor,
+                initialQuery = clean,
+                autoPlayFirstResult = true
+            )
+        }
+    }
+
+    fun createGoogleSongSearchIntent(context: Context): Intent? {
+        val pm = context.packageManager
+        val candidates = listOf(
+            Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH").apply {
+                setPackage(SelectionToolbarHelper.GOOGLE_APP_PACKAGE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("com.google.android.googlequicksearchbox.action.MUSIC_SEARCH").apply {
+                setPackage(SelectionToolbarHelper.GOOGLE_APP_PACKAGE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            val resolvedList = runCatching { pm.queryIntentActivities(intent, 0) }.getOrNull().orEmpty()
+            val hasExported = resolvedList.any { it.activityInfo == null || it.activityInfo.exported }
+            if (hasExported || (resolvedList.isEmpty() && intent.resolveActivity(pm) != null)) {
+                return intent
+            }
+        }
+        return null
+    }
+
+    private fun releaseConflictingMicAndFocus(context: Context) {
+        runCatching {
+            if (AudioRecorderHelper.isRecording) {
+                AudioRecorderHelper.stopRecording(context, showToasts = false)
+            }
+            if (FloatingAudioRecorder.state == FloatingAudioRecorder.RecorderState.RECORDING &&
+                FloatingAudioRecorder.isMicEnabled
+            ) {
+                FloatingAudioRecorder.togglePauseResume()
+            }
+        }
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            @Suppress("DEPRECATION")
+            am?.abandonAudioFocus(null)
+        }
+    }
+
+    private var googleSongPollRunnable: Runnable? = null
+
+    private fun startGoogleSongResultWatcher(
+        context: Context,
+        manager: FloatingWindowManager,
+        accentColor: Int
+    ) {
+        val handler = Handler(Looper.getMainLooper())
+        googleSongPollRunnable?.let { handler.removeCallbacks(it) }
+        val startMs = android.os.SystemClock.uptimeMillis()
+        val ignoredGoogleUiText = setOf(
+            "what song is this", "search a song", "play, sing, or hum", "hum to search",
+            "listening", "listening...", "try again", "google", "discover", "search",
+            "home", "back", "recents", "share", "copy", "close", "filters", "videos",
+            "lyrics", "overview", "listen"
+        )
+        val runnable = object : Runnable {
+            override fun run() {
+                val elapsed = android.os.SystemClock.uptimeMillis() - startMs
+                if (elapsed > 25_000L) {
+                    googleSongPollRunnable = null
+                    return
+                }
+                val a11y = SmartDotAccessibilityService.instance
+                if (elapsed > 2500L && a11y != null) {
+                    val pkg = a11y.rootInActiveWindow?.packageName?.toString().orEmpty()
+                    if (pkg == SelectionToolbarHelper.GOOGLE_APP_PACKAGE ||
+                        pkg == SelectionToolbarHelper.SEARCH_LITE_PACKAGE
+                    ) {
+                        val nodes = runCatching { a11y.extractVisibleScreenTextNodes() }.getOrNull().orEmpty()
+                        val hasResultIndicator = nodes.any {
+                            val t = it.text.lowercase(Locale.ROOT)
+                            t.contains("lyrics") || t.contains("youtube") || t.contains("listen") || t.contains("artist")
+                        }
+                        if (hasResultIndicator) {
+                            val titleNode = nodes.firstOrNull { n ->
+                                val clean = n.text.trim()
+                                val low = clean.lowercase(Locale.ROOT)
+                                clean.length in 3..80 &&
+                                    !ignoredGoogleUiText.contains(low) &&
+                                    !low.startsWith("search") &&
+                                    !low.startsWith("play,") &&
+                                    !low.contains("google")
+                            }
+                            if (titleNode != null) {
+                                googleSongPollRunnable = null
+                                openRecognizedSongInFloatingTarget(context, manager, accentColor, titleNode.text)
+                                return
+                            }
+                        }
+                    }
+                }
+                handler.postDelayed(this, 850L)
+            }
+        }
+        googleSongPollRunnable = runnable
+        handler.postDelayed(runnable, 1800L)
+    }
+
+    /**
+     * Launches Google Sound Search / Music Recognition when available (releasing mic/audio-focus conflicts
+     * and routing recognized song results to Floating YouTube or Floating Google), with automatic fallback
+     * to the in-app Floating Song Listener WebView if unavailable.
+     */
+    fun launchFindSong(
+        context: Context,
+        manager: FloatingWindowManager,
+        accentColor: Int
+    ) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            MediaPermissionActivity.launchPermissionPrompt(
+                context = context,
+                permissions = arrayOf(Manifest.permission.RECORD_AUDIO)
+            ) { granted ->
+                if (granted) {
+                    Handler(Looper.getMainLooper()).post {
+                        launchFindSong(context, manager, accentColor)
+                    }
+                } else {
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(
+                            context,
+                            "Microphone permission is required for Find Song",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            return
+        }
+
+        releaseConflictingMicAndFocus(context)
+
+        val googleSongIntent = createGoogleSongSearchIntent(context)
+        if (googleSongIntent != null) {
+            val started = runCatching {
+                context.startActivity(googleSongIntent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                startGoogleSongResultWatcher(context, manager, accentColor)
+                Toast.makeText(context, "Listening via Google Song Search...", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+
+        openFloatingSongListener(context, manager, accentColor)
+    }
+
     /**
      * 100% In-App Floating Song Listener using true audio-listening WebView (AHA Music) with
      * RESOURCE_AUDIO_CAPTURE mic permission auto-grant + waveform card. Never launches any
-     * external Google App Activity; recognized song titles immediately open & auto-play in
-     * SmartDot's Floating YouTube window.
+     * external Google App Activity automatically; recognized song titles immediately open & auto-play
+     * in Floating YouTube or Floating Google as configured.
      */
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     @JvmOverloads
@@ -3953,12 +4525,11 @@ object FloatingMiniApps {
                 if (onRecognizedSong != null) {
                     onRecognizedSong.invoke(clean)
                 } else {
-                    openFloatingYouTube(
+                    openRecognizedSongInFloatingTarget(
                         context = context,
                         manager = manager,
                         accentColor = accentColor,
-                        initialQuery = clean,
-                        autoPlayFirstResult = true
+                        query = clean
                     )
                 }
             }
@@ -4032,6 +4603,31 @@ object FloatingMiniApps {
                 ).apply { bottomMargin = (6 * density).toInt() }
             }
 
+            val targetChip = TextView(context).apply {
+                tag = "fw_song_target_toggle"
+                fun syncChip() {
+                    val t = getFindSongTarget(context)
+                    text = if (t == "google") "🌐 Google" else "▶ YouTube"
+                    setTextColor(accentColor)
+                }
+                syncChip()
+                textSize = 10.5f
+                setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                setPadding((8 * density).toInt(), (4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 10f * density
+                    setColor(Color.parseColor("#1E293B"))
+                    setStroke(1, accentColor)
+                }
+                setOnClickListener {
+                    val next = if (getFindSongTarget(context) == "google") "youtube" else "google"
+                    setFindSongTarget(context, next)
+                    syncChip()
+                }
+            }
+            topStatusRow.addView(targetChip)
+
             val btnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
@@ -4043,7 +4639,7 @@ object FloatingMiniApps {
             val btnRetry = Button(context).apply {
                 tag = "fw_song_retry"
                 text = "Listen Now"
-                textSize = 11.5f
+                textSize = 11f
                 setTextColor(Color.parseColor("#0F172A"))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
@@ -4051,22 +4647,47 @@ object FloatingMiniApps {
                     setColor(accentColor)
                 }
                 layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f).apply {
-                    marginEnd = (6 * density).toInt()
+                    marginEnd = (4 * density).toInt()
+                }
+            }
+            val btnGoogleMic = Button(context).apply {
+                tag = "fw_song_google_sound_search"
+                text = "Google Mic"
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 10f * density
+                    setColor(Color.parseColor("#1D4ED8"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f).apply {
+                    marginEnd = (4 * density).toInt()
+                }
+                setOnClickListener {
+                    releaseConflictingMicAndFocus(context)
+                    val gIntent = createGoogleSongSearchIntent(context)
+                    if (gIntent != null && runCatching { context.startActivity(gIntent); true }.getOrDefault(false)) {
+                        startGoogleSongResultWatcher(context, manager, accentColor)
+                    } else {
+                        Toast.makeText(context, "Google Song Search not available; using in-app listener", Toast.LENGTH_SHORT).show()
+                        songWebView.evaluateJavascript(SONG_RECOGNIZER_JS, null)
+                    }
                 }
             }
             val btnCancel = Button(context).apply {
                 tag = "fw_song_cancel"
                 text = "Close"
-                textSize = 11.5f
+                textSize = 11f
                 setTextColor(Color.WHITE)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 10f * density
                     setColor(Color.parseColor("#334155"))
                 }
-                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 1f)
+                layoutParams = LinearLayout.LayoutParams(0, (34 * density).toInt(), 0.8f)
             }
             btnRow.addView(btnRetry)
+            btnRow.addView(btnGoogleMic)
             btnRow.addView(btnCancel)
 
             rootCol.addView(topStatusRow)
@@ -5728,7 +6349,7 @@ object FloatingMiniApps {
         ) { managed ->
             var isDesktopMode = false
             var isIncognitoMode = isBrowserIncognitoEnabled(context)
-            val webView = WebView(context).apply {
+            val webView = KeepAliveWebView(context, enableClipboardImageActionMode = true).apply {
                 tag = "fw_ai_webview_$aiModeId"
                 setBackgroundColor(Color.WHITE)
                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -5792,8 +6413,10 @@ object FloatingMiniApps {
                             FloatingWindowManager.WindowMenuItem("paste_image", "🖼 Paste Clipboard Image", "fw_ai_paste_image_$aiModeId") {
                                 val imgB64 = readClipboardImageBase64(context)
                                 if (!imgB64.isNullOrEmpty()) {
-                                    webView.evaluateJavascript(getBase64ClipboardPasteScript(imgB64), null)
-                                    Toast.makeText(context, "Image pasted into AI", Toast.LENGTH_SHORT).show()
+                                    if (!shouldThrottlePasteAction()) {
+                                        webView.evaluateJavascript(getBase64ClipboardPasteScript(imgB64), null)
+                                        Toast.makeText(context, "Image pasted into AI", Toast.LENGTH_SHORT).show()
+                                    }
                                 } else {
                                     Toast.makeText(context, "No image in clipboard", Toast.LENGTH_SHORT).show()
                                 }
