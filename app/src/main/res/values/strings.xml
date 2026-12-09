@@ -91,6 +91,4 @@
     <string name="floating_window_title_gmail">Gmail</string>
     <string name="floating_window_title_music">Music &amp; Voice</string>
     <string name="floating_window_title_gallery">Photos &amp; Videos</string>
-    <string name="jarvis_voice_title">Jarvis Voice Assistant</string>
-    <string name="jarvis_wake_word_title">Hey Jarvis Wake-Word</string>
 </resources>

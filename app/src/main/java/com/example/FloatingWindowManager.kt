@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebView
@@ -26,6 +27,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
@@ -125,10 +127,74 @@ class FloatingWindowManager(
             }
         }
 
+        private val menuViewItemIds = WeakHashMap<View, String>()
+
+        private fun baseMenuOrderWindowId(): String =
+            windowId.replace(Regex("_\\d+$"), "")
+
+        private fun menuOrderPrefKey(): String =
+            "fw_menu_order_${baseMenuOrderWindowId()}"
+
+        fun getMenuItemOrderIds(): List<String> {
+            val out = ArrayList<String>(menuItemsContainer.childCount)
+            for (i in 0 until menuItemsContainer.childCount) {
+                val id = menuViewItemIds[menuItemsContainer.getChildAt(i)]
+                if (!id.isNullOrBlank()) out.add(id)
+            }
+            return out
+        }
+
+        private fun persistMenuItemOrder() {
+            val ids = getMenuItemOrderIds()
+            menuItemsContainer.context
+                .getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(menuOrderPrefKey(), ids.joinToString(","))
+                .apply()
+        }
+
+        fun moveMenuItem(fromIndex: Int, toIndex: Int): Boolean {
+            val count = menuItemsContainer.childCount
+            if (fromIndex !in 0 until count || toIndex !in 0 until count || fromIndex == toIndex) {
+                return false
+            }
+            val view = menuItemsContainer.getChildAt(fromIndex) ?: return false
+            menuItemsContainer.removeViewAt(fromIndex)
+            menuItemsContainer.addView(view, toIndex)
+            persistMenuItemOrder()
+            return true
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
         fun setMenuItems(items: List<WindowMenuItem>) {
             menuItemsContainer.removeAllViews()
+            menuViewItemIds.clear()
             val ctx = menuItemsContainer.context
-            items.forEach { item ->
+            val prefs = ctx.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+            val savedRaw = prefs.getString(menuOrderPrefKey(), null).orEmpty()
+            val orderedItems = if (savedRaw.isNotBlank()) {
+                val savedIds = savedRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val byId = items.associateBy { it.id }
+                val seen = HashSet<String>()
+                val merged = ArrayList<WindowMenuItem>(items.size)
+                savedIds.forEach { id ->
+                    val match = byId[id]
+                    if (match != null && seen.add(id)) {
+                        merged.add(match)
+                    }
+                }
+                items.forEach { item ->
+                    if (seen.add(item.id)) {
+                        merged.add(item)
+                    }
+                }
+                merged
+            } else {
+                items
+            }
+            val touchSlop = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+
+            orderedItems.forEach { item ->
                 val tv = TextView(ctx).apply {
                     tag = item.tag ?: "fw_menu_item_${windowId}_${item.id}"
                     text = item.label
@@ -162,6 +228,83 @@ class FloatingWindowManager(
                         item.onClick()
                     }
                 }
+                menuViewItemIds[tv] = item.id
+
+                var downRawX = 0f
+                var downRawY = 0f
+                var dragAnchorRawY = 0f
+                var isDragging = false
+                val longPressRunnable = Runnable {
+                    if (menuItemsContainer.childCount > 1) {
+                        isDragging = true
+                        dragAnchorRawY = downRawY
+                        tv.parent?.requestDisallowInterceptTouchEvent(true)
+                        tv.alpha = 0.88f
+                        tv.scaleX = 1.03f
+                        tv.scaleY = 1.03f
+                        tv.elevation = 6f * density
+                    }
+                }
+
+                tv.setOnTouchListener { v, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downRawX = ev.rawX
+                            downRawY = ev.rawY
+                            dragAnchorRawY = ev.rawY
+                            isDragging = false
+                            v.removeCallbacks(longPressRunnable)
+                            v.postDelayed(longPressRunnable, 280L)
+                            false
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (!isDragging) {
+                                val dx = abs(ev.rawX - downRawX)
+                                val dy = abs(ev.rawY - downRawY)
+                                if (dx > touchSlop || dy > touchSlop) {
+                                    v.removeCallbacks(longPressRunnable)
+                                }
+                                false
+                            } else {
+                                val rowStep = (v.height.takeIf { it > 0 } ?: (38 * density).toInt()) + (4 * density)
+                                val curIdx = menuItemsContainer.indexOfChild(v)
+                                var deltaY = ev.rawY - dragAnchorRawY
+                                if (curIdx > 0 && deltaY < -rowStep * 0.5f) {
+                                    if (moveMenuItem(curIdx, curIdx - 1)) {
+                                        dragAnchorRawY -= rowStep
+                                        deltaY = ev.rawY - dragAnchorRawY
+                                    }
+                                } else if (curIdx >= 0 && curIdx < menuItemsContainer.childCount - 1 && deltaY > rowStep * 0.5f) {
+                                    if (moveMenuItem(curIdx, curIdx + 1)) {
+                                        dragAnchorRawY += rowStep
+                                        deltaY = ev.rawY - dragAnchorRawY
+                                    }
+                                }
+                                v.translationY = deltaY
+                                true
+                            }
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            v.removeCallbacks(longPressRunnable)
+                            if (isDragging) {
+                                isDragging = false
+                                v.translationY = 0f
+                                v.alpha = 1.0f
+                                v.scaleX = 1.0f
+                                v.scaleY = 1.0f
+                                v.elevation = 0f
+                                v.isPressed = false
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                                persistMenuItemOrder()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                }
+
                 menuItemsContainer.addView(tv)
             }
         }

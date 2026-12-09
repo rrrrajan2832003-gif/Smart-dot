@@ -398,25 +398,29 @@ class ScreenTextCopyController(
                 )
             }
             "floating_browser" -> {
-                val cleanQuestion = question.trim()
-                val url = SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(textOrQuery, cleanQuestion)
-                val imageUri = cutoutBitmap?.let { bmp ->
-                    SelectionToolbarHelper.writeCutoutToCacheUri(context, bmp, fileName = "cutout.png")
+                if (cutoutBitmap != null) {
+                    FloatingMiniApps.openGoogleImageSearchInBrowser(
+                        context = context,
+                        manager = fwm,
+                        accentColor = accent,
+                        fallbackQuery = "",
+                        question = question,
+                        cutoutBitmap = cutoutBitmap,
+                        stackNewInstance = true
+                    )
+                } else {
+                    val cleanQuestion = question.trim()
+                    val url = SelectionToolbarHelper.buildBrowserSearchOrOpenUrl(textOrQuery, cleanQuestion)
+                    FloatingMiniApps.openFloatingBrowser(
+                        context = context,
+                        manager = fwm,
+                        accentColor = accent,
+                        initialUrl = url,
+                        navigateIfOpen = false,
+                        preloadPromptText = cleanQuestion.ifEmpty { null },
+                        stackNewInstance = true
+                    )
                 }
-                val imageBase64 = cutoutBitmap?.let { bmp ->
-                    FloatingMiniApps.encodeBitmapToPngBase64(bmp)
-                }
-                FloatingMiniApps.openFloatingBrowser(
-                    context = context,
-                    manager = fwm,
-                    accentColor = accent,
-                    initialUrl = url,
-                    navigateIfOpen = false,
-                    preloadImageUri = imageUri,
-                    preloadImageBase64 = imageBase64,
-                    preloadPromptText = cleanQuestion.ifEmpty { null },
-                    stackNewInstance = true
-                )
             }
             else -> {
                 FloatingMiniApps.openGoogleAiModeInBrowser(
@@ -715,7 +719,12 @@ class ScreenTextCopyController(
         }, 180L)
     }
 
-    private fun searchCutoutBox(
+    @androidx.annotation.VisibleForTesting
+    internal fun setRetainedBitmapForTest(bitmap: Bitmap?) {
+        retainedScreenBitmap = bitmap
+    }
+
+    internal fun searchCutoutBox(
         boxRect: RectF,
         overlappingNodes: List<SmartDotAccessibilityService.ScreenTextNode>,
         viewW: Int,
@@ -732,20 +741,46 @@ class ScreenTextCopyController(
         if (cropped != null) {
             try {
                 if (cleanQuestion.isNotEmpty()) {
-                    SelectionToolbarHelper.launchGoogleSearchImageAndText(
-                        context = context,
-                        croppedBitmap = cropped,
-                        question = cleanQuestion,
-                        fallbackText = fallbackText
-                    )
+                    val fwm = floatingWindowManagerProvider?.invoke()
+                    if (fwm != null) {
+                        FloatingMiniApps.openGoogleImageSearchInBrowser(
+                            context = context,
+                            manager = fwm,
+                            accentColor = runCatching { getAccentColor() }.getOrDefault(Color.parseColor("#00E5FF")),
+                            fallbackQuery = "",
+                            question = cleanQuestion,
+                            cutoutBitmap = cropped,
+                            stackNewInstance = true
+                        )
+                    } else {
+                        SelectionToolbarHelper.launchGoogleSearchImageAndText(
+                            context = context,
+                            croppedBitmap = cropped,
+                            question = cleanQuestion,
+                            fallbackText = fallbackText
+                        )
+                    }
                 } else {
                     val handledByCustom = customVisualSearchLauncher?.invoke(cropped) == true
                     if (!handledByCustom) {
-                        val intent = CircleCutoutAndMediaHelper.createVisualSearchIntent(context, cropped)
-                        if (intent != null) {
-                            context.startActivity(intent)
+                        val fwm = floatingWindowManagerProvider?.invoke()
+                        if (fwm != null) {
+                            FloatingMiniApps.openGoogleImageSearchInBrowser(
+                                context = context,
+                                manager = fwm,
+                                accentColor = runCatching { getAccentColor() }.getOrDefault(Color.parseColor("#00E5FF")),
+                                fallbackQuery = "",
+                                question = "",
+                                cutoutBitmap = cropped,
+                                stackNewInstance = true
+                            )
                         } else {
-                            Toast.makeText(context, "Visual Search is unavailable on this device.", Toast.LENGTH_SHORT).show()
+                            val intent = CircleCutoutAndMediaHelper.createVisualSearchIntent(context, cropped)
+                            if (intent != null) {
+                                context.startActivity(intent)
+                            } else {
+                                Toast.makeText(context, "Visual Search is unavailable on this device.", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }

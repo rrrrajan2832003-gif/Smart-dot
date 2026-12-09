@@ -212,7 +212,7 @@ class SmartDotTwentyThreeUpgradesTest {
         val fwm = FloatingWindowManager(appContext, wm)
         try {
             FloatingMiniApps.openFloatingSongListener(appContext, fwm, Color.CYAN)
-            assertNotNull(fwm.getWindow("floating_find_song"))
+            assertNotNull(fwm.getWindow("floating_song_listener"))
         } finally {
             fwm.closeAllWindows()
         }

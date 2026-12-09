@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -107,10 +109,8 @@ object FloatingMiniApps {
     const val PREF_BROWSER_PROXY = "floating_browser_proxy_enabled"
     const val PREF_BROWSER_INCOGNITO = "floating_browser_incognito_enabled"
     const val PREF_YOUTUBE_ADBLOCK = "floating_youtube_adblock_enabled"
+    const val PREF_YOUTUBE_VPN = "floating_youtube_vpn_enabled"
     private const val META_AI_URL = "https://www.meta.ai"
-
-    @Volatile
-    var onExternalMicRequestedHook: ((Boolean) -> Unit)? = null
 
     internal const val META_AI_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
@@ -316,6 +316,10 @@ object FloatingMiniApps {
         val encoded = runCatching { URLEncoder.encode(trimmed, "UTF-8") }.getOrDefault(trimmed)
         return "https://translate.google.com/translate?sl=auto&tl=en&u=$encoded"
     }
+
+    fun isYouTubeVpnEnabled(context: Context): Boolean =
+        context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_YOUTUBE_VPN, false)
 
     @Volatile
     internal var pendingBrowserUploadImageUri: Uri? = null
@@ -887,13 +891,39 @@ object FloatingMiniApps {
         cb?.onReceiveValue(null)
     }
 
+    private fun findFirstWebViewInHierarchy(view: View?): WebView? {
+        if (view == null) return null
+        if (view is WebView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findFirstWebViewInHierarchy(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    internal fun scheduleAutoSendForManagedWindow(
+        managedWindow: FloatingWindowManager.ManagedWindow?,
+        targetWebView: WebView? = null
+    ) {
+        val wv = targetWebView ?: findFirstWebViewInHierarchy(managedWindow?.contentHost) ?: return
+        val script = getPostUploadAutoSendScript()
+        wv.post {
+            runCatching { wv.evaluateJavascript(script, null) }
+        }
+    }
+
     private fun launchSystemWebFilePickerFallback(
         context: Context,
+        managedWindow: FloatingWindowManager.ManagedWindow?,
         filePathCallback: ValueCallback<Array<Uri>>,
         fileChooserParams: WebChromeClient.FileChooserParams?
     ): Boolean {
         ViewerPickerActivity.pendingWebFileCallback?.onReceiveValue(null)
         ViewerPickerActivity.pendingWebFileCallback = filePathCallback
+        ViewerPickerActivity.pendingWebUploadCompletedCallback = {
+            scheduleAutoSendForManagedWindow(managedWindow)
+        }
         val acceptTypes = fileChooserParams?.acceptTypes
             ?.filter { it.isNotBlank() }
             ?.toTypedArray()
@@ -910,6 +940,7 @@ object FloatingMiniApps {
         }.getOrElse {
             ViewerPickerActivity.pendingWebFileCallback?.onReceiveValue(null)
             ViewerPickerActivity.pendingWebFileCallback = null
+            ViewerPickerActivity.pendingWebUploadCompletedCallback = null
             false
         }
     }
@@ -950,10 +981,11 @@ object FloatingMiniApps {
         if (stagedUri != null) {
             pendingBrowserUploadImageUri = null
             filePathCallback.onReceiveValue(arrayOf(stagedUri))
+            scheduleAutoSendForManagedWindow(managedWindow)
             return true
         }
         if (managedWindow == null) {
-            return launchSystemWebFilePickerFallback(context, filePathCallback, fileChooserParams)
+            return launchSystemWebFilePickerFallback(context, null, filePathCallback, fileChooserParams)
         }
 
         // Cancel any earlier open in-app picker cleanly
@@ -970,6 +1002,9 @@ object FloatingMiniApps {
             activeInAppFileCallbacks.remove(managedWindow)
             host.findViewWithTag<View>("floating_web_file_picker")?.let { host.removeView(it) }
             filePathCallback.onReceiveValue(uris)
+            if (!uris.isNullOrEmpty()) {
+                scheduleAutoSendForManagedWindow(managedWindow)
+            }
         }
 
         val overlay = LinearLayout(context).apply {
@@ -1024,7 +1059,7 @@ object FloatingMiniApps {
                 settled = true
                 activeInAppFileCallbacks.remove(managedWindow)
                 host.removeView(overlay)
-                if (!launchSystemWebFilePickerFallback(context, filePathCallback, fileChooserParams)) {
+                if (!launchSystemWebFilePickerFallback(context, managedWindow, filePathCallback, fileChooserParams)) {
                     filePathCallback.onReceiveValue(null)
                 }
             }
@@ -2658,6 +2693,7 @@ object FloatingMiniApps {
                 cancelPendingInAppFileCallback(managed)
                 ViewerPickerActivity.pendingWebFileCallback?.onReceiveValue(null)
                 ViewerPickerActivity.pendingWebFileCallback = null
+                ViewerPickerActivity.pendingWebUploadCompletedCallback = null
                 runCatching { CookieManager.getInstance().flush() }
                 runCatching {
                     webView.stopLoading()
@@ -2809,8 +2845,9 @@ object FloatingMiniApps {
         stackNewInstance: Boolean = false
     ): FloatingWindowManager.ManagedWindow? {
         val cleanQuestion = question.trim()
+        val uniqueCutoutName = "cutout_${System.currentTimeMillis()}.png"
         val imageUri = cutoutBitmap?.let { bmp ->
-            SelectionToolbarHelper.writeCutoutToCacheUri(context, bmp, fileName = "cutout.png")
+            SelectionToolbarHelper.writeCutoutToCacheUri(context, bmp, fileName = uniqueCutoutName)
         }
         val imageBase64 = cutoutBitmap?.let { bmp ->
             encodeBitmapToPngBase64(bmp)
@@ -2839,6 +2876,144 @@ object FloatingMiniApps {
             stackNewInstance = stackNewInstance
         )
     }
+
+    private const val AUTO_SEND_WATCHER_FN_JS = """
+        window.__smartDotStartAutoSendWatcher = function() {
+            if (window.__smartDotAutoSendScheduled) return;
+            window.__smartDotAutoSendScheduled = true;
+            var startTs = Date.now();
+            var previewReadyTs = 0;
+            var sent = false;
+            var obs = null;
+            var poll = null;
+            function isVisibleAndEnabled(btn) {
+                if (!btn) return false;
+                if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+                try {
+                    var cs = window.getComputedStyle ? window.getComputedStyle(btn) : null;
+                    if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return false;
+                } catch (_) {}
+                if (btn.offsetParent === null) {
+                    try {
+                        var rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+                        if (!rect || (rect.width <= 0 && rect.height <= 0)) return false;
+                    } catch (_) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            function isPreviewUploadComplete(elapsed) {
+                var busy = document.querySelector('[role="progressbar"], [aria-label*="uploading" i], [class*="uploading" i], [class*="spinner" i]');
+                if (busy && elapsed < 3500) return false;
+                var imgs = document.querySelectorAll('img[src^="blob:"], img[src^="data:"], img[src*="googleusercontent"], [data-testid*="attachment"] img, [class*="attachment" i] img, [class*="preview" i] img, [class*="thumbnail" i] img, canvas');
+                for (var i = 0; i < imgs.length; i++) {
+                    var el = imgs[i];
+                    if (el.tagName === 'CANVAS') return true;
+                    if (el.complete && (el.naturalWidth > 0 || (el.src && (el.src.indexOf('data:') === 0 || el.src.indexOf('blob:') === 0)))) {
+                        return true;
+                    }
+                }
+                return elapsed >= 150;
+            }
+            function dispatchRealClick(btn) {
+                try {
+                    var r = btn.getBoundingClientRect ? btn.getBoundingClientRect() : { left: 0, top: 0, width: 12, height: 12 };
+                    var cx = r.left + (r.width || 12) / 2;
+                    var cy = r.top + (r.height || 12) / 2;
+                    var base = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy };
+                    if (typeof PointerEvent === 'function') {
+                        btn.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, base)));
+                    }
+                    btn.dispatchEvent(new MouseEvent('mousedown', base));
+                    if (typeof PointerEvent === 'function') {
+                        btn.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, base)));
+                    }
+                    btn.dispatchEvent(new MouseEvent('mouseup', base));
+                    btn.dispatchEvent(new MouseEvent('click', base));
+                } catch (_) {}
+                try { btn.click(); } catch (_) {}
+            }
+            function cleanupWatcher() {
+                if (poll) { clearInterval(poll); poll = null; }
+                if (obs) { try { obs.disconnect(); } catch (_) {} obs = null; }
+            }
+            function tryAutoSend() {
+                if (sent || window.__smartDotAutoSent) return true;
+                var now = Date.now();
+                var elapsed = now - startTs;
+                if (!isPreviewUploadComplete(elapsed)) return false;
+                if (!previewReadyTs) previewReadyTs = now;
+                var sendSelectors = [
+                    'button[data-testid="send-button"]',
+                    '[data-testid*="send" i]',
+                    'button[aria-label*="Send" i]',
+                    'button[aria-label*="Submit" i]',
+                    '[role="button"][aria-label*="Send" i]',
+                    '[role="button"][aria-label*="Submit" i]',
+                    'button[aria-label*="Search" i]',
+                    '[role="button"][aria-label*="Search" i]',
+                    'button[type="submit"]',
+                    'button.send-button'
+                ];
+                for (var s = 0; s < sendSelectors.length; s++) {
+                    var candidates = document.querySelectorAll(sendSelectors[s]);
+                    for (var c = 0; c < candidates.length; c++) {
+                        var submitBtn = candidates[c];
+                        if (isVisibleAndEnabled(submitBtn)) {
+                            sent = true;
+                            window.__smartDotAutoSent = true;
+                            dispatchRealClick(submitBtn);
+                            cleanupWatcher();
+                            return true;
+                        }
+                    }
+                }
+                if (elapsed >= 950) {
+                    var box2 = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea');
+                    if (box2) {
+                        sent = true;
+                        window.__smartDotAutoSent = true;
+                        box2.focus();
+                        try {
+                            box2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                            box2.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                            box2.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                        } catch (_) {}
+                        var form = box2.closest ? box2.closest('form') : null;
+                        if (form && typeof form.requestSubmit === 'function') {
+                            try { form.requestSubmit(); } catch (_) {}
+                        }
+                        cleanupWatcher();
+                        return true;
+                    }
+                }
+                return false;
+            }
+            poll = setInterval(function() {
+                if (tryAutoSend() || (Date.now() - startTs) > 8000) {
+                    cleanupWatcher();
+                }
+            }, 80);
+            try {
+                obs = new MutationObserver(function() {
+                    tryAutoSend();
+                });
+                obs.observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true });
+            } catch (_) {}
+            setTimeout(tryAutoSend, 120);
+        };
+    """
+
+    internal fun getPostUploadAutoSendScript(): String = """
+        (function() {
+            window.__smartDotAutoSent = false;
+            window.__smartDotAutoSendScheduled = false;
+            $AUTO_SEND_WATCHER_FN_JS
+            window.__smartDotStartAutoSendWatcher();
+            return 'watching';
+        })();
+    """.trimIndent()
 
     internal fun getBase64UploadAndPromptScript(base64Png: String, promptText: String): String {
         val safeBase64 = JSONObject.quote(base64Png)
@@ -2894,75 +3069,10 @@ object FloatingMiniApps {
                         box.dispatchEvent(new Event('change', { bubbles: true }));
                     }
                 }
-                if (!window.__smartDotAutoSendScheduled) {
-                    window.__smartDotAutoSendScheduled = true;
-                    var startTs = Date.now();
-                    var sent = false;
-                    var obs = null;
-                    function tryAutoSend() {
-                        if (sent || window.__smartDotAutoSent) return true;
-                        var elapsed = Date.now() - startTs;
-                        if (elapsed < 600) return false;
-                        var sendSelectors = [
-                            'button[data-testid="send-button"]',
-                            'button[aria-label*="Send" i]',
-                            'button[aria-label*="Submit" i]',
-                            'button[aria-label*="Search" i]',
-                            '[role="button"][aria-label*="Send" i]',
-                            '[role="button"][aria-label*="Submit" i]',
-                            '[role="button"][aria-label*="Search" i]',
-                            'button[type="submit"]',
-                            'button.send-button'
-                        ];
-                        for (var s = 0; s < sendSelectors.length; s++) {
-                            var candidates = document.querySelectorAll(sendSelectors[s]);
-                            for (var c = 0; c < candidates.length; c++) {
-                                var submitBtn = candidates[c];
-                                var isDisabled = submitBtn.disabled || submitBtn.getAttribute('aria-disabled') === 'true';
-                                if (!isDisabled) {
-                                    sent = true;
-                                    window.__smartDotAutoSent = true;
-                                    submitBtn.click();
-                                    return true;
-                                }
-                            }
-                        }
-                        if (elapsed >= 1200) {
-                            var box2 = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea');
-                            if (box2) {
-                                sent = true;
-                                window.__smartDotAutoSent = true;
-                                box2.focus();
-                                try {
-                                    box2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-                                    box2.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-                                    box2.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-                                } catch (_) {}
-                                var form = box2.closest ? box2.closest('form') : null;
-                                if (form && typeof form.requestSubmit === 'function') {
-                                    try { form.requestSubmit(); } catch (_) {}
-                                }
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                    var poll = setInterval(function() {
-                        if (tryAutoSend() || (Date.now() - startTs) > 6500) {
-                            clearInterval(poll);
-                            if (obs) try { obs.disconnect(); } catch (_) {}
-                        }
-                    }, 200);
-                    try {
-                        obs = new MutationObserver(function() {
-                            if (tryAutoSend()) {
-                                clearInterval(poll);
-                                obs.disconnect();
-                            }
-                        });
-                        obs.observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true });
-                    } catch (_) {}
-                }
+                window.__smartDotAutoSent = false;
+                window.__smartDotAutoSendScheduled = false;
+                $AUTO_SEND_WATCHER_FN_JS
+                window.__smartDotStartAutoSendWatcher();
                 return 'injected';
             })();
         """.trimIndent()
@@ -3052,6 +3162,9 @@ object FloatingMiniApps {
                     return 'debounced';
                 }
                 window.__smartDotLastPasteTs = now;
+                window.__smartDotAutoSent = false;
+                window.__smartDotAutoSendScheduled = false;
+                $AUTO_SEND_WATCHER_FN_JS
                 var binary = atob(b64);
                 var len = binary.length;
                 var bytes = new Uint8Array(len);
@@ -3071,6 +3184,7 @@ object FloatingMiniApps {
                     imgInput.files = dt.files;
                     imgInput.dispatchEvent(new Event('input', { bubbles: true }));
                     imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    window.__smartDotStartAutoSendWatcher();
                     return 'uploaded_via_input';
                 }
 
@@ -3090,6 +3204,7 @@ object FloatingMiniApps {
                 } finally {
                     window.__smartDotInternalPasteDispatch = false;
                 }
+                window.__smartDotStartAutoSendWatcher();
                 return dispatchedPaste ? 'pasted_event' : 'dispatched';
             })();
         """.trimIndent()
@@ -3099,6 +3214,7 @@ object FloatingMiniApps {
         (function() {
             if (window.__smartDotPasteBridgeInstalled) return;
             window.__smartDotPasteBridgeInstalled = true;
+            $AUTO_SEND_WATCHER_FN_JS
             window.__smartDotHidePasteChip = function() {
                 var chip = document.getElementById('__smartDotPasteChip');
                 if (chip && chip.parentNode) chip.parentNode.removeChild(chip);
@@ -3110,6 +3226,13 @@ object FloatingMiniApps {
                     return acc.indexOf('image') !== -1 || acc === '' || acc.indexOf('*') !== -1;
                 }) || inputs[0];
             }
+            function triggerPostImageAutoSend() {
+                window.__smartDotAutoSent = false;
+                window.__smartDotAutoSendScheduled = false;
+                if (typeof window.__smartDotStartAutoSendWatcher === 'function') {
+                    window.__smartDotStartAutoSendWatcher();
+                }
+            }
             function injectImageFileSingle(file, fallbackTarget) {
                 var dt = new DataTransfer();
                 dt.items.add(file);
@@ -3118,6 +3241,7 @@ object FloatingMiniApps {
                     imgInput.files = dt.files;
                     imgInput.dispatchEvent(new Event('input', { bubbles: true }));
                     imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    triggerPostImageAutoSend();
                     return 'uploaded_via_input';
                 }
                 window.__smartDotInternalPasteDispatch = true;
@@ -3128,6 +3252,7 @@ object FloatingMiniApps {
                 } finally {
                     window.__smartDotInternalPasteDispatch = false;
                 }
+                triggerPostImageAutoSend();
                 return 'pasted_event';
             }
             function base64ToPngFile(b64) {
@@ -3176,8 +3301,10 @@ object FloatingMiniApps {
                             imgInput.files = dt.files;
                             imgInput.dispatchEvent(new Event('input', { bubbles: true }));
                             imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                            triggerPostImageAutoSend();
                         } else {
                             window.__smartDotLastPasteTs = now;
+                            triggerPostImageAutoSend();
                         }
                         return;
                     }
@@ -3513,14 +3640,18 @@ object FloatingMiniApps {
             val prefs = context.getSharedPreferences(SelectionToolbarHelper.PREFS_NAME, Context.MODE_PRIVATE)
             var isDesktopMode = false
             var isYtAdBlockEnabled = prefs.getBoolean(PREF_YOUTUBE_ADBLOCK, true)
+            var isYtVpnEnabled = prefs.getBoolean(PREF_YOUTUBE_VPN, false)
             var pendingAutoPlay = cleanInitialQuery.isNotEmpty() && autoPlayFirstResult
             var isMiniMode = false
             var feedLoaded = false
-            val initialUrl = if (cleanInitialQuery.isNotEmpty()) {
+            fun resolveYouTubeUrl(url: String): String =
+                if (isYtVpnEnabled) wrapUrlWithWebProxy(url) else url
+            val baseInitialUrl = if (cleanInitialQuery.isNotEmpty()) {
                 "https://m.youtube.com/results?search_query=${Uri.encode(cleanInitialQuery)}"
             } else {
                 "https://m.youtube.com"
             }
+            val initialUrl = resolveYouTubeUrl(baseInitialUrl)
 
             val rootBox = FrameLayout(context).apply {
                 tag = "fw_youtube_root_container"
@@ -3579,7 +3710,7 @@ object FloatingMiniApps {
                 feedWebView.isFocusableInTouchMode = false
                 if (!feedLoaded) {
                     feedLoaded = true
-                    feedWebView.loadUrl("https://m.youtube.com")
+                    feedWebView.loadUrl(resolveYouTubeUrl("https://m.youtube.com"))
                 }
                 isMiniMode = true
                 playerContainer.isMiniMode = true
@@ -3629,7 +3760,7 @@ object FloatingMiniApps {
                 }
                 if (!feedLoaded) {
                     feedLoaded = true
-                    feedWebView.loadUrl("https://m.youtube.com")
+                    feedWebView.loadUrl(resolveYouTubeUrl("https://m.youtube.com"))
                 }
                 feedWebView.visibility = View.VISIBLE
                 playerContainer.visibility = View.GONE
@@ -3639,7 +3770,7 @@ object FloatingMiniApps {
 
             fun loadVideoInMainPlayer(videoUrl: String) {
                 expandFromMiniPlayer()
-                webView.loadUrl(videoUrl)
+                webView.loadUrl(resolveYouTubeUrl(videoUrl))
             }
 
             webView = KeepAliveWebView(context).apply {
@@ -3910,7 +4041,7 @@ object FloatingMiniApps {
                         expandFromMiniPlayer()
                         pendingAutoPlay = autoPlay
                         webView.evaluateJavascript("window.__smartDotYtAutoPlayDone = false;", null)
-                        webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
+                        webView.loadUrl(resolveYouTubeUrl("https://m.youtube.com/results?search_query=$encoded"))
                     }
                 }
             }
@@ -3921,9 +4052,12 @@ object FloatingMiniApps {
                 val miniLabel = if (isMiniMode) "⤢ Expand Player" else "▽ Mini-Player"
                 val adLabel = if (isYtAdBlockEnabled) "🛡 Ad-Block: ON" else "🛡 Ad-Block: OFF"
                 val adColor = if (isYtAdBlockEnabled) Color.parseColor("#34D399") else Color.parseColor("#94A3B8")
+                val vpnLabel = if (isYtVpnEnabled) "🔒 VPN: ON" else "🔓 VPN: OFF"
+                val vpnColor = if (isYtVpnEnabled) Color.parseColor("#38BDF8") else Color.parseColor("#94A3B8")
                 if (ytMenuInitialized) {
                     managed.updateMenuItemLabel("fw_youtube_mode_toggle", modeLabel, accentColor)
                     managed.updateMenuItemLabel("fw_youtube_adblock_toggle", adLabel, adColor)
+                    managed.updateMenuItemLabel("fw_youtube_vpn_toggle", vpnLabel, vpnColor)
                     managed.updateMenuItemLabel("fw_youtube_menu_mini_toggle", miniLabel, accentColor)
                 } else {
                     ytMenuInitialized = true
@@ -3988,6 +4122,31 @@ object FloatingMiniApps {
                                 if (feedLoaded) feedWebView.reload()
                                 refreshYtMenu()
                             },
+                            FloatingWindowManager.WindowMenuItem(
+                                id = "yt_vpn_toggle",
+                                label = vpnLabel,
+                                tag = "fw_youtube_vpn_toggle",
+                                closeOnTap = false,
+                                textColor = vpnColor
+                            ) {
+                                isYtVpnEnabled = !isYtVpnEnabled
+                                prefs.edit().putBoolean(PREF_YOUTUBE_VPN, isYtVpnEnabled).apply()
+                                val targetBase = if (isDesktopMode) "https://www.youtube.com" else "https://m.youtube.com"
+                                val curMain = webView.url?.takeIf {
+                                    it.isNotBlank() && it != "about:blank" &&
+                                        !it.contains("translate.google.com/translate") && !it.contains(".translate.goog")
+                                } ?: targetBase
+                                webView.loadUrl(resolveYouTubeUrl(curMain))
+                                if (feedLoaded) {
+                                    feedWebView.loadUrl(resolveYouTubeUrl("https://m.youtube.com"))
+                                }
+                                refreshYtMenu()
+                                Toast.makeText(
+                                    context,
+                                    if (isYtVpnEnabled) "YouTube VPN Proxy ON" else "YouTube VPN Proxy OFF",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             FloatingWindowManager.WindowMenuItem("copy_url", "📋 Copy URL", "fw_youtube_copy_url") {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("YouTube URL", webView.url ?: "https://m.youtube.com"))
@@ -4003,12 +4162,12 @@ object FloatingMiniApps {
                                 if (isDesktopMode) {
                                     webView.settings.userAgentString = DESKTOP_USER_AGENT
                                     webView.settings.useWideViewPort = true
-                                    webView.loadUrl("https://www.youtube.com")
+                                    webView.loadUrl(resolveYouTubeUrl("https://www.youtube.com"))
                                 } else {
                                     webView.settings.userAgentString = MOBILE_USER_AGENT
                                     webView.settings.domStorageEnabled = true
                                     webView.settings.useWideViewPort = true
-                                    webView.loadUrl("https://m.youtube.com")
+                                    webView.loadUrl(resolveYouTubeUrl("https://m.youtube.com"))
                                 }
                                 expandFromMiniPlayer()
                                 refreshYtMenu()
@@ -4262,7 +4421,6 @@ object FloatingMiniApps {
     }
 
     private fun releaseConflictingMicAndFocus(context: Context) {
-        runCatching { onExternalMicRequestedHook?.invoke(true) }
         runCatching {
             if (AudioRecorderHelper.isRecording) {
                 AudioRecorderHelper.stopRecording(context, showToasts = false)
@@ -4339,10 +4497,23 @@ object FloatingMiniApps {
         handler.postDelayed(runnable, 1800L)
     }
 
+    private fun buildCenteredSongBounds(context: Context): Rect {
+        val dm = context.resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        val screenW = dm.widthPixels.coerceAtLeast((360 * density).toInt())
+        val screenH = dm.heightPixels.coerceAtLeast((640 * density).toInt())
+        val compactW = (300 * density).toInt().coerceAtMost((screenW * 0.90f).toInt())
+        val compactH = (420 * density).toInt().coerceAtMost((screenH * 0.78f).toInt())
+        val left = ((screenW - compactW) / 2).coerceAtLeast(0)
+        val top = ((screenH - compactH) / 2).coerceAtLeast(0)
+        return Rect(left, top, left + compactW, top + compactH)
+    }
+
     /**
-     * Launches Google Sound Search / Music Recognition when available (releasing mic/audio-focus conflicts
-     * and routing recognized song results to Floating YouTube or Floating Google), with automatic fallback
-     * to the in-app Floating Song Listener WebView if unavailable.
+     * Launches Find Song strictly inside a compact centered floating mini-window so any underlying
+     * background app stays uninterrupted: uses freeform ActivityOptions.setLaunchBounds on Android N+
+     * devices supporting FEATURE_FREEFORM_WINDOW_MANAGEMENT, and otherwise runs SmartDot's own
+     * compact centered TYPE_APPLICATION_OVERLAY Floating Song Listener directly on top.
      */
     fun launchFindSong(
         context: Context,
@@ -4377,16 +4548,23 @@ object FloatingMiniApps {
 
         releaseConflictingMicAndFocus(context)
 
-        val googleSongIntent = createGoogleSongSearchIntent(context)
-        if (googleSongIntent != null) {
-            val started = runCatching {
-                context.startActivity(googleSongIntent)
-                true
-            }.getOrDefault(false)
-            if (started) {
-                startGoogleSongResultWatcher(context, manager, accentColor)
-                Toast.makeText(context, "Listening via Google Song Search...", Toast.LENGTH_SHORT).show()
-                return
+        val supportsFreeform = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+        if (supportsFreeform) {
+            val googleSongIntent = createGoogleSongSearchIntent(context)
+            if (googleSongIntent != null) {
+                val optionsBundle = ActivityOptions.makeBasic()
+                    .setLaunchBounds(buildCenteredSongBounds(context))
+                    .toBundle()
+                val started = runCatching {
+                    context.startActivity(googleSongIntent, optionsBundle)
+                    true
+                }.getOrDefault(false)
+                if (started) {
+                    startGoogleSongResultWatcher(context, manager, accentColor)
+                    Toast.makeText(context, "Listening in floating window...", Toast.LENGTH_SHORT).show()
+                    return
+                }
             }
         }
 
@@ -4395,9 +4573,9 @@ object FloatingMiniApps {
 
     /**
      * 100% In-App Floating Song Listener using true audio-listening WebView (AHA Music) with
-     * RESOURCE_AUDIO_CAPTURE mic permission auto-grant + waveform card. Never launches any
-     * external Google App Activity automatically; recognized song titles immediately open & auto-play
-     * in Floating YouTube or Floating Google as configured.
+     * RESOURCE_AUDIO_CAPTURE mic permission auto-grant + compact centered overlay card. Never launches
+     * any full-screen Google App Activity that pushes background apps away; recognized song titles
+     * immediately open & auto-play in Floating YouTube or Floating Google as configured.
      */
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     @JvmOverloads
@@ -4408,6 +4586,7 @@ object FloatingMiniApps {
         onRecognizedSong: ((String) -> Unit)? = null
     ): FloatingWindowManager.ManagedWindow? {
         val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        val centeredRect = buildCenteredSongBounds(context)
         return manager.openOrFocusWindow(
             windowId = "floating_song_listener",
             title = "Find Song",
@@ -4415,12 +4594,16 @@ object FloatingMiniApps {
             iconRes = android.R.drawable.ic_btn_speak_now,
             requiresTextInput = false
         ) { managed ->
-            val compactW = (300 * density).toInt().coerceAtMost((context.resources.displayMetrics.widthPixels * 0.90f).toInt())
-            val compactH = (420 * density).toInt()
+            val compactW = centeredRect.width()
+            val compactH = centeredRect.height()
             managed.layoutParams.width = compactW
             managed.layoutParams.height = compactH
+            managed.layoutParams.x = centeredRect.left
+            managed.layoutParams.y = centeredRect.top
             managed.savedBounds.width = compactW
             managed.savedBounds.height = compactH
+            managed.savedBounds.x = centeredRect.left
+            managed.savedBounds.y = centeredRect.top
             managed.rootView.post {
                 runCatching {
                     val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
@@ -4669,11 +4852,24 @@ object FloatingMiniApps {
                 }
                 setOnClickListener {
                     releaseConflictingMicAndFocus(context)
-                    val gIntent = createGoogleSongSearchIntent(context)
-                    if (gIntent != null && runCatching { context.startActivity(gIntent); true }.getOrDefault(false)) {
+                    val supportsFreeform = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+                    val gIntent = if (supportsFreeform) createGoogleSongSearchIntent(context) else null
+                    val launchedFreeform = if (supportsFreeform && gIntent != null) {
+                        val opts = ActivityOptions.makeBasic()
+                            .setLaunchBounds(buildCenteredSongBounds(context))
+                            .toBundle()
+                        runCatching {
+                            context.startActivity(gIntent, opts)
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                    if (launchedFreeform) {
                         startGoogleSongResultWatcher(context, manager, accentColor)
                     } else {
-                        Toast.makeText(context, "Google Song Search not available; using in-app listener", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Listening in floating window...", Toast.LENGTH_SHORT).show()
                         songWebView.evaluateJavascript(SONG_RECOGNIZER_JS, null)
                     }
                 }

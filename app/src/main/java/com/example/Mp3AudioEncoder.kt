@@ -68,18 +68,78 @@ object AudioGainMixer {
         }
         return out
     }
+
+    /**
+     * Mixes optional System Playback PCM (Stereo or Mono) and Microphone PCM (Stereo or Mono)
+     * into an interleaved Stereo 16-bit PCM buffer [L0, R0, L1, R1, ...], applying 200% software gain
+     * boost to System Sound with smooth tanh soft-clipping protection on both channels independently.
+     */
+    fun mixStereoPcm(
+        systemPcm: ShortArray?,
+        systemShortCount: Int,
+        systemChannels: Int,
+        micPcm: ShortArray?,
+        micShortCount: Int,
+        micChannels: Int,
+        systemGain: Float = SYSTEM_GAIN_BOOST,
+        micGain: Float = MIC_GAIN_DEFAULT
+    ): ShortArray {
+        val sysCh = if (systemChannels >= 2) 2 else 1
+        val micCh = if (micChannels >= 2) 2 else 1
+        val sysFrames = if (systemPcm != null) systemShortCount.coerceAtLeast(0) / sysCh else 0
+        val micFrames = if (micPcm != null) micShortCount.coerceAtLeast(0) / micCh else 0
+        val framePairs = max(sysFrames, micFrames)
+        if (framePairs == 0) return ShortArray(0)
+
+        val out = ShortArray(framePairs * 2)
+        val invScale = 1.0f / 32768.0f
+        for (i in 0 until framePairs) {
+            var accL = 0f
+            var accR = 0f
+            if (systemPcm != null && i < sysFrames) {
+                if (sysCh == 2) {
+                    val base = i * 2
+                    accL += (systemPcm[base].toFloat() * invScale) * systemGain
+                    accR += (systemPcm[base + 1].toFloat() * invScale) * systemGain
+                } else {
+                    val s = (systemPcm[i].toFloat() * invScale) * systemGain
+                    accL += s
+                    accR += s
+                }
+            }
+            if (micPcm != null && i < micFrames) {
+                if (micCh == 2) {
+                    val base = i * 2
+                    accL += (micPcm[base].toFloat() * invScale) * micGain
+                    accR += (micPcm[base + 1].toFloat() * invScale) * micGain
+                } else {
+                    val m = (micPcm[i].toFloat() * invScale) * micGain
+                    accL += m
+                    accR += m
+                }
+            }
+            val clippedL = softClipNormalized(accL)
+            val clippedR = softClipNormalized(accR)
+            val outIdx = i * 2
+            out[outIdx] = (clippedL * 32767.0f).roundToInt().coerceIn(-32768, 32767).toShort()
+            out[outIdx + 1] = (clippedR * 32767.0f).roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+        return out
+    }
 }
 
 /**
- * Pure-Kotlin ISO/IEC 11172-3 (MPEG-1 Layer III, Mono, 44100 Hz, 128 kbps CBR) streaming MP3 encoder.
+ * Pure-Kotlin ISO/IEC 11172-3 (MPEG-1 Layer III, Mono or Stereo, 44100 Hz, 128–192+ kbps CBR) streaming MP3 encoder.
  * Produces self-contained frames (main_data_begin = 0) so Pause/Resume produces seamless MP3 streams
  * playable directly by Android MediaPlayer, MediaCodec, ExoPlayer, and desktop media players.
  */
 class Mp3AudioEncoder(
     private val outputStream: OutputStream,
     val sampleRate: Int = 44100,
-    val bitrateKbps: Int = 128
+    val bitrateKbps: Int = 128,
+    channels: Int = 1
 ) {
+    val channels: Int = if (channels >= 2) 2 else 1
     companion object {
         const val SAMPLES_PER_FRAME = 1152
         private const val SUBBANDS = 32
@@ -207,22 +267,25 @@ class Mp3AudioEncoder(
             val brKbps = bitrates[brIdx]
             val sr = sampleRates[srIdx]
             val frameLen = (144 * brKbps * 1000) / sr + padding
+            val isMono = mode == 3
             return FrameHeaderInfo(
                 sampleRate = sr,
                 bitrateKbps = brKbps,
                 padding = padding == 1,
-                isMono = mode == 3,
-                frameSizeBytes = frameLen
+                isMono = isMono,
+                frameSizeBytes = frameLen,
+                channels = if (isMono) 1 else 2
             )
         }
 
         fun encodeSamplesToByteArray(
             samples: ShortArray,
             sampleRate: Int = 44100,
-            bitrateKbps: Int = 128
+            bitrateKbps: Int = 128,
+            channels: Int = 1
         ): ByteArray {
             val baos = ByteArrayOutputStream()
-            val encoder = Mp3AudioEncoder(baos, sampleRate, bitrateKbps)
+            val encoder = Mp3AudioEncoder(baos, sampleRate, bitrateKbps, channels)
             encoder.writePcm(samples)
             encoder.finish()
             return baos.toByteArray()
@@ -234,20 +297,26 @@ class Mp3AudioEncoder(
         val bitrateKbps: Int,
         val padding: Boolean,
         val isMono: Boolean,
-        val frameSizeBytes: Int
+        val frameSizeBytes: Int,
+        val channels: Int = if (isMono) 1 else 2
     )
 
-    private val fifo = FloatArray(512)
-    private var fifoPos = 0
+    private class ChannelFilterState {
+        val fifo = FloatArray(512)
+        var fifoPos = 0
+        val prevSubband = Array(SUBBANDS) { FloatArray(SUBBAND_SAMPLES) }
+    }
+
+    private val channelStates = Array(this.channels) { ChannelFilterState() }
     private val zBuf = FloatArray(512)
     private val yBuf = FloatArray(64)
 
-    // Previous 18 subband samples per band for overlapped 36-point MDCT
-    private val prevSubband = Array(SUBBANDS) { FloatArray(SUBBAND_SAMPLES) }
+    // Reusable per-channel scratch buffers for overlapped 36-point MDCT
     private val curSubband = Array(SUBBANDS) { FloatArray(SUBBAND_SAMPLES) }
     private val mdctIn = FloatArray(36)
 
-    private val framePcm = ShortArray(SAMPLES_PER_FRAME)
+    private val shortsPerFrame = SAMPLES_PER_FRAME * this.channels
+    private val framePcm = ShortArray(shortsPerFrame)
     private var framePcmPos = 0
 
     private var padAccumulator = 0
@@ -260,12 +329,12 @@ class Mp3AudioEncoder(
         val limit = count.coerceAtMost(samples.size)
         var idx = 0
         while (idx < limit) {
-            val needed = SAMPLES_PER_FRAME - framePcmPos
+            val needed = shortsPerFrame - framePcmPos
             val copy = min(needed, limit - idx)
             System.arraycopy(samples, idx, framePcm, framePcmPos, copy)
             framePcmPos += copy
             idx += copy
-            if (framePcmPos == SAMPLES_PER_FRAME) {
+            if (framePcmPos == shortsPerFrame) {
                 val frameBytes = encodeSingleFrame(framePcm, 0)
                 outputStream.write(frameBytes)
                 framePcmPos = 0
@@ -277,7 +346,7 @@ class Mp3AudioEncoder(
         if (finished) return
         finished = true
         if (framePcmPos > 0) {
-            for (i in framePcmPos until SAMPLES_PER_FRAME) {
+            for (i in framePcmPos until shortsPerFrame) {
                 framePcm[i] = 0
             }
             val frameBytes = encodeSingleFrame(framePcm, 0)
@@ -288,6 +357,7 @@ class Mp3AudioEncoder(
     }
 
     fun encodeSingleFrame(samples: ShortArray, offset: Int): ByteArray {
+        val chCount = channels
         val bitrateBps = bitrateKbps * 1000
         padAccumulator += (144 * bitrateBps) % sampleRate
         val paddingBit = if (padAccumulator >= sampleRate) {
@@ -297,20 +367,26 @@ class Mp3AudioEncoder(
             0
         }
         val frameSizeBytes = (144 * bitrateBps) / sampleRate + paddingBit
-        // MPEG-1 Mono: 4 bytes header + 17 bytes sideinfo = 21 bytes
-        val mainDataBytes = frameSizeBytes - 21
+        // MPEG-1: Mono has 17B side info (header+side=21B); Stereo has 32B side info (header+side=36B)
+        val sideInfoBytes = if (chCount == 2) 32 else 17
+        val headerAndSideBytes = 4 + sideInfoBytes
+        val mainDataBytes = frameSizeBytes - headerAndSideBytes
         val totalMainBits = mainDataBytes * 8
 
-        val xrGranules = Array(2) { FloatArray(576) }
+        val xrGranules = Array(2) { Array(chCount) { FloatArray(576) } }
         for (gr in 0 until 2) {
-            val grOffset = offset + gr * 576
-            computeGranuleMdct(samples, grOffset, xrGranules[gr])
+            val grOffsetShorts = offset + gr * 576 * chCount
+            for (ch in 0 until chCount) {
+                computeGranuleMdct(samples, grOffsetShorts, ch, xrGranules[gr][ch], channelStates[ch])
+            }
         }
 
-        // Split available bits fairly cleanly across both granules
-        val maxBitsPerGranule = totalMainBits / 2
+        // Split available bit budget cleanly across all (2 granules * channels) slots
+        val maxBitsPerSlot = totalMainBits / (2 * chCount)
         val packedGranules = Array(2) { gr ->
-            quantizeAndPackGranule(xrGranules[gr], maxBitsPerGranule)
+            Array(chCount) { ch ->
+                quantizeAndPackGranule(xrGranules[gr][ch], maxBitsPerSlot)
+            }
         }
 
         val frame = ByteArray(frameSizeBytes)
@@ -318,49 +394,64 @@ class Mp3AudioEncoder(
         frame[0] = 0xFF.toByte()
         frame[1] = 0xFB.toByte() // MPEG-1, Layer III, no CRC
         frame[2] = ((brIdx shl 4) or (srIdx shl 2) or (paddingBit shl 1)).toByte()
-        frame[3] = 0xC4.toByte() // Mono (3), original=1
+        frame[3] = if (chCount == 2) 0x04.toByte() else 0xC4.toByte() // Stereo (mode=0) or Mono (mode=3), original=1
 
-        // Side Info (17 bytes = 136 bits)
-        val sideWriter = BitWriter(17)
+        // Side Info (17 bytes = 136 bits for Mono; 32 bytes = 256 bits for Stereo)
+        val sideWriter = BitWriter(sideInfoBytes)
         sideWriter.writeBits(0, 9) // main_data_begin = 0
-        sideWriter.writeBits(0, 5) // private_bits = 0
-        sideWriter.writeBits(0, 4) // scfsi[0..3] = 0
+        sideWriter.writeBits(0, if (chCount == 2) 3 else 5) // private_bits
+        for (ch in 0 until chCount) {
+            sideWriter.writeBits(0, 4) // scfsi[ch][0..3] = 0
+        }
         for (gr in 0 until 2) {
-            val g = packedGranules[gr]
-            sideWriter.writeBits(g.part23Length, 12)
-            sideWriter.writeBits(g.bigValuesPairs, 9)
-            sideWriter.writeBits(g.globalGain, 8)
-            sideWriter.writeBits(g.scalefacCompress, 4)
-            sideWriter.writeBits(0, 1) // window_switching_flag = 0
-            sideWriter.writeBits(g.table0, 5)
-            sideWriter.writeBits(g.table1, 5)
-            sideWriter.writeBits(g.table2, 5)
-            sideWriter.writeBits(g.region0Count, 4)
-            sideWriter.writeBits(g.region1Count, 3)
-            sideWriter.writeBits(0, 1) // preflag = 0
-            sideWriter.writeBits(g.scalefacScale, 1)
-            sideWriter.writeBits(1, 1) // count1table_select = 1 (Table B)
+            for (ch in 0 until chCount) {
+                val g = packedGranules[gr][ch]
+                sideWriter.writeBits(g.part23Length, 12)
+                sideWriter.writeBits(g.bigValuesPairs, 9)
+                sideWriter.writeBits(g.globalGain, 8)
+                sideWriter.writeBits(g.scalefacCompress, 4)
+                sideWriter.writeBits(0, 1) // window_switching_flag = 0
+                sideWriter.writeBits(g.table0, 5)
+                sideWriter.writeBits(g.table1, 5)
+                sideWriter.writeBits(g.table2, 5)
+                sideWriter.writeBits(g.region0Count, 4)
+                sideWriter.writeBits(g.region1Count, 3)
+                sideWriter.writeBits(0, 1) // preflag = 0
+                sideWriter.writeBits(g.scalefacScale, 1)
+                sideWriter.writeBits(1, 1) // count1table_select = 1 (Table B)
+            }
         }
         val sideBytes = sideWriter.toByteArray()
-        System.arraycopy(sideBytes, 0, frame, 4, 17)
+        System.arraycopy(sideBytes, 0, frame, 4, sideInfoBytes)
 
-        // Main Data
+        // Main Data: gr 0 ch 0 (-> ch 1), then gr 1 ch 0 (-> ch 1)
         val mainWriter = BitWriter(mainDataBytes)
         for (gr in 0 until 2) {
-            mainWriter.appendWriter(packedGranules[gr].bits)
+            for (ch in 0 until chCount) {
+                mainWriter.appendWriter(packedGranules[gr][ch].bits)
+            }
         }
         val mainBytes = mainWriter.toByteArray()
-        System.arraycopy(mainBytes, 0, frame, 21, min(mainBytes.size, mainDataBytes))
+        System.arraycopy(mainBytes, 0, frame, headerAndSideBytes, min(mainBytes.size, mainDataBytes))
 
         return frame
     }
 
-    private fun computeGranuleMdct(samples: ShortArray, grOffset: Int, xrOut: FloatArray) {
+    private fun computeGranuleMdct(
+        samples: ShortArray,
+        grOffsetShorts: Int,
+        ch: Int,
+        xrOut: FloatArray,
+        state: ChannelFilterState
+    ) {
         val invScale = 1.0f / 32768.0f
+        val chCount = channels
+        val fifo = state.fifo
+        var fifoPos = state.fifoPos
         for (ss in 0 until SUBBAND_SAMPLES) {
-            val slotOffset = grOffset + ss * SUBBANDS
+            val slotOffsetShorts = grOffsetShorts + ss * SUBBANDS * chCount
             for (j in 0 until SUBBANDS) {
-                val sampleIdx = slotOffset + j
+                val sampleIdx = slotOffsetShorts + j * chCount + ch
                 val pcm = if (sampleIdx < samples.size) samples[sampleIdx].toFloat() * invScale else 0f
                 fifoPos = (fifoPos - 1) and 511
                 fifo[fifoPos] = pcm
@@ -389,10 +480,11 @@ class Mp3AudioEncoder(
                 curSubband[k][ss] = s
             }
         }
+        state.fifoPos = fifoPos
 
-        // 36-pt windowed MDCT per subband
+        // 36-pt windowed MDCT per subband using channel-independent overlap memory
         for (k in 0 until SUBBANDS) {
-            val prev = prevSubband[k]
+            val prev = state.prevSubband[k]
             val cur = curSubband[k]
             for (n in 0 until 18) {
                 mdctIn[n] = prev[n] * MDCT_WIN[n]
@@ -582,15 +674,15 @@ class Mp3AudioEncoder(
             )
         }
 
-        // First try subtracting a few steps (higher resolution) as long as we stay <= maxBits
+        // Start at high precision and step cleanly by +1 until bit budget fits
         var best = buildWithGain((baseGg - 2).coerceIn(0, 255))
         if (best.part23Length > maxBits) {
-            var gg = baseGg
+            var gg = (baseGg - 1).coerceIn(0, 255)
             while (gg <= 255) {
                 val candidate = buildWithGain(gg)
                 best = candidate
                 if (candidate.part23Length <= maxBits) break
-                gg += 2
+                gg += 1
             }
         }
         if (best.part23Length > maxBits) {

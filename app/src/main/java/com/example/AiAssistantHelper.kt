@@ -15,7 +15,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Built-in Free AI Assistant & Jarvis Pro Gemini Engine:
+ * Built-in Free AI Assistant (Ask AI) Gemini Engine:
  * - Automatically trims whitespace from the saved Gemini API key ("gemini_api_key").
  * - Uses primary endpoint gemini-3.5-flash-lite with automatic fallback to gemini-2.5-flash-lite
  *   when primary returns HTTP 404 or "no longer available".

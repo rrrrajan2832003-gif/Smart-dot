@@ -68,6 +68,11 @@ class ViewerPickerActivity : ComponentActivity() {
         }
         pendingWebFileCallback?.onReceiveValue(resultArray)
         pendingWebFileCallback = null
+        val completedCb = pendingWebUploadCompletedCallback
+        pendingWebUploadCompletedCallback = null
+        if (resultArray != null) {
+            completedCb?.invoke()
+        }
         finish()
     }
 
@@ -187,6 +192,9 @@ class ViewerPickerActivity : ComponentActivity() {
 
         @Volatile
         internal var pendingWebFileCallback: ValueCallback<Array<Uri>>? = null
+
+        @Volatile
+        internal var pendingWebUploadCompletedCallback: (() -> Unit)? = null
 
         @Volatile
         internal var pendingVoiceCallback: ((String?) -> Unit)? = null
