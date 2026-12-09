@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -37,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -889,6 +891,10 @@ class SmartDotAccessibilityService : AccessibilityService() {
         return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
+    fun openAppByName(appName: String): LauncherAppCandidate? {
+        return launchAppByName(this, appName)
+    }
+
     /**
      * Checks whether the screen is already in split-screen mode by inspecting active
      * AccessibilityWindowInfo entries (2+ app windows or a split-screen divider window).
@@ -1271,6 +1277,193 @@ class SmartDotAccessibilityService : AccessibilityService() {
 
         fun isEnabled(): Boolean {
             return instance != null && !isUserPaused
+        }
+
+        private val HINDI_APP_ALIAS_MAP = mapOf(
+            "यूट्यूब" to "youtube",
+            "यू ट्यूब" to "youtube",
+            "व्हाट्सएप" to "whatsapp",
+            "व्हाट्सअप" to "whatsapp",
+            "वॉट्सऐप" to "whatsapp",
+            "कैमरा" to "camera",
+            "क्रोम" to "chrome",
+            "गूगल क्रोम" to "chrome",
+            "गूगल" to "google",
+            "सेटिंग" to "settings",
+            "सेटिंग्स" to "settings",
+            "गैलरी" to "gallery",
+            "फोटो" to "gallery",
+            "प्ले स्टोर" to "play store",
+            "प्लेस्टोर" to "play store",
+            "कैलकुलेटर" to "calculator",
+            "इंस्टाग्राम" to "instagram",
+            "टेलीग्राम" to "telegram",
+            "फेसबुक" to "facebook",
+            "जीमेल" to "gmail",
+            "मैप्स" to "maps",
+            "नक्शा" to "maps",
+            "घड़ी" to "clock",
+            "अलार्म" to "clock",
+            "संदेश" to "messages",
+            "मैसेज" to "messages",
+            "फ़ोन" to "phone",
+            "फोन" to "phone"
+        )
+
+        private val KNOWN_PACKAGE_HINTS = mapOf(
+            "youtube" to listOf("youtube"),
+            "whatsapp" to listOf("whatsapp"),
+            "camera" to listOf("camera"),
+            "chrome" to listOf("chrome"),
+            "settings" to listOf("settings"),
+            "gallery" to listOf("gallery", "photos", "gallery3d"),
+            "play store" to listOf("vending", "playstore"),
+            "gmail" to listOf("gm", "gmail"),
+            "maps" to listOf("maps")
+        )
+
+        fun normalizeAppSearchQuery(rawQuery: String): String {
+            var q = rawQuery.trim()
+                .trimEnd('.', ',', '!', '?', '।', '"', '\'')
+                .trimStart('"', '\'')
+                .lowercase(Locale.ROOT)
+                .replace(Regex("\\s+"), " ")
+            if (q.startsWith("the ")) q = q.removePrefix("the ").trim()
+            if (q.startsWith("app ")) q = q.removePrefix("app ").trim()
+            q = q.removeSuffix(" application")
+                .removeSuffix(" app")
+                .removeSuffix(" ऐप")
+                .trim()
+            return HINDI_APP_ALIAS_MAP[q] ?: q
+        }
+
+        fun findBestMatchingAppCandidate(
+            candidates: List<LauncherAppCandidate>,
+            rawQuery: String,
+            ownPackageName: String = ""
+        ): LauncherAppCandidate? {
+            val normalizedQuery = normalizeAppSearchQuery(rawQuery)
+            if (normalizedQuery.isEmpty()) return null
+            val compactQuery = normalizedQuery.replace(" ", "")
+
+            val filtered = candidates.filter {
+                it.packageName.isNotBlank() &&
+                    it.packageName != ownPackageName &&
+                    it.label.isNotBlank()
+            }
+            if (filtered.isEmpty()) return null
+
+            // 1. Exact label match (or compact space-stripped match e.g. "playstore" == "play store")
+            filtered.firstOrNull { it.label.trim().lowercase(Locale.ROOT) == normalizedQuery }?.let { return it }
+            filtered.firstOrNull {
+                it.label.trim().lowercase(Locale.ROOT).replace(" ", "") == compactQuery
+            }?.let { return it }
+
+            // 2. Prefix match
+            filtered.firstOrNull {
+                it.label.trim().lowercase(Locale.ROOT).startsWith(normalizedQuery)
+            }?.let { return it }
+
+            // 3. Substring match on app label
+            filtered.firstOrNull {
+                it.label.trim().lowercase(Locale.ROOT).contains(normalizedQuery)
+            }?.let { return it }
+
+            // 4. Package-name hint/segment fallback (e.g. "play store" -> com.android.vending, "gallery" -> photos)
+            val packageHints = KNOWN_PACKAGE_HINTS[normalizedQuery].orEmpty() + listOf(compactQuery)
+            filtered.firstOrNull { candidate ->
+                val pkgLower = candidate.packageName.lowercase(Locale.ROOT)
+                packageHints.any { hint ->
+                    hint.length >= 2 && (pkgLower.endsWith(".$hint") || pkgLower.contains(hint))
+                }
+            }?.let { return it }
+
+            // 5. Query contains label (skipping ultra-short 1-char labels)
+            return filtered.firstOrNull {
+                val lbl = it.label.trim().lowercase(Locale.ROOT)
+                lbl.length >= 2 && normalizedQuery.contains(lbl)
+            }
+        }
+
+        fun collectLaunchableAppCandidates(context: Context): List<LauncherAppCandidate> {
+            val pm = context.packageManager
+            val seenPackages = HashMap<String, LauncherAppCandidate>()
+
+            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PackageManager.MATCH_ALL else 0
+            val resolved = runCatching { pm.queryIntentActivities(mainIntent, flags) }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrNull().orEmpty()
+
+            for (info in resolved) {
+                val pkg = info.activityInfo?.packageName?.trim().orEmpty()
+                if (pkg.isEmpty()) continue
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                if (label.isNotEmpty() && !seenPackages.containsKey(pkg)) {
+                    seenPackages[pkg] = LauncherAppCandidate(packageName = pkg, label = label)
+                }
+            }
+
+            // Secondary query across installed applications for launchers/ROMs that filter queryIntentActivities
+            val installedApps = runCatching {
+                pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            }.getOrNull().orEmpty()
+
+            for (appInfo in installedApps) {
+                val pkg = appInfo.packageName?.trim().orEmpty()
+                if (pkg.isEmpty() || seenPackages.containsKey(pkg)) continue
+                if (pm.getLaunchIntentForPackage(pkg) == null) continue
+                val label = runCatching { pm.getApplicationLabel(appInfo)?.toString()?.trim() }
+                    .getOrNull()
+                    .orEmpty()
+                if (label.isNotEmpty()) {
+                    seenPackages[pkg] = LauncherAppCandidate(packageName = pkg, label = label)
+                }
+            }
+
+            return seenPackages.values.toList()
+        }
+
+        fun launchAppByName(context: Context, rawQuery: String): LauncherAppCandidate? {
+            val pm = context.packageManager
+            val normalizedQuery = normalizeAppSearchQuery(rawQuery)
+            if (normalizedQuery.isEmpty()) return null
+
+            val candidates = collectLaunchableAppCandidates(context)
+            val best = findBestMatchingAppCandidate(
+                candidates = candidates,
+                rawQuery = normalizedQuery,
+                ownPackageName = context.packageName
+            )
+
+            if (best != null) {
+                val launchIntent = pm.getLaunchIntentForPackage(best.packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                }
+                if (launchIntent != null) {
+                    val launched = runCatching {
+                        context.startActivity(launchIntent)
+                        true
+                    }.getOrDefault(false)
+                    if (launched) return best
+                }
+            }
+
+            // Guaranteed Settings intent fallback on devices where Settings hides launcher metadata
+            if (normalizedQuery == "settings" || normalizedQuery == "setting") {
+                val settingsIntent = Intent(Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val launched = runCatching {
+                    context.startActivity(settingsIntent)
+                    true
+                }.getOrDefault(false)
+                if (launched) {
+                    return LauncherAppCandidate(packageName = "com.android.settings", label = "Settings")
+                }
+            }
+            return null
         }
 
         /**

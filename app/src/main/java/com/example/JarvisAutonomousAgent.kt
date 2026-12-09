@@ -55,8 +55,10 @@ data class SafetyCheckResult(
 
 interface JarvisAgentHost {
     fun onAgentStatusChanged(active: Boolean, statusLabel: String)
-    suspend fun speakForAgent(text: String)
+    fun showBanner(text: String, durationMs: Long = 3500L, isError: Boolean = false)
+    suspend fun speakForAgent(text: String, forceQuestionTts: Boolean = false)
     suspend fun requestManualSafetyConfirmation(reason: String): Boolean
+    fun openAppByName(appName: String): Boolean
     fun openFloatingBrowserUrl(url: String)
     fun getActiveFloatingWebView(): WebView?
 }
@@ -75,7 +77,9 @@ class JarvisAutonomousAgent {
             "pay" to Regex("\\b(?:pay|pay\\s+now|make\\s+payment)\\b", RegexOption.IGNORE_CASE)
         )
 
-        private val ALLOWED_ACTIONS = setOf("CLICK", "TYPE", "SCROLL", "OPEN_URL", "BACK", "DONE")
+        private val ALLOWED_ACTIONS = setOf(
+            "OPEN_APP", "CLICK", "TYPE", "SCROLL", "OPEN_URL", "BACK", "ANSWER", "DONE"
+        )
 
         fun detectSensitiveScreen(
             foregroundPackage: String?,
@@ -139,15 +143,17 @@ class JarvisAutonomousAgent {
                 appendLine(uiElementsSummary.ifBlank { "(none captured)" })
                 appendLine()
                 appendLine("Return ONLY strict JSON (no markdown, no explanation) with keys:")
-                appendLine("{\"action\": \"CLICK\" | \"TYPE\" | \"SCROLL\" | \"OPEN_URL\" | \"BACK\" | \"DONE\", \"target_text\": \"...\", \"input_text\": \"...\", \"speech\": \"...\"}")
+                appendLine("{\"action\": \"OPEN_APP\" | \"CLICK\" | \"TYPE\" | \"SCROLL\" | \"OPEN_URL\" | \"BACK\" | \"ANSWER\" | \"DONE\", \"target_text\": \"...\", \"input_text\": \"...\", \"speech\": \"...\"}")
                 appendLine("Rules:")
+                appendLine("- Use ANSWER with speech set to a helpful 1-2 sentence reply when the user asks a direct question (facts, definitions, advice, translations) without needing UI steps.")
+                appendLine("- Use OPEN_APP with target_text set to the Android app name (e.g. YouTube, WhatsApp, Settings, Play Store) when opening an app for a multi-step workflow.")
                 appendLine("- Use OPEN_URL with target_text set to a full https:// URL when the user wants to open a webpage or Floating Browser search.")
                 appendLine("- Use CLICK with target_text matching an interactive element's text, desc, or id.")
                 appendLine("- Use TYPE with target_text identifying the input field (or empty for currently focused field) and input_text containing what to type.")
                 appendLine("- Use SCROLL with target_text as DOWN, UP, LEFT, or RIGHT.")
                 appendLine("- Use BACK to navigate back one step.")
                 appendLine("- Use DONE when the user's goal has been fulfilled, putting a short confirmation in speech.")
-                appendLine("- Keep speech concise (under 12 words), in Hindi if the user spoke Hindi else English.")
+                appendLine("- Reply in Hindi if the user spoke Hindi else English.")
             }
         }
 
@@ -202,14 +208,15 @@ class JarvisAutonomousAgent {
     ) = coroutineScope {
         activeJob?.cancel()
         val job = launch {
-            val trimmedKey = apiKey.trim()
+            val trimmedKey = AiAssistantHelper.sanitizeApiKey(apiKey)
             if (trimmedKey.isEmpty()) {
                 host.onAgentStatusChanged(false, "")
                 val msg = if (JarvisPrefs.containsDevanagari(goal)) {
                     "कृपया पहले सेटिंग्स में Gemini API कुंजी जोड़ें।"
                 } else {
-                    "Please save your Gemini API key in Settings to use Jarvis autonomous actions."
+                    "Please save your Gemini API key in Settings first."
                 }
+                host.showBanner(msg, durationMs = 4500L, isError = true)
                 host.speakForAgent(msg)
                 return@launch
             }
@@ -230,10 +237,10 @@ class JarvisAutonomousAgent {
                     )
                     if (safety.isSensitive && !safetyApprovedForCurrentScreen) {
                         host.onAgentStatusChanged(true, "Paused for confirmation")
-                        host.speakForAgent("Sensitive payment or banking screen detected. Please confirm to proceed.")
+                        host.showBanner("Confirmation needed: ${safety.reason}", durationMs = 4000L, isError = true)
                         val approved = host.requestManualSafetyConfirmation(safety.reason)
                         if (!approved) {
-                            host.speakForAgent("Action cancelled for your safety.")
+                            host.showBanner("Action cancelled for safety.", durationMs = 2800L, isError = false)
                             break
                         }
                         safetyApprovedForCurrentScreen = true
@@ -257,8 +264,13 @@ class JarvisAutonomousAgent {
                     }
                     val rawReply = geminiResult.getOrNull()
                     if (rawReply.isNullOrBlank()) {
-                        val errMsg = geminiResult.exceptionOrNull()?.localizedMessage
-                        host.speakForAgent(errMsg?.take(80) ?: "Unable to reach Gemini right now.")
+                        val err = geminiResult.exceptionOrNull()
+                        val errDetail = err?.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: err?.javaClass?.simpleName
+                            ?: "Unknown network error"
+                        val errMsg = "Gemini error: ${errDetail.take(140)}"
+                        host.showBanner(errMsg, durationMs = 5200L, isError = true)
+                        host.speakForAgent(errMsg)
                         break
                     }
 
@@ -268,14 +280,27 @@ class JarvisAutonomousAgent {
                         continue
                     }
 
+                    if (decision.action == "ANSWER") {
+                        val answerText = decision.speech
+                            .ifBlank { decision.inputText }
+                            .ifBlank { decision.targetText }
+                            .ifBlank { "Done." }
+                        host.showBanner(answerText, durationMs = 6500L, isError = false)
+                        host.speakForAgent(answerText, forceQuestionTts = true)
+                        break
+                    }
+
                     if (decision.action == "DONE") {
                         val finalSpeech = decision.speech.ifBlank { "Done." }
+                        host.showBanner(finalSpeech, durationMs = 3600L, isError = false)
                         host.speakForAgent(finalSpeech)
                         break
                     }
 
                     val execNote = executeDecision(decision, host, context)
                     lastActionSummary = "Action=${decision.action}, Result=$execNote"
+                    val stepDisplay = decision.speech.ifBlank { execNote }
+                    host.showBanner(stepDisplay, durationMs = 2600L, isError = false)
 
                     if (decision.speech.isNotBlank()) {
                         host.speakForAgent(decision.speech)
@@ -332,6 +357,15 @@ class JarvisAutonomousAgent {
             val webView = host.getActiveFloatingWebView()
 
             when (decision.action) {
+                "OPEN_APP" -> {
+                    val target = decision.targetText.ifBlank { decision.inputText }
+                    if (target.isBlank()) return@withContext "No app name provided"
+                    if (host.openAppByName(target)) {
+                        "Opened $target"
+                    } else {
+                        "App '$target' not found"
+                    }
+                }
                 "OPEN_URL" -> {
                     val url = decision.targetText.ifBlank { decision.inputText }
                     if (url.isBlank()) return@withContext "No URL provided"

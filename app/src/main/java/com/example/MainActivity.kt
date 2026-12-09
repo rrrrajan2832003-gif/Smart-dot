@@ -1596,7 +1596,9 @@ fun SmartDotScreen(
 
         // 3.5. Jarvis Voice & Autonomous AI Agent Card
         item(key = "card_jarvis_agent") {
-            val hasSavedKey = prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "")?.isNotBlank() == true
+            var hasSavedKey by remember {
+                mutableStateOf(AiAssistantHelper.getSavedApiKey(context).isNotEmpty())
+            }
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1706,12 +1708,18 @@ fun SmartDotScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Jarvis Voice Feedback (TTS)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFE2E8F0),
-                            modifier = Modifier.weight(1f).padding(end = 12.dp)
-                        )
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Jarvis Voice Feedback (TTS)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFE2E8F0)
+                            )
+                            Text(
+                                text = "Silent by default; replies appear in a bottom pill",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
                         Switch(
                             checked = jarvisTtsEnabled,
                             onCheckedChange = { checked ->
@@ -1806,9 +1814,10 @@ fun SmartDotScreen(
                     ) {
                         Button(
                             onClick = {
-                                val cleaned = geminiApiKeyInput.trim()
+                                val cleaned = AiAssistantHelper.sanitizeApiKey(geminiApiKeyInput)
                                 prefs.edit().putString(AiAssistantHelper.PREF_GEMINI_API_KEY, cleaned).apply()
                                 geminiApiKeyInput = cleaned
+                                hasSavedKey = cleaned.isNotEmpty()
                                 Toast.makeText(
                                     context,
                                     if (cleaned.isNotEmpty()) "Gemini API key saved for Jarvis AI Brain" else "Gemini API key cleared",
@@ -1832,6 +1841,7 @@ fun SmartDotScreen(
                             OutlinedButton(
                                 onClick = {
                                     geminiApiKeyInput = ""
+                                    hasSavedKey = false
                                     prefs.edit().remove(AiAssistantHelper.PREF_GEMINI_API_KEY).apply()
                                     Toast.makeText(context, "Gemini API key removed", Toast.LENGTH_SHORT).show()
                                 },

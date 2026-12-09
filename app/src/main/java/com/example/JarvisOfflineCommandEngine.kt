@@ -358,16 +358,27 @@ object JarvisOfflineCommandEngine {
     }
 
     private fun extractOpenAppQuery(raw: String, lower: String): String? {
+        val cleanedRaw = raw.trim().trimEnd('.', ',', '!', '?', '।')
+        val cleanedLower = cleanedRaw.lowercase(Locale.ROOT)
         val prefixes = listOf("open ", "launch ", "start ", "खोलो ", "ओपन ")
         for (prefix in prefixes) {
-            if (lower.startsWith(prefix)) {
-                val target = raw.substring(prefix.length).trim()
+            if (cleanedLower.startsWith(prefix)) {
+                val target = cleanedRaw.substring(prefix.length)
+                    .trim()
+                    .removeSuffix(" app")
+                    .removeSuffix(" App")
+                    .removeSuffix(" ऐप")
+                    .trim()
                 if (target.isNotEmpty()) return target
             }
         }
         val suffixRegex = Regex("^(.+?)\\s+(?:को\\s+)?(?:खोलो|ओपन\\s*करो|चालू\\s*करो)$")
-        suffixRegex.matchEntire(raw)?.let { m ->
-            val target = m.groupValues.getOrElse(1) { "" }.trim()
+        suffixRegex.matchEntire(cleanedRaw)?.let { m ->
+            val target = m.groupValues.getOrElse(1) { "" }
+                .trim()
+                .removeSuffix(" ऐप")
+                .removeSuffix(" app")
+                .trim()
             if (target.isNotEmpty()) return target
         }
         return null
@@ -378,52 +389,14 @@ object JarvisOfflineCommandEngine {
         rawQuery: String,
         ownPackageName: String = ""
     ): LauncherAppCandidate? {
-        val q = rawQuery.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return null
-        val filtered = candidates.filter { it.packageName != ownPackageName && it.label.isNotBlank() }
-
-        // Common bilingual aliases so Hindi spoken app names resolve cleanly even with English labels
-        val normalizedQuery = when (q) {
-            "व्हाट्सएप", "व्हाट्सअप", "वॉट्सऐप" -> "whatsapp"
-            "यूट्यूब" -> "youtube"
-            "गूगल", "क्रोम" -> if (q == "क्रोम") "chrome" else "google"
-            "कैमरा" -> "camera"
-            "गैलरी", "फोटो" -> "gallery"
-            "सेटिंग्स" -> "settings"
-            "कैलकुलेटर" -> "calculator"
-            "इंस्टाग्राम" -> "instagram"
-            "टेलीग्राम" -> "telegram"
-            else -> q
-        }
-
-        filtered.firstOrNull { it.label.trim().lowercase(Locale.ROOT) == normalizedQuery }?.let { return it }
-        filtered.firstOrNull { it.label.trim().lowercase(Locale.ROOT).startsWith(normalizedQuery) }?.let { return it }
-        filtered.firstOrNull { it.label.trim().lowercase(Locale.ROOT).contains(normalizedQuery) }?.let { return it }
-        return filtered.firstOrNull { normalizedQuery.contains(it.label.trim().lowercase(Locale.ROOT)) }
+        return SmartDotAccessibilityService.findBestMatchingAppCandidate(
+            candidates = candidates,
+            rawQuery = rawQuery,
+            ownPackageName = ownPackageName
+        )
     }
 
     fun launchInstalledApp(context: Context, appQuery: String): LauncherAppCandidate? {
-        val pm = context.packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrNull().orEmpty()
-        val candidates = resolved.mapNotNull { info ->
-            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
-            LauncherAppCandidate(packageName = pkg, label = label)
-        }
-        val best = findBestMatchingLauncherCandidate(
-            candidates = candidates,
-            rawQuery = appQuery,
-            ownPackageName = context.packageName
-        ) ?: return null
-
-        val launchIntent = pm.getLaunchIntentForPackage(best.packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        } ?: return null
-
-        return runCatching {
-            context.startActivity(launchIntent)
-            best
-        }.getOrNull()
+        return SmartDotAccessibilityService.launchAppByName(context, appQuery)
     }
 }

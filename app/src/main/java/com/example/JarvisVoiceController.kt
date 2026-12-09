@@ -1,7 +1,6 @@
 package com.example
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -20,6 +19,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -67,8 +67,17 @@ class JarvisVoiceController(
         COMMAND_ACTIVE
     }
 
+    companion object {
+        private const val WAKE_RESTART_DELAY_MS = 600L
+        private const val FATAL_RESTART_DELAY_MS = 1600L
+        private const val STREAM_UNMUTE_FAILSAFE_MS = 450L
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autonomousAgent = JarvisAutonomousAgent()
+    private val audioManager: AudioManager? by lazy {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
@@ -77,12 +86,19 @@ class JarvisVoiceController(
     @Volatile private var pendingSpeechResumeCont: (() -> Unit)? = null
 
     private var listenMode: ListenMode = ListenMode.IDLE
+    private var isRecognizerListening: Boolean = false
+    private var wakeHandledInCurrentPass: Boolean = false
     private var isExternalMicBusy: Boolean = false
     private var isReleased: Boolean = false
     private var pendingWakeRestartRunnable: Runnable? = null
+    private var bannerAutoDismissRunnable: Runnable? = null
+    private var unmuteFailsafeRunnable: Runnable? = null
 
-    private var statusPillView: View? = null
-    private var statusPillText: TextView? = null
+    private var mutedNotificationStream: Boolean = false
+    private var mutedSystemStream: Boolean = false
+
+    private var bottomBannerView: View? = null
+    private var bottomBannerText: TextView? = null
     private var stopPillView: View? = null
     private var safetyDialogView: View? = null
 
@@ -111,7 +127,7 @@ class JarvisVoiceController(
                                 pendingSpeechResumeCont?.invoke()
                                 pendingSpeechResumeCont = null
                                 if (listenMode == ListenMode.IDLE) {
-                                    scheduleWakeWordRestart(350L)
+                                    scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
                                 }
                             }
                         }
@@ -123,7 +139,7 @@ class JarvisVoiceController(
                                 pendingSpeechResumeCont?.invoke()
                                 pendingSpeechResumeCont = null
                                 if (listenMode == ListenMode.IDLE) {
-                                    scheduleWakeWordRestart(500L)
+                                    scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
                                 }
                             }
                         }
@@ -153,7 +169,7 @@ class JarvisVoiceController(
         if (hidden) {
             pauseWakeWordListening()
             stopActiveCommandOrAgent()
-            hideStatusPill()
+            dismissBanner()
             hideStopPill()
             dismissSafetyDialog()
         } else {
@@ -166,7 +182,7 @@ class JarvisVoiceController(
         if (busy) {
             pauseWakeWordListening()
         } else {
-            scheduleWakeWordRestart(600L)
+            scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
         }
     }
 
@@ -175,18 +191,20 @@ class JarvisVoiceController(
         val enabled = JarvisPrefs.isWakeWordEnabled(prefs)
         if (!enabled || !hasRecordAudioPermission() || bridge.isShieldHiddenNow() || isExternalMicBusy) {
             if (listenMode == ListenMode.WAKE_WORD) {
-                stopSpeechRecognizerInternal()
+                destroySpeechRecognizerInternal()
                 listenMode = ListenMode.IDLE
-            }
-            if (!enabled || bridge.isShieldHiddenNow()) {
-                hideStatusPill()
             }
             return
         }
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         if (pm != null && !pm.isInteractive) return
 
-        if (listenMode == ListenMode.IDLE && !isTtsSpeaking && !autonomousAgent.isRunning()) {
+        // Passive wake-word runs silently with ZERO persistent floating icon on screen
+        if (listenMode == ListenMode.IDLE &&
+            !isRecognizerListening &&
+            !isTtsSpeaking &&
+            !autonomousAgent.isRunning()
+        ) {
             startSpeechRecognition(ListenMode.WAKE_WORD)
         }
     }
@@ -194,11 +212,11 @@ class JarvisVoiceController(
     fun activateInteractiveCommand() {
         if (isReleased || bridge.isShieldHiddenNow()) return
         if (!hasRecordAudioPermission()) {
-            Toast.makeText(
-                context,
-                "Grant Microphone permission to use Jarvis Voice Assistant.",
-                Toast.LENGTH_LONG
-            ).show()
+            showBanner(
+                "Grant Microphone permission in Settings for Jarvis Voice.",
+                durationMs = 3600L,
+                isError = true
+            )
             val intent = Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 putExtra(MainActivity.EXTRA_REQUEST_MIC_FOR_JARVIS, true)
@@ -207,7 +225,11 @@ class JarvisVoiceController(
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            Toast.makeText(context, "Speech recognition service is not available on this device.", Toast.LENGTH_SHORT).show()
+            showBanner(
+                "Speech recognition service is not available on this device.",
+                durationMs = 3200L,
+                isError = true
+            )
             return
         }
         FloatingAudioRecorder.let {
@@ -216,25 +238,33 @@ class JarvisVoiceController(
             }
         }
         cancelPendingWakeRestart()
-        stopSpeechRecognizerInternal()
-        showStatusPill("🎙 Listening... (EN/HI)")
-        startSpeechRecognition(ListenMode.COMMAND_ACTIVE)
+        val cancelledActiveWake = (listenMode == ListenMode.WAKE_WORD && isRecognizerListening)
+        if (cancelledActiveWake) {
+            runCatching { speechRecognizer?.cancel() }
+            isRecognizerListening = false
+            listenMode = ListenMode.IDLE
+        }
+        showBanner("🎙 Listening... (EN / HI)", durationMs = 6000L, isError = false)
+        if (cancelledActiveWake) {
+            mainHandler.postDelayed({ startSpeechRecognition(ListenMode.COMMAND_ACTIVE) }, 120L)
+        } else {
+            startSpeechRecognition(ListenMode.COMMAND_ACTIVE)
+        }
     }
 
     private fun pauseWakeWordListening() {
         cancelPendingWakeRestart()
+        restoreRecognizerStreams()
         if (listenMode == ListenMode.WAKE_WORD) {
-            stopSpeechRecognizerInternal()
+            destroySpeechRecognizerInternal()
             listenMode = ListenMode.IDLE
-        }
-        if (!autonomousAgent.isRunning()) {
-            hideStatusPill()
         }
     }
 
     private fun stopActiveCommandOrAgent() {
         cancelPendingWakeRestart()
-        stopSpeechRecognizerInternal()
+        restoreRecognizerStreams()
+        destroySpeechRecognizerInternal()
         listenMode = ListenMode.IDLE
         autonomousAgent.cancel()
         activeGoalJob?.cancel()
@@ -264,13 +294,67 @@ class JarvisVoiceController(
         mainHandler.postDelayed(runnable, delayMs)
     }
 
-    private fun stopSpeechRecognizerInternal() {
+    private fun ensureSpeechRecognizer(): SpeechRecognizer? {
+        speechRecognizer?.let { return it }
+        val created = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (created != null) {
+            created.setRecognitionListener(sharedRecognitionListener)
+            speechRecognizer = created
+        }
+        return created
+    }
+
+    private fun destroySpeechRecognizerInternal() {
+        isRecognizerListening = false
+        wakeHandledInCurrentPass = false
+        restoreRecognizerStreams()
         runCatching {
-            speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         }
         speechRecognizer = null
+    }
+
+    private fun muteRecognizerStreams() {
+        unmuteFailsafeRunnable?.let { mainHandler.removeCallbacks(it) }
+        val am = audioManager ?: return
+        runCatching {
+            if (!mutedNotificationStream && !isStreamCurrentlyMuted(am, AudioManager.STREAM_NOTIFICATION)) {
+                am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+                mutedNotificationStream = true
+            }
+        }
+        runCatching {
+            if (!mutedSystemStream && !isStreamCurrentlyMuted(am, AudioManager.STREAM_SYSTEM)) {
+                am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+                mutedSystemStream = true
+            }
+        }
+        val failsafe = Runnable { restoreRecognizerStreams() }
+        unmuteFailsafeRunnable = failsafe
+        mainHandler.postDelayed(failsafe, STREAM_UNMUTE_FAILSAFE_MS)
+    }
+
+    private fun restoreRecognizerStreams() {
+        unmuteFailsafeRunnable?.let { mainHandler.removeCallbacks(it) }
+        unmuteFailsafeRunnable = null
+        val am = audioManager ?: return
+        if (mutedNotificationStream) {
+            runCatching { am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0) }
+            mutedNotificationStream = false
+        }
+        if (mutedSystemStream) {
+            runCatching { am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0) }
+            mutedSystemStream = false
+        }
+    }
+
+    private fun isStreamCurrentlyMuted(am: AudioManager, stream: Int): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching { am.isStreamMute(stream) }.getOrDefault(false)
+        } else {
+            false
+        }
     }
 
     private fun startSpeechRecognition(mode: ListenMode) {
@@ -279,23 +363,18 @@ class JarvisVoiceController(
 
         mainHandler.post {
             if (isReleased || bridge.isShieldHiddenNow()) return@post
-            stopSpeechRecognizerInternal()
-            listenMode = mode
+            if (isRecognizerListening && listenMode == mode) return@post
 
-            if (mode == ListenMode.WAKE_WORD) {
-                showStatusPill("🎙 Hey Jarvis")
-            } else {
-                showStatusPill("🎙 Listening...")
-            }
-
-            val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+            val recognizer = ensureSpeechRecognizer()
             if (recognizer == null) {
                 listenMode = ListenMode.IDLE
-                hideStatusPill()
+                restoreRecognizerStreams()
                 return@post
             }
-            speechRecognizer = recognizer
-            recognizer.setRecognitionListener(createRecognitionListener(mode))
+
+            listenMode = mode
+            wakeHandledInCurrentPass = false
+            isRecognizerListening = true
 
             val langPref = JarvisPrefs.getVoiceLanguage(prefs)
             val localeTag = JarvisPrefs.resolveSpeechLocaleTag(langPref)
@@ -307,99 +386,120 @@ class JarvisVoiceController(
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 if (mode == ListenMode.WAKE_WORD) {
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                } else {
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
                 }
             }
+
+            muteRecognizerStreams()
             runCatching { recognizer.startListening(intent) }.onFailure { err ->
                 Log.w("JarvisVoice", "SpeechRecognizer start failed", err)
+                isRecognizerListening = false
                 listenMode = ListenMode.IDLE
-                if (mode == ListenMode.WAKE_WORD) scheduleWakeWordRestart(2500L) else hideStatusPill()
+                restoreRecognizerStreams()
+                destroySpeechRecognizerInternal()
+                if (mode == ListenMode.WAKE_WORD) {
+                    scheduleWakeWordRestart(FATAL_RESTART_DELAY_MS)
+                }
             }
         }
     }
 
-    private fun createRecognitionListener(mode: ListenMode): RecognitionListener {
-        var wakeHandledOnPartial = false
-        return object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                if (mode != ListenMode.WAKE_WORD || wakeHandledOnPartial) return
-                val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                for (candidate in partials) {
-                    val wakeMatch = JarvisPrefs.detectWakeWordAndExtractCommand(candidate)
-                    if (wakeMatch.detected && wakeMatch.trailingCommand.isEmpty()) {
-                        wakeHandledOnPartial = true
-                        stopSpeechRecognizerInternal()
-                        listenMode = ListenMode.IDLE
-                        serviceScope.launch(Dispatchers.Main) {
-                            speakAndAwaitIfEnabled("Yes?")
-                            activateInteractiveCommand()
-                        }
-                        return
-                    }
-                }
-            }
-
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                val bestText = matches.firstOrNull()?.trim().orEmpty()
-                stopSpeechRecognizerInternal()
-                listenMode = ListenMode.IDLE
-
-                if (mode == ListenMode.WAKE_WORD) {
-                    if (wakeHandledOnPartial) return
-                    val wakeMatch = matches
-                        .map { JarvisPrefs.detectWakeWordAndExtractCommand(it) }
-                        .firstOrNull { it.detected }
-                    if (wakeMatch != null) {
-                        if (wakeMatch.trailingCommand.isNotBlank()) {
-                            handleSpokenCommand(wakeMatch.trailingCommand)
-                        } else {
-                            serviceScope.launch(Dispatchers.Main) {
-                                speakAndAwaitIfEnabled("Yes?")
-                                activateInteractiveCommand()
-                            }
-                        }
-                    } else {
-                        scheduleWakeWordRestart(450L)
-                    }
-                } else {
-                    if (bestText.isNotEmpty()) {
-                        handleSpokenCommand(bestText)
-                    } else {
-                        hideStatusPill()
-                        scheduleWakeWordRestart(600L)
-                    }
-                }
-            }
-
-            override fun onError(error: Int) {
-                stopSpeechRecognizerInternal()
-                listenMode = ListenMode.IDLE
-                if (mode == ListenMode.WAKE_WORD) {
-                    val delayMs = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 450L
-                        else -> 2200L
-                    }
-                    scheduleWakeWordRestart(delayMs)
-                } else {
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        Toast.makeText(context, "Didn't catch that. Try again.", Toast.LENGTH_SHORT).show()
-                    }
-                    hideStatusPill()
-                    scheduleWakeWordRestart(700L)
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
+    private val sharedRecognitionListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+            restoreRecognizerStreams()
         }
+
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (listenMode != ListenMode.WAKE_WORD || wakeHandledInCurrentPass) return
+            val partials = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            for (candidate in partials) {
+                val wakeMatch = JarvisPrefs.detectWakeWordAndExtractCommand(candidate)
+                if (wakeMatch.detected && wakeMatch.trailingCommand.isEmpty()) {
+                    wakeHandledInCurrentPass = true
+                    isRecognizerListening = false
+                    listenMode = ListenMode.IDLE
+                    runCatching { speechRecognizer?.cancel() }
+                    mainHandler.post { activateInteractiveCommand() }
+                    return
+                }
+            }
+        }
+
+        override fun onResults(results: Bundle?) {
+            val modeAtResult = listenMode
+            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val bestText = matches.firstOrNull()?.trim().orEmpty()
+            isRecognizerListening = false
+            listenMode = ListenMode.IDLE
+            restoreRecognizerStreams()
+
+            if (modeAtResult == ListenMode.WAKE_WORD) {
+                if (wakeHandledInCurrentPass) return
+                val wakeMatch = matches
+                    .map { JarvisPrefs.detectWakeWordAndExtractCommand(it) }
+                    .firstOrNull { it.detected }
+                if (wakeMatch != null) {
+                    if (wakeMatch.trailingCommand.isNotBlank()) {
+                        handleSpokenCommand(wakeMatch.trailingCommand)
+                    } else {
+                        activateInteractiveCommand()
+                    }
+                } else {
+                    // Reuse the exact same SpeechRecognizer instance cleanly without destroy/create blinking
+                    scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
+                }
+            } else if (modeAtResult == ListenMode.COMMAND_ACTIVE) {
+                if (bestText.isNotEmpty()) {
+                    handleSpokenCommand(bestText)
+                } else {
+                    dismissBanner()
+                    scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
+                }
+            }
+        }
+
+        override fun onError(error: Int) {
+            val modeAtError = listenMode
+            isRecognizerListening = false
+            listenMode = ListenMode.IDLE
+            restoreRecognizerStreams()
+
+            val isBenignTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+
+            if (modeAtError == ListenMode.WAKE_WORD) {
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    destroySpeechRecognizerInternal()
+                    return
+                }
+                if (isBenignTimeout) {
+                    // Keep the existing recognizer alive and pause 600ms between passive scans
+                    scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
+                } else {
+                    destroySpeechRecognizerInternal()
+                    scheduleWakeWordRestart(FATAL_RESTART_DELAY_MS)
+                }
+            } else if (modeAtError == ListenMode.COMMAND_ACTIVE) {
+                if (isBenignTimeout) {
+                    showBanner("Didn't catch that. Try again.", durationMs = 2200L, isError = false)
+                } else {
+                    destroySpeechRecognizerInternal()
+                    showBanner("Mic error ($error). Try again.", durationMs = 2600L, isError = true)
+                }
+                scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
+            }
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
     private fun handleSpokenCommand(commandText: String) {
@@ -407,41 +507,45 @@ class JarvisVoiceController(
         when (parsed) {
             is JarvisParsedCommand.SystemNavigation -> {
                 val ok = SmartDotAccessibilityService.instance?.performGlobalActionFromAgent(parsed.globalAction) == true
-                if (!ok) Toast.makeText(context, "Enable SmartDot Accessibility Service.", Toast.LENGTH_SHORT).show()
-                finishInstantCommand(parsed.spokenReply)
+                val statusMsg = if (ok) parsed.spokenReply else "Enable Accessibility Service"
+                finishInstantCommand(commandText, statusMsg, isError = !ok)
             }
             is JarvisParsedCommand.SystemControl -> {
                 executeSystemControl(parsed.controlType)
-                finishInstantCommand(parsed.spokenReply)
+                finishInstantCommand(commandText, parsed.spokenReply, isError = false)
             }
             is JarvisParsedCommand.FloatingShortcut -> {
                 bridge.executeFloatingShortcut(parsed.actionId)
-                finishInstantCommand(parsed.spokenReply)
+                finishInstantCommand(commandText, parsed.spokenReply, isError = false)
             }
             is JarvisParsedCommand.OpenApp -> {
-                val launched = JarvisOfflineCommandEngine.launchInstalledApp(context, parsed.appQuery)
+                val launched = SmartDotAccessibilityService.launchAppByName(context, parsed.appQuery)
                 val msg = if (launched != null) {
-                    parsed.spokenReply
+                    if (JarvisPrefs.containsDevanagari(commandText)) {
+                        "${launched.label} खोल रहा हूँ"
+                    } else {
+                        "Opening ${launched.label}"
+                    }
                 } else if (JarvisPrefs.containsDevanagari(commandText)) {
                     "${parsed.appQuery} ऐप नहीं मिला"
                 } else {
-                    "Couldn't find ${parsed.appQuery}"
+                    "App not found: ${parsed.appQuery}"
                 }
-                finishInstantCommand(msg)
+                finishInstantCommand(commandText, msg, isError = launched == null)
             }
             is JarvisParsedCommand.ScrollDirection -> {
                 val ok = SmartDotAccessibilityService.instance?.performDirectionalScroll(parsed.direction) == true
-                if (!ok) Toast.makeText(context, "Enable SmartDot Accessibility Service.", Toast.LENGTH_SHORT).show()
-                finishInstantCommand(parsed.spokenReply)
+                val statusMsg = if (ok) parsed.spokenReply else "Enable Accessibility Service"
+                finishInstantCommand(commandText, statusMsg, isError = !ok)
             }
             is JarvisParsedCommand.ClickUiNode -> {
                 val ok = SmartDotAccessibilityService.instance?.clickNodeByText(parsed.targetQuery) == true
-                val msg = if (ok) parsed.spokenReply else "Couldn't find button ${parsed.targetQuery}"
-                finishInstantCommand(msg)
+                val msg = if (ok) parsed.spokenReply else "Button not found: ${parsed.targetQuery}"
+                finishInstantCommand(commandText, msg, isError = !ok)
             }
             is JarvisParsedCommand.RequiresAutonomousAgent -> {
-                val apiKey = prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "")?.trim().orEmpty()
-                showStatusPill("🧠 Jarvis: ${parsed.goal.take(26)}")
+                val apiKey = AiAssistantHelper.getSavedApiKey(context)
+                showBanner("🧠 \"${parsed.goal.take(40)}\" — Thinking...", durationMs = 15000L, isError = false)
                 showStopPill()
                 activeGoalJob?.cancel()
                 activeGoalJob = serviceScope.launch {
@@ -453,24 +557,23 @@ class JarvisVoiceController(
                     )
                     withContext(Dispatchers.Main) {
                         hideStopPill()
-                        hideStatusPill()
-                        scheduleWakeWordRestart(650L)
+                        scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
                     }
                 }
             }
         }
     }
 
-    private fun finishInstantCommand(replySpeech: String) {
+    private fun finishInstantCommand(recognizedText: String, replyText: String, isError: Boolean) {
         serviceScope.launch(Dispatchers.Main) {
-            speakAndAwaitIfEnabled(replySpeech)
-            hideStatusPill()
-            scheduleWakeWordRestart(550L)
+            showBanner("🎙 \"${recognizedText.take(36)}\" → $replyText", durationMs = 3000L, isError = isError)
+            speakAndAwaitIfEnabled(replyText, forceQuestionTts = false)
+            scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
         }
     }
 
     private fun executeSystemControl(type: JarvisSystemControlType) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val am = audioManager
         when (type) {
             JarvisSystemControlType.TAKE_SCREENSHOT -> bridge.takeScreenshotFromJarvis()
             JarvisSystemControlType.LOCK_SCREEN -> bridge.lockScreenFromJarvis()
@@ -487,15 +590,9 @@ class JarvisVoiceController(
                 am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
             }
             JarvisSystemControlType.VOLUME_PANEL -> bridge.openVolumePanelFromJarvis()
-            JarvisSystemControlType.MEDIA_PLAY_PAUSE -> {
-                dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            }
-            JarvisSystemControlType.MEDIA_NEXT -> {
-                dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
-            }
-            JarvisSystemControlType.MEDIA_PREVIOUS -> {
-                dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            }
+            JarvisSystemControlType.MEDIA_PLAY_PAUSE -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            JarvisSystemControlType.MEDIA_NEXT -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_NEXT)
+            JarvisSystemControlType.MEDIA_PREVIOUS -> dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         }
     }
 
@@ -509,8 +606,9 @@ class JarvisVoiceController(
         }
     }
 
-    private suspend fun speakAndAwaitIfEnabled(text: String) {
-        if (text.isBlank() || !JarvisPrefs.isTtsFeedbackEnabled(prefs) || !isTtsReady) return
+    private suspend fun speakAndAwaitIfEnabled(text: String, forceQuestionTts: Boolean) {
+        val shouldSpeak = JarvisPrefs.isTtsFeedbackEnabled(prefs) || forceQuestionTts
+        if (text.isBlank() || !shouldSpeak || !isTtsReady) return
         val tts = textToSpeech ?: return
         pauseWakeWordListening()
         withContext(Dispatchers.Main) {
@@ -542,19 +640,85 @@ class JarvisVoiceController(
     override fun onAgentStatusChanged(active: Boolean, statusLabel: String) {
         mainHandler.post {
             if (active && !bridge.isShieldHiddenNow()) {
-                showStatusPill("🧠 Jarvis: $statusLabel")
+                if (statusLabel.isNotBlank()) {
+                    showBanner("🧠 Jarvis: $statusLabel", durationMs = 12000L, isError = false)
+                }
                 showStopPill()
             } else {
                 hideStopPill()
-                if (!JarvisPrefs.isWakeWordEnabled(prefs)) {
-                    hideStatusPill()
-                }
             }
         }
     }
 
-    override suspend fun speakForAgent(text: String) {
-        speakAndAwaitIfEnabled(text)
+    override fun showBanner(text: String, durationMs: Long, isError: Boolean) {
+        if (isReleased || bridge.isShieldHiddenNow() || text.isBlank()) return
+        mainHandler.post {
+            if (isReleased || bridge.isShieldHiddenNow()) return@post
+            bannerAutoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+
+            val accent = if (isError) Color.parseColor("#EF4444") else bridge.getAccentColorNow()
+            val textColor = if (isError) Color.parseColor("#FECACA") else Color.parseColor("#F8FAFC")
+
+            val existingView = bottomBannerView
+            val existingText = bottomBannerText
+            if (existingView != null && existingView.isAttachedToWindow && existingText != null) {
+                existingText.text = text
+                existingText.setTextColor(textColor)
+                (existingView.background as? GradientDrawable)?.setStroke(dp(1f), accent)
+                existingView.visibility = View.VISIBLE
+            } else {
+                val tv = TextView(context).apply {
+                    tag = "jarvis_bottom_banner_text"
+                    this.text = text
+                    textSize = 12.5f
+                    maxLines = 4
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextColor(textColor)
+                    setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+                }
+                val container = LinearLayout(context).apply {
+                    tag = "jarvis_bottom_banner"
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(18f).toFloat()
+                        setColor(Color.parseColor("#EB0F172A"))
+                        setStroke(dp(1f), accent)
+                    }
+                    addView(tv)
+                    setOnClickListener { dismissBanner() }
+                }
+                val maxBannerWidth = (context.resources.displayMetrics.widthPixels * 0.88f).toInt()
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    overlayType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    y = dp(64f)
+                }
+                tv.maxWidth = maxBannerWidth
+                runCatching {
+                    container.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    windowManager.addView(container, lp)
+                    bottomBannerView = container
+                    bottomBannerText = tv
+                }
+            }
+
+            if (durationMs > 0L) {
+                val dismissTask = Runnable { dismissBanner() }
+                bannerAutoDismissRunnable = dismissTask
+                mainHandler.postDelayed(dismissTask, durationMs)
+            }
+        }
+    }
+
+    override suspend fun speakForAgent(text: String, forceQuestionTts: Boolean) {
+        speakAndAwaitIfEnabled(text, forceQuestionTts = forceQuestionTts)
     }
 
     override suspend fun requestManualSafetyConfirmation(reason: String): Boolean {
@@ -567,6 +731,10 @@ class JarvisVoiceController(
         }
     }
 
+    override fun openAppByName(appName: String): Boolean {
+        return SmartDotAccessibilityService.launchAppByName(context, appName) != null
+    }
+
     override fun openFloatingBrowserUrl(url: String) {
         bridge.openFloatingBrowserUrlFromJarvis(url)
     }
@@ -575,7 +743,7 @@ class JarvisVoiceController(
         return bridge.getActiveFloatingWebViewForJarvis()
     }
 
-    // ---- Floating Overlay Pills & Safety Confirmation ----
+    // ---- Floating Overlay Banners & Safety Confirmation ----
 
     private fun overlayType(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -588,68 +756,15 @@ class JarvisVoiceController(
 
     private fun dp(value: Float): Int = (value * context.resources.displayMetrics.density).toInt()
 
-    private fun showStatusPill(label: String) {
-        if (isReleased || bridge.isShieldHiddenNow()) return
+    private fun dismissBanner() {
+        bannerAutoDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        bannerAutoDismissRunnable = null
         mainHandler.post {
-            if (isReleased || bridge.isShieldHiddenNow()) return@post
-            val existingText = statusPillText
-            val existingView = statusPillView
-            if (existingView != null && existingView.isAttachedToWindow && existingText != null) {
-                existingText.text = label
-                existingView.visibility = View.VISIBLE
-                return@post
-            }
-            val accent = bridge.getAccentColorNow()
-            val tv = TextView(context).apply {
-                tag = "jarvis_status_pill_text"
-                text = label
-                textSize = 11.5f
-                setTextColor(Color.WHITE)
-                setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
-            }
-            val container = LinearLayout(context).apply {
-                tag = "jarvis_status_pill"
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(18f).toFloat()
-                    setColor(Color.parseColor("#E60F172A"))
-                    setStroke(dp(1f), accent)
-                }
-                addView(tv)
-                setOnClickListener {
-                    if (!autonomousAgent.isRunning()) {
-                        activateInteractiveCommand()
-                    }
-                }
-            }
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = dp(42f)
-            }
-            runCatching {
-                container.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                windowManager.addView(container, lp)
-                statusPillView = container
-                statusPillText = tv
-            }
-        }
-    }
-
-    private fun hideStatusPill() {
-        mainHandler.post {
-            statusPillView?.let { v ->
+            bottomBannerView?.let { v ->
                 if (v.isAttachedToWindow) runCatching { windowManager.removeView(v) }
             }
-            statusPillView = null
-            statusPillText = null
+            bottomBannerView = null
+            bottomBannerText = null
         }
     }
 
@@ -676,8 +791,8 @@ class JarvisVoiceController(
                 }
                 setOnClickListener {
                     stopActiveCommandOrAgent()
-                    Toast.makeText(context, "Jarvis stopped", Toast.LENGTH_SHORT).show()
-                    scheduleWakeWordRestart(600L)
+                    showBanner("Jarvis stopped", durationMs = 2000L, isError = false)
+                    scheduleWakeWordRestart(WAKE_RESTART_DELAY_MS)
                 }
             }
             val lp = WindowManager.LayoutParams(
@@ -688,7 +803,7 @@ class JarvisVoiceController(
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = dp(76f)
+                y = dp(118f)
             }
             runCatching {
                 pill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -796,7 +911,8 @@ class JarvisVoiceController(
     fun release() {
         isReleased = true
         stopActiveCommandOrAgent()
-        hideStatusPill()
+        dismissBanner()
+        restoreRecognizerStreams()
         runCatching { textToSpeech?.stop() }
         runCatching { textToSpeech?.shutdown() }
         textToSpeech = null

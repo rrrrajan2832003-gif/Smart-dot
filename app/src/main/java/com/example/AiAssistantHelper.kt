@@ -28,13 +28,29 @@ object AiAssistantHelper {
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun sanitizeApiKey(rawKey: String?): String {
+        return rawKey?.trim()?.replace(Regex("\\s+"), "") ?: ""
     }
 
     fun getSavedApiKey(context: Context): String {
         val prefs = context.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
-        return prefs.getString(PREF_GEMINI_API_KEY, "")?.trim() ?: ""
+        return sanitizeApiKey(prefs.getString(PREF_GEMINI_API_KEY, ""))
+    }
+
+    fun formatHttpError(statusCode: Int, responseBody: String): String {
+        val parsedMsg = runCatching {
+            JSONObject(responseBody).optJSONObject("error")?.optString("message")?.trim()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+        return if (parsedMsg != null) {
+            "HTTP $statusCode: $parsedMsg"
+        } else {
+            "HTTP $statusCode"
+        }
     }
 
     fun collectVisibleScreenText(): String {
@@ -83,12 +99,13 @@ object AiAssistantHelper {
         prompt: String,
         endpointOverride: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is empty"))
         }
         return@withContext runCatching {
             val baseUrl = endpointOverride ?: GEMINI_ENDPOINT
-            val url = "$baseUrl?key=$apiKey"
+            val url = "$baseUrl?key=$cleanKey"
             val bodyJson = buildGeminiRequestBody(prompt)
             val requestBody = bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType())
             val request = Request.Builder()
@@ -99,13 +116,10 @@ object AiAssistantHelper {
             client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val errorMsg = runCatching {
-                        JSONObject(raw).optJSONObject("error")?.optString("message")
-                    }.getOrNull()
-                    throw IllegalStateException(errorMsg ?: "HTTP ${response.code}")
+                    throw IllegalStateException(formatHttpError(response.code, raw))
                 }
                 parseGeminiResponseText(raw)
-                    ?: throw IllegalStateException("Empty AI response")
+                    ?: throw IllegalStateException("Empty AI response (HTTP ${response.code})")
             }
         }
     }

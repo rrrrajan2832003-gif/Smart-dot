@@ -42,7 +42,7 @@ object JarvisPrefs {
     }
 
     fun isTtsFeedbackEnabled(prefs: SharedPreferences): Boolean {
-        return prefs.getBoolean(PREF_TTS_FEEDBACK_ENABLED, true)
+        return prefs.getBoolean(PREF_TTS_FEEDBACK_ENABLED, false)
     }
 
     fun setTtsFeedbackEnabled(prefs: SharedPreferences, enabled: Boolean) {

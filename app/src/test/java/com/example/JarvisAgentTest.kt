@@ -62,15 +62,15 @@ class JarvisAgentTest {
 
         assertFalse(JarvisPrefs.isWakeWordEnabled(prefs))
         assertEquals(JarvisPrefs.LANG_AUTO, JarvisPrefs.getVoiceLanguage(prefs))
-        assertTrue(JarvisPrefs.isTtsFeedbackEnabled(prefs))
+        assertFalse(JarvisPrefs.isTtsFeedbackEnabled(prefs))
 
         JarvisPrefs.setWakeWordEnabled(prefs, true)
         JarvisPrefs.setVoiceLanguage(prefs, JarvisPrefs.LANG_HI_IN)
-        JarvisPrefs.setTtsFeedbackEnabled(prefs, false)
+        JarvisPrefs.setTtsFeedbackEnabled(prefs, true)
 
         assertTrue(JarvisPrefs.isWakeWordEnabled(prefs))
         assertEquals(JarvisPrefs.LANG_HI_IN, JarvisPrefs.getVoiceLanguage(prefs))
-        assertFalse(JarvisPrefs.isTtsFeedbackEnabled(prefs))
+        assertTrue(JarvisPrefs.isTtsFeedbackEnabled(prefs))
 
         val plainWake = JarvisPrefs.detectWakeWordAndExtractCommand("Hey Jarvis")
         assertTrue(plainWake.detected)
@@ -134,14 +134,18 @@ class JarvisAgentTest {
 
     @Test
     fun `offline engine resolves installed apps including Hindi aliases and escalates multi-step goals`() {
-        val openApp = JarvisOfflineCommandEngine.parseCommand("Open WhatsApp")
+        val openApp = JarvisOfflineCommandEngine.parseCommand("Open WhatsApp app.")
         assertTrue(openApp is JarvisParsedCommand.OpenApp)
         assertEquals("WhatsApp", (openApp as JarvisParsedCommand.OpenApp).appQuery)
 
         val apps = listOf(
             LauncherAppCandidate("com.example", "Smart Shortcuts"),
             LauncherAppCandidate("com.whatsapp", "WhatsApp"),
-            LauncherAppCandidate("com.google.android.youtube", "YouTube")
+            LauncherAppCandidate("com.google.android.youtube", "YouTube"),
+            LauncherAppCandidate("com.android.settings", "Settings"),
+            LauncherAppCandidate("com.android.vending", "Google Play Store"),
+            LauncherAppCandidate("com.android.chrome", "Chrome"),
+            LauncherAppCandidate("com.google.android.apps.photos", "Photos")
         )
         val hiMatch = JarvisOfflineCommandEngine.findBestMatchingLauncherCandidate(
             candidates = apps,
@@ -150,6 +154,19 @@ class JarvisAgentTest {
         )
         assertNotNull(hiMatch)
         assertEquals("com.whatsapp", hiMatch!!.packageName)
+
+        assertEquals(
+            "com.android.settings",
+            SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "सेटिंग", "com.example")?.packageName
+        )
+        assertEquals(
+            "com.android.vending",
+            SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "प्ले स्टोर", "com.example")?.packageName
+        )
+        assertEquals(
+            "com.google.android.apps.photos",
+            SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "गैलरी", "com.example")?.packageName
+        )
 
         val complex1 = JarvisOfflineCommandEngine.parseCommand("Open YouTube and play lofi songs")
         assertTrue(complex1 is JarvisParsedCommand.RequiresAutonomousAgent)
@@ -182,6 +199,18 @@ class JarvisAgentTest {
         assertEquals("TYPE", parsedType!!.action)
         assertEquals("user@example.com", parsedType.inputText)
 
+        val openAppJson = """{"action":"OPEN_APP","target_text":"YouTube","input_text":"","speech":"Opening YouTube"}"""
+        val parsedOpenApp = JarvisAutonomousAgent.parseAgentDecisionJson(openAppJson)
+        assertNotNull(parsedOpenApp)
+        assertEquals("OPEN_APP", parsedOpenApp!!.action)
+        assertEquals("YouTube", parsedOpenApp.targetText)
+
+        val answerJson = """{"action":"ANSWER","target_text":"","input_text":"","speech":"The capital of India is New Delhi."}"""
+        val parsedAnswer = JarvisAutonomousAgent.parseAgentDecisionJson(answerJson)
+        assertNotNull(parsedAnswer)
+        assertEquals("ANSWER", parsedAnswer!!.action)
+        assertEquals("The capital of India is New Delhi.", parsedAnswer.speech)
+
         assertNull(JarvisAutonomousAgent.parseAgentDecisionJson("""{"action":"DROP_DB"}"""))
 
         val bankingResult = JarvisAutonomousAgent.detectSensitiveScreen(
@@ -202,6 +231,19 @@ class JarvisAgentTest {
             currentUrl = "https://en.wikipedia.org/wiki/Solar_System"
         )
         assertFalse(safeResult.isSensitive)
+    }
+
+    @Test
+    fun `ai assistant helper trims api key whitespace and formats explicit http errors`() {
+        assertEquals("AIzaTestKey123", AiAssistantHelper.sanitizeApiKey("  AIza Test\nKey123 \t "))
+        assertEquals(
+            "HTTP 400: API key not valid.",
+            AiAssistantHelper.formatHttpError(
+                400,
+                """{"error":{"code":400,"message":"API key not valid."}}"""
+            )
+        )
+        assertEquals("HTTP 503", AiAssistantHelper.formatHttpError(503, ""))
     }
 
     @Test
