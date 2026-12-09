@@ -159,6 +159,7 @@ val ACTION_LIST = listOf(
     AvailableAction("realme_smart_sidebar", "Realme Smart Sidebar", "System Shortcuts", "Trigger built-in Realme / ColorOS Smart Sidebar"),
     AvailableAction("open_app_drawer", "Open App Drawer", "System Shortcuts", "Open installed launcher app drawer"),
     AvailableAction("voice_assistant", "Voice Assistant", "System Shortcuts", "Activate Google Voice Assistant"),
+    AvailableAction("jarvis_voice", "Jarvis Voice Assistant", "System Shortcuts", "Hands-free bilingual voice commands & autonomous multi-step AI agent"),
     AvailableAction("about_app", "About App", "System Shortcuts", "Open local Floating Shortcuts About and Developer suite"),
 
     // Device & Media Controls
@@ -268,6 +269,7 @@ fun resolveShortcutShortLabel(actionId: String, prefs: SharedPreferences? = null
         "realme_smart_sidebar" -> "Smart Sidebar"
         "open_app_drawer" -> "Drawer"
         "voice_assistant" -> "Assistant"
+        "jarvis_voice" -> "Jarvis"
         "about_app" -> "About"
         "flashlight" -> "Torch"
         "audio_record" -> "MP3 Recorder"

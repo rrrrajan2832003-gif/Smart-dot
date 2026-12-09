@@ -79,6 +79,8 @@ import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -89,6 +91,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        const val EXTRA_REQUEST_MIC_FOR_JARVIS = "extra_request_mic_for_jarvis"
+    }
 
     private var hasOverlayPermissionState = mutableStateOf(false)
     private var hasNotificationPermissionState = mutableStateOf(false)
@@ -143,10 +149,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val requestJarvisMicLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            Toast.makeText(this, "Microphone granted for Jarvis Voice Assistant", Toast.LENGTH_SHORT).show()
+            if (FloatingService.isRunning) {
+                ContextCompat.startForegroundService(
+                    this,
+                    Intent(this, FloatingService::class.java).apply {
+                        putExtra(FloatingService.EXTRA_RECORD_WITH_AUDIO, true)
+                    }
+                )
+            }
+        } else {
+            Toast.makeText(this, "Microphone permission is required for Jarvis voice control.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestMissingMediaPermissionsOnLaunch()
+
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_FOR_JARVIS, false) == true &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { requestJarvisMicLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        }
 
         // Handle incoming tab selection (e.g. settings vs about_app shortcut)
         activeTabState.value = intent?.getStringExtra("open_tab") ?: "settings"
@@ -280,6 +310,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         activeTabState.value = intent.getStringExtra("open_tab") ?: "settings"
+        if (intent.getBooleanExtra(EXTRA_REQUEST_MIC_FOR_JARVIS, false) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { requestJarvisMicLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        }
     }
 
     private fun triggerAccessibilityPermission() {
@@ -461,6 +496,18 @@ fun SmartDotScreen(
     var driveStatus by remember { mutableStateOf(NotesBackupManager.getStatus(context)) }
     var driveStatusMessage by remember { mutableStateOf<String?>(null) }
 
+    // Jarvis Voice & Autonomous AI Agent state
+    var jarvisWakeWordEnabled by remember { mutableStateOf(JarvisPrefs.isWakeWordEnabled(prefs)) }
+    var jarvisVoiceLang by remember { mutableStateOf(JarvisPrefs.getVoiceLanguage(prefs)) }
+    var jarvisTtsEnabled by remember { mutableStateOf(JarvisPrefs.isTtsFeedbackEnabled(prefs)) }
+    var geminiApiKeyInput by remember { mutableStateOf(prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "") ?: "") }
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     var shortcutIds by remember { mutableStateOf(getShortcutsList(prefs)) }
 
     // Text Copy Toolbar & Presets state
@@ -610,6 +657,30 @@ fun SmartDotScreen(
                 setPackage(context.packageName)
             }
             context.sendBroadcast(intent)
+        }
+    }
+
+    val jarvisMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        if (granted) {
+            jarvisWakeWordEnabled = true
+            JarvisPrefs.setWakeWordEnabled(prefs, true)
+            if (FloatingService.isRunning) {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, FloatingService::class.java).apply {
+                        putExtra(FloatingService.EXTRA_RECORD_WITH_AUDIO, true)
+                    }
+                )
+            }
+            updateServiceStyle()
+            Toast.makeText(context, "\"Hey Jarvis\" wake-word enabled", Toast.LENGTH_SHORT).show()
+        } else {
+            jarvisWakeWordEnabled = false
+            JarvisPrefs.setWakeWordEnabled(prefs, false)
+            Toast.makeText(context, "Microphone permission is required for \"Hey Jarvis\"", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1521,6 +1592,262 @@ fun SmartDotScreen(
                 }
             }
         }
+        }
+
+        // 3.5. Jarvis Voice & Autonomous AI Agent Card
+        item(key = "card_jarvis_agent") {
+            val hasSavedKey = prefs.getString(AiAssistantHelper.PREF_GEMINI_API_KEY, "")?.isNotBlank() == true
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
+                    .testTag("jarvis_agent_card"),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Jarvis Voice & AI Agent",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF8FAFC)
+                        )
+                        Surface(
+                            color = activeAccent.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = if (hasSavedKey) "AI + Offline" else "Offline Ready",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = activeAccent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Hands-free bilingual commands (English & Hindi). Assign \"Jarvis Voice Assistant\" to any gesture or enable \"Hey Jarvis\" wake word.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF94A3B8),
+                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "\"Hey Jarvis\" Wake-Word Listener",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF8FAFC)
+                            )
+                            Text(
+                                text = if (hasMicPermission) "Low-power continuous listening when screen is on" else "Requires Microphone permission",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = jarvisWakeWordEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked) {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    hasMicPermission = granted
+                                    if (granted) {
+                                        jarvisWakeWordEnabled = true
+                                        JarvisPrefs.setWakeWordEnabled(prefs, true)
+                                        if (FloatingService.isRunning) {
+                                            ContextCompat.startForegroundService(
+                                                context,
+                                                Intent(context, FloatingService::class.java).apply {
+                                                    putExtra(FloatingService.EXTRA_RECORD_WITH_AUDIO, true)
+                                                }
+                                            )
+                                        }
+                                        updateServiceStyle()
+                                    } else {
+                                        jarvisMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                } else {
+                                    jarvisWakeWordEnabled = false
+                                    JarvisPrefs.setWakeWordEnabled(prefs, false)
+                                    updateServiceStyle()
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = activeAccent
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("switch_jarvis_wake_word")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Jarvis Voice Feedback (TTS)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFE2E8F0),
+                            modifier = Modifier.weight(1f).padding(end = 12.dp)
+                        )
+                        Switch(
+                            checked = jarvisTtsEnabled,
+                            onCheckedChange = { checked ->
+                                jarvisTtsEnabled = checked
+                                JarvisPrefs.setTtsFeedbackEnabled(prefs, checked)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = activeAccent
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("switch_jarvis_tts")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Voice & Response Language",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF94A3B8),
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            Triple(JarvisPrefs.LANG_AUTO, "Auto (EN+HI)", "chip_jarvis_lang_auto"),
+                            Triple(JarvisPrefs.LANG_EN_IN, "English", "chip_jarvis_lang_en"),
+                            Triple(JarvisPrefs.LANG_HI_IN, "Hindi (हिन्दी)", "chip_jarvis_lang_hi")
+                        ).forEach { (code, label, tagName) ->
+                            val selected = jarvisVoiceLang == code
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    jarvisVoiceLang = code
+                                    JarvisPrefs.setVoiceLanguage(prefs, code)
+                                    updateServiceStyle()
+                                },
+                                label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = activeAccent,
+                                    selectedLabelColor = Color.Black,
+                                    containerColor = Color(0xFF0F172A),
+                                    labelColor = Color(0xFFCBD5E1)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(tagName)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = geminiApiKeyInput,
+                        onValueChange = { geminiApiKeyInput = it },
+                        label = { Text("Jarvis AI Brain (Gemini API Key)", fontSize = 12.sp) },
+                        placeholder = { Text("Paste Gemini API key for autonomous actions", fontSize = 12.sp) },
+                        singleLine = true,
+                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showGeminiKey = !showGeminiKey },
+                                modifier = Modifier.testTag("toggle_jarvis_key_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showGeminiKey) "Hide API Key" else "Show API Key",
+                                    tint = Color(0xFF94A3B8)
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = activeAccent,
+                            unfocusedBorderColor = Color(0xFF334155),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedLabelColor = activeAccent,
+                            unfocusedLabelColor = Color(0xFF94A3B8)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_jarvis_gemini_key")
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val cleaned = geminiApiKeyInput.trim()
+                                prefs.edit().putString(AiAssistantHelper.PREF_GEMINI_API_KEY, cleaned).apply()
+                                geminiApiKeyInput = cleaned
+                                Toast.makeText(
+                                    context,
+                                    if (cleaned.isNotEmpty()) "Gemini API key saved for Jarvis AI Brain" else "Gemini API key cleared",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = activeAccent,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_jarvis_gemini_key")
+                        ) {
+                            Text("Save API Key", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+
+                        if (geminiApiKeyInput.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    geminiApiKeyInput = ""
+                                    prefs.edit().remove(AiAssistantHelper.PREF_GEMINI_API_KEY).apply()
+                                    Toast.makeText(context, "Gemini API key removed", Toast.LENGTH_SHORT).show()
+                                },
+                                border = BorderStroke(1.dp, Color(0xFF475569)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFCBD5E1)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("clear_jarvis_gemini_key")
+                            ) {
+                                Text("Clear", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 4. Smart Hardware, AI Assistant Key & Persistence Card

@@ -109,6 +109,9 @@ object FloatingMiniApps {
     const val PREF_YOUTUBE_ADBLOCK = "floating_youtube_adblock_enabled"
     private const val META_AI_URL = "https://www.meta.ai"
 
+    @Volatile
+    var onExternalMicRequestedHook: ((Boolean) -> Unit)? = null
+
     internal const val META_AI_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
     private const val MOBILE_USER_AGENT =
@@ -4259,6 +4262,7 @@ object FloatingMiniApps {
     }
 
     private fun releaseConflictingMicAndFocus(context: Context) {
+        runCatching { onExternalMicRequestedHook?.invoke(true) }
         runCatching {
             if (AudioRecorderHelper.isRecording) {
                 AudioRecorderHelper.stopRecording(context, showToasts = false)

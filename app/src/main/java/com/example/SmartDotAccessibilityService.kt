@@ -20,6 +20,7 @@ import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -691,6 +692,201 @@ class SmartDotAccessibilityService : AccessibilityService() {
 
     private fun safeRootInActiveWindow(): AccessibilityNodeInfo? {
         return activeRootTestHook ?: runCatching { rootInActiveWindow }.getOrNull()
+    }
+
+    fun performGlobalBackFromAgent(): Boolean {
+        return performGlobalActionFromAgent(GLOBAL_ACTION_BACK)
+    }
+
+    fun performGlobalActionFromAgent(action: Int): Boolean {
+        if (isUserPaused) return false
+        return dispatchGlobalAction(action)
+    }
+
+    fun extractInteractiveUiNodes(maxNodes: Int = 40): List<AgentUiElement> {
+        val root = safeRootInActiveWindow() ?: return emptyList()
+        val out = ArrayList<AgentUiElement>(maxNodes)
+        val seen = HashSet<String>()
+        collectAgentNodesRecursive(root, out, seen, maxNodes, depth = 0)
+        return out
+    }
+
+    private fun collectAgentNodesRecursive(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AgentUiElement>,
+        seen: MutableSet<String>,
+        maxNodes: Int,
+        depth: Int
+    ) {
+        if (out.size >= maxNodes || depth > 28) return
+        if (!node.isVisibleToUser) return
+
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val id = node.viewIdResourceName?.trim().orEmpty()
+        val isClickable = node.isClickable
+        val isEditable = node.isEditable
+        val isScrollable = node.isScrollable
+
+        if (isClickable || isEditable || isScrollable || text.isNotEmpty() || desc.isNotEmpty()) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                val key = "$text|$desc|$id|${rect.left},${rect.top},${rect.right},${rect.bottom}"
+                if (seen.add(key)) {
+                    out.add(
+                        AgentUiElement(
+                            text = text,
+                            contentDescription = desc,
+                            viewId = id,
+                            className = node.className?.toString().orEmpty().substringAfterLast('.'),
+                            isClickable = isClickable,
+                            isEditable = isEditable,
+                            isScrollable = isScrollable,
+                            boundsText = "[${rect.centerX()},${rect.centerY()}]"
+                        )
+                    )
+                }
+            }
+        }
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (out.size >= maxNodes) break
+            val child = node.getChild(i) ?: continue
+            collectAgentNodesRecursive(child, out, seen, maxNodes, depth + 1)
+            @Suppress("DEPRECATION")
+            runCatching { child.recycle() }
+        }
+    }
+
+    fun clickNodeByText(query: String): Boolean {
+        val clean = query.trim().lowercase()
+        if (clean.isEmpty()) return false
+        val root = safeRootInActiveWindow() ?: return false
+
+        val matches = ArrayList<Pair<Int, AccessibilityNodeInfo>>()
+        findMatchingNodesRecursive(root, clean, matches, depth = 0)
+        val sorted = matches.sortedBy { it.first }
+        for ((_, node) in sorted) {
+            var cur: AccessibilityNodeInfo? = node
+            var hop = 0
+            while (cur != null && hop < 5) {
+                if (cur.isClickable && runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+                    return true
+                }
+                cur = runCatching { cur.parent }.getOrNull()
+                hop++
+            }
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0 && performTapAt(rect.centerX().toFloat(), rect.centerY().toFloat())) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findMatchingNodesRecursive(
+        node: AccessibilityNodeInfo,
+        lowerQuery: String,
+        out: MutableList<Pair<Int, AccessibilityNodeInfo>>,
+        depth: Int
+    ) {
+        if (depth > 28) return
+        if (!node.isVisibleToUser) return
+
+        val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+        val id = node.viewIdResourceName?.substringAfterLast('/')?.trim()?.lowercase().orEmpty()
+
+        val score = when {
+            text == lowerQuery || desc == lowerQuery -> 0
+            text.startsWith(lowerQuery) || desc.startsWith(lowerQuery) -> 1
+            text.contains(lowerQuery) || desc.contains(lowerQuery) || id.contains(lowerQuery) -> 2
+            else -> -1
+        }
+        if (score >= 0) {
+            out.add(score to node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findMatchingNodesRecursive(child, lowerQuery, out, depth + 1)
+        }
+    }
+
+    fun setTextOnNode(targetText: String?, inputText: String): Boolean {
+        val root = safeRootInActiveWindow() ?: return false
+        val query = targetText?.trim()?.lowercase().orEmpty()
+        val editable = findBestEditableNode(root, query, depth = 0)
+            ?: findFirstFocusedEditableNode(root)
+            ?: return false
+
+        runCatching { editable.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        runCatching { editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, inputText)
+        }
+        return runCatching {
+            editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }.getOrDefault(false)
+    }
+
+    private fun findBestEditableNode(
+        node: AccessibilityNodeInfo,
+        lowerQuery: String,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        if (depth > 25 || !node.isVisibleToUser) return null
+        if (node.isEditable) {
+            if (lowerQuery.isEmpty()) return node
+            val text = node.text?.toString()?.lowercase().orEmpty()
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()?.lowercase().orEmpty()
+            } else ""
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val id = node.viewIdResourceName?.lowercase().orEmpty()
+            if (text.contains(lowerQuery) || hint.contains(lowerQuery) || desc.contains(lowerQuery) || id.contains(lowerQuery)) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val hit = findBestEditableNode(child, lowerQuery, depth + 1)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    fun performDirectionalScroll(direction: String): Boolean {
+        if (isUserPaused) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.coerceAtLeast(360)
+        val h = dm.heightPixels.coerceAtLeast(640)
+        val path = Path()
+        when (direction.trim().uppercase()) {
+            "UP" -> {
+                path.moveTo(w * 0.5f, h * 0.28f)
+                path.lineTo(w * 0.5f, h * 0.76f)
+            }
+            "LEFT" -> {
+                path.moveTo(w * 0.82f, h * 0.5f)
+                path.lineTo(w * 0.18f, h * 0.5f)
+            }
+            "RIGHT" -> {
+                path.moveTo(w * 0.18f, h * 0.5f)
+                path.lineTo(w * 0.82f, h * 0.5f)
+            }
+            else -> { // DOWN
+                path.moveTo(w * 0.5f, h * 0.76f)
+                path.lineTo(w * 0.5f, h * 0.28f)
+            }
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 340L))
+            .build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
     /**

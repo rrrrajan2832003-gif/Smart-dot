@@ -221,6 +221,18 @@ class FloatingWindowManager(
         return "${baseId}_$index"
     }
 
+    fun getTopMostVisibleWebView(): WebView? {
+        if (isShieldHidden) return null
+        val snapshot = activeWindows.values.toList().asReversed()
+        for (win in snapshot) {
+            if (win.isMinimized || win.isRemovedForShield) continue
+            if (win.rootView.visibility != View.VISIBLE) continue
+            val hit = findVisibleWebView(win.contentHost)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     fun openOrFocusWindow(
         windowId: String,

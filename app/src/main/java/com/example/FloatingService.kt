@@ -160,6 +160,7 @@ class FloatingService : Service() {
     // Multi-window floating mini-apps manager
     private var floatingWindowManager: FloatingWindowManager? = null
     private var proToolsOverlayManager: ProToolsOverlayManager? = null
+    private var jarvisVoiceController: JarvisVoiceController? = null
     private var isShieldHidden = false
 
     // Pre-warmed cached WebViews for instant zero-loading open of Floating Browser & Google AI Mode
@@ -223,13 +224,16 @@ class FloatingService : Service() {
                 Intent.ACTION_SCREEN_ON -> {
                     reRegisterShakeSensor()
                     shakeDetector?.suppressFor(3000L)
+                    jarvisVoiceController?.onScreenPowerChanged(true)
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     shakeDetector?.suppressFor(3000L)
+                    jarvisVoiceController?.syncWakeWordState()
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     reRegisterShakeSensor()
                     shakeDetector?.reset()
+                    jarvisVoiceController?.onScreenPowerChanged(false)
                 }
             }
         }
@@ -324,11 +328,50 @@ class FloatingService : Service() {
         SmartDotAccessibilityService.onAccessibilityConnectionChangedListener = { connected ->
             Handler(Looper.getMainLooper()).post {
                 syncShakeTorchListener()
-                if (connected && screenRecorderManager?.isRecording != true) {
+                if (connected && screenRecorderManager?.isRecording != true && !JarvisPrefs.isWakeWordEnabled(prefs)) {
                     clearIdleForegroundNotification()
                 }
             }
         }
+        FloatingMiniApps.onExternalMicRequestedHook = { busy ->
+            jarvisVoiceController?.onExternalMicRequested(busy)
+        }
+        jarvisVoiceController = JarvisVoiceController(
+            context = this,
+            windowManager = windowManager,
+            prefs = prefs,
+            serviceScope = serviceScope,
+            bridge = object : JarvisServiceBridge {
+                override fun isShieldHiddenNow(): Boolean = isShieldHidden
+                override fun getAccentColorNow(): Int = getConfiguredAccentColor()
+                override fun executeFloatingShortcut(actionId: String) = executeAction(actionId)
+                override fun toggleOrSetTorch(mode: Boolean?) {
+                    if (mode == null) toggleFlashlight() else setFlashlightEnabled(mode)
+                }
+                override fun takeScreenshotFromJarvis() = triggerScreenshot()
+                override fun lockScreenFromJarvis() = executeAction("lock_screen")
+                override fun openVolumePanelFromJarvis() = executeAction("volume_panel")
+                override fun openFloatingBrowserUrlFromJarvis(url: String) {
+                    val incognito = FloatingMiniApps.isBrowserIncognitoEnabled(this@FloatingService)
+                    val rawCached = if (incognito) null else getOrCreateCachedBrowserWebView()
+                    val canReuseCached = rawCached != null && rawCached.parent == null
+                    FloatingMiniApps.openFloatingBrowser(
+                        context = this@FloatingService,
+                        manager = getOrCreateFloatingWindowManager(),
+                        accentColor = getConfiguredAccentColor(),
+                        initialUrl = url,
+                        navigateIfOpen = true,
+                        prewarmedWebView = if (canReuseCached) rawCached else null,
+                        retainCachedWebView = canReuseCached,
+                        skipInitialReload = false,
+                        stackNewInstance = false
+                    )
+                }
+                override fun getActiveFloatingWebViewForJarvis(): WebView? {
+                    return floatingWindowManager?.getTopMostVisibleWebView()
+                }
+            }
+        ).also { it.initialize() }
     }
 
     private fun clearIdleForegroundNotification() {
@@ -425,7 +468,12 @@ class FloatingService : Service() {
             }
         }
 
-        val isRecordingActive = canStartProjectionFgs || (screenRecorderManager?.isRecording == true) || isAudioCaptureActive
+        val hasMicPermForWake = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val wakeWordNeedsMicFgs = JarvisPrefs.isWakeWordEnabled(prefs) && hasMicPermForWake
+        val isRecordingActive = canStartProjectionFgs || (screenRecorderManager?.isRecording == true) || isAudioCaptureActive || wakeWordNeedsMicFgs
         if (isRecordingActive || !a11yActive) {
             try {
                 val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -436,11 +484,7 @@ class FloatingService : Service() {
                     ) {
                         computed = computed or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                     }
-                    val hasMicPerm = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (hasMicPerm && (withAudioExtra || (isAudioCaptureActive && FloatingAudioRecorder.isMicEnabled))) {
+                    if (hasMicPermForWake && (withAudioExtra || wakeWordNeedsMicFgs || (isAudioCaptureActive && FloatingAudioRecorder.isMicEnabled))) {
                         computed = computed or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     }
                     computed
@@ -457,6 +501,7 @@ class FloatingService : Service() {
         } else {
             clearIdleForegroundNotification()
         }
+        jarvisVoiceController?.syncWakeWordState()
 
         if (intent?.action == ACTION_MUSIC_PLAY_PAUSE) {
             FloatingGalleryMusicHelper.toggleBackgroundPlayPause()
@@ -1585,6 +1630,7 @@ class FloatingService : Service() {
             "realme_smart_sidebar" -> R.drawable.ic_floating_window
             "open_app_drawer" -> R.drawable.ic_tab_apps
             "voice_assistant" -> android.R.drawable.ic_btn_speak_now
+            "jarvis_voice" -> android.R.drawable.ic_btn_speak_now
             "about_app" -> android.R.drawable.ic_menu_info_details
             "clock" -> android.R.drawable.ic_menu_today
             "contacts" -> android.R.drawable.ic_menu_my_calendar
@@ -1646,6 +1692,23 @@ class FloatingService : Service() {
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(this, "Torch control error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun setFlashlightEnabled(desiredOn: Boolean) {
+        val cameraManager = getSystemService(Context.CAMERA_SERVICE) as? android.hardware.camera2.CameraManager ?: return
+        try {
+            val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                runCatching {
+                    cameraManager.getCameraCharacteristics(id)
+                        .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }.getOrDefault(false)
+            } ?: cameraManager.cameraIdList.firstOrNull() ?: return
+            isFlashlightOn = desiredOn
+            cameraManager.setTorchMode(cameraId, desiredOn)
+            Toast.makeText(this, if (desiredOn) "Flashlight ON" else "Flashlight OFF", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
@@ -1840,6 +1903,7 @@ class FloatingService : Service() {
 
     private fun setBankingShieldHidden(hidden: Boolean) {
         isShieldHidden = hidden
+        jarvisVoiceController?.onBankingShieldChanged(hidden)
         if (hidden) {
             if (activePopupWindow?.isShowing == true) {
                 activePopupWindow?.dismiss()
@@ -2434,6 +2498,10 @@ class FloatingService : Service() {
                     }
                 }
                 "voice_assistant" -> triggerVoiceAssistant()
+                "jarvis_voice" -> {
+                    activePopupWindow?.dismiss()
+                    jarvisVoiceController?.activateInteractiveCommand()
+                }
                 "flashlight" -> toggleFlashlight()
                 "wifi" -> triggerOneTapQuickTileToggle(QuickTileAutomation.QuickTileTarget.WIFI)
                 "mobile_data" -> triggerOneTapQuickTileToggle(QuickTileAutomation.QuickTileTarget.MOBILE_DATA)
@@ -3880,6 +3948,7 @@ class FloatingService : Service() {
             manager = getOrCreateFloatingWindowManager(),
             accentColor = getConfiguredAccentColor(),
             onEnsureFgsForAudio = { needsProjection, needsMic ->
+                jarvisVoiceController?.onExternalMicRequested(needsMic)
                 ensureAudioRecorderForeground(needsProjection, needsMic)
             }
         )
@@ -4796,6 +4865,7 @@ class FloatingService : Service() {
         }
         setupSidebarWidget()
         syncShakeTorchListener()
+        jarvisVoiceController?.syncWakeWordState()
     }
 
     private fun buildSidebarPillBackground(
@@ -5154,6 +5224,9 @@ class FloatingService : Service() {
         cachedGoogleAiWebView = null
         proToolsOverlayManager?.releaseAll()
         proToolsOverlayManager = null
+        FloatingMiniApps.onExternalMicRequestedHook = null
+        jarvisVoiceController?.release()
+        jarvisVoiceController = null
 
         try {
             clipboardManager.removePrimaryClipChangedListener(clipListener)
