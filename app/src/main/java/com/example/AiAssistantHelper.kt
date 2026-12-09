@@ -11,25 +11,30 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Built-in Free AI Assistant helper:
- * - If user enters their own free Google Gemini API key in Settings ("gemini_api_key"),
- *   calls Gemini REST API directly via OkHttp for instant Ask AI & Screen Summary.
- * - If empty, opens Google Gemini or ChatGPT app / free web interface as fallback.
+ * Built-in Free AI Assistant & Jarvis Pro Gemini Engine:
+ * - Automatically trims whitespace from the saved Gemini API key ("gemini_api_key").
+ * - Uses primary endpoint gemini-3.5-flash-lite with automatic fallback to gemini-2.5-flash-lite
+ *   when primary returns HTTP 404 or "no longer available".
+ * - Enforces 15-second timeouts on Dispatchers.IO and safe markdown-stripped JSON extraction.
  */
 object AiAssistantHelper {
 
     const val PREF_GEMINI_API_KEY = "gemini_api_key"
-    private const val GEMINI_ENDPOINT =
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    const val GEMINI_PRIMARY_ENDPOINT =
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+    const val GEMINI_FALLBACK_ENDPOINT =
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent"
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
             .build()
     }
 
@@ -51,6 +56,29 @@ object AiAssistantHelper {
         } else {
             "HTTP $statusCode"
         }
+    }
+
+    fun shouldRetryWithFallback(statusCode: Int, responseBody: String): Boolean {
+        if (statusCode == 404) return true
+        val lower = responseBody.lowercase(Locale.ROOT)
+        return lower.contains("no longer available") ||
+            lower.contains("not found for api version") ||
+            lower.contains("model is not supported")
+    }
+
+    fun extractJsonObjectSlice(rawResponse: String): String? {
+        var cleaned = rawResponse.trim()
+        if (cleaned.isEmpty()) return null
+
+        val fenceRegex = Regex("```(?:json|JSON)?\\s*([\\s\\S]*?)```")
+        fenceRegex.find(cleaned)?.let { match ->
+            cleaned = match.groupValues.getOrElse(1) { cleaned }.trim()
+        }
+
+        val startIdx = cleaned.indexOf('{')
+        val endIdx = cleaned.lastIndexOf('}')
+        if (startIdx < 0 || endIdx <= startIdx) return null
+        return cleaned.substring(startIdx, endIdx + 1)
     }
 
     fun collectVisibleScreenText(): String {
@@ -94,33 +122,53 @@ object AiAssistantHelper {
         }.getOrNull()
     }
 
+    private fun executeSingleEndpoint(baseUrl: String, cleanKey: String, bodyJson: String): Pair<Int, String> {
+        val url = "$baseUrl?key=$cleanKey"
+        val requestBody = bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url(url)
+            .post(requestBody)
+            .build()
+        client.newCall(request).execute().use { response ->
+            return response.code to response.body?.string().orEmpty()
+        }
+    }
+
     suspend fun queryGemini(
         apiKey: String,
         prompt: String,
-        endpointOverride: String? = null
+        endpointOverride: String? = null,
+        fallbackEndpointOverride: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
         if (cleanKey.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is empty"))
         }
         return@withContext runCatching {
-            val baseUrl = endpointOverride ?: GEMINI_ENDPOINT
-            val url = "$baseUrl?key=$cleanKey"
+            val primaryBase = endpointOverride ?: GEMINI_PRIMARY_ENDPOINT
+            val fallbackBase = fallbackEndpointOverride
+                ?: if (endpointOverride == null) GEMINI_FALLBACK_ENDPOINT else null
             val bodyJson = buildGeminiRequestBody(prompt)
-            val requestBody = bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder()
-                .url(url)
-                .post(requestBody)
-                .build()
 
-            client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw IllegalStateException(formatHttpError(response.code, raw))
-                }
-                parseGeminiResponseText(raw)
-                    ?: throw IllegalStateException("Empty AI response (HTTP ${response.code})")
+            val (primaryCode, primaryBody) = executeSingleEndpoint(primaryBase, cleanKey, bodyJson)
+            if (primaryCode in 200..299) {
+                return@runCatching parseGeminiResponseText(primaryBody)
+                    ?: throw IllegalStateException("Empty AI response (HTTP $primaryCode)")
             }
+
+            if (fallbackBase != null &&
+                fallbackBase != primaryBase &&
+                shouldRetryWithFallback(primaryCode, primaryBody)
+            ) {
+                val (fallbackCode, fallbackBody) = executeSingleEndpoint(fallbackBase, cleanKey, bodyJson)
+                if (fallbackCode in 200..299) {
+                    return@runCatching parseGeminiResponseText(fallbackBody)
+                        ?: throw IllegalStateException("Empty AI response (HTTP $fallbackCode)")
+                }
+                throw IllegalStateException(formatHttpError(fallbackCode, fallbackBody))
+            }
+
+            throw IllegalStateException(formatHttpError(primaryCode, primaryBody))
         }
     }
 

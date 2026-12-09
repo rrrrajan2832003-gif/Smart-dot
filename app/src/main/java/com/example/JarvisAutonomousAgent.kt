@@ -3,7 +3,6 @@ package com.example
 import android.content.Context
 import android.webkit.WebView
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -26,18 +25,17 @@ data class AgentUiElement(
     val isScrollable: Boolean = false,
     val boundsText: String = ""
 ) {
-    fun summaryLine(): String {
-        val parts = mutableListOf<String>()
-        if (text.isNotBlank()) parts.add("text=\"${text.take(60)}\"")
-        if (contentDescription.isNotBlank() && contentDescription != text) {
-            parts.add("desc=\"${contentDescription.take(50)}\"")
+    fun toJsonObject(): JSONObject {
+        return JSONObject().apply {
+            if (text.isNotBlank()) put("text", text.take(65))
+            if (contentDescription.isNotBlank() && contentDescription != text) {
+                put("contentDescription", contentDescription.take(55))
+            }
+            if (className.isNotBlank()) put("className", className)
+            if (isEditable) put("isEditable", true)
+            if (isClickable) put("isClickable", true)
+            if (boundsText.isNotBlank()) put("bounds", boundsText)
         }
-        if (viewId.isNotBlank()) parts.add("id=\"${viewId.substringAfterLast('/')}\"")
-        if (isEditable) parts.add("EDITABLE")
-        if (isClickable) parts.add("CLICKABLE")
-        if (isScrollable) parts.add("SCROLLABLE")
-        if (boundsText.isNotBlank()) parts.add(boundsText)
-        return parts.joinToString(" | ")
     }
 }
 
@@ -55,18 +53,23 @@ data class SafetyCheckResult(
 
 interface JarvisAgentHost {
     fun onAgentStatusChanged(active: Boolean, statusLabel: String)
-    fun showBanner(text: String, durationMs: Long = 3500L, isError: Boolean = false)
-    suspend fun speakForAgent(text: String, forceQuestionTts: Boolean = false)
-    suspend fun requestManualSafetyConfirmation(reason: String): Boolean
+    fun updateHud(
+        recognizedText: String,
+        statusText: String,
+        isCompleted: Boolean = false,
+        isError: Boolean = false,
+        autoDismissDelayMs: Long = 2500L
+    )
+    suspend fun speakForAgent(text: String)
     fun openAppByName(appName: String): Boolean
-    fun openFloatingBrowserUrl(url: String)
+    fun openFloatingBrowserUrl(url: String): Boolean
     fun getActiveFloatingWebView(): WebView?
 }
 
 class JarvisAutonomousAgent {
     companion object {
-        const val MAX_STEPS = 10
-        const val STEP_DELAY_MS = 1500L
+        const val MAX_STEPS = 8
+        const val STEP_DELAY_MS = 1400L
 
         private val SENSITIVE_PHRASE_PATTERNS = listOf(
             "buy now" to Regex("\\bbuy\\s+now\\b", RegexOption.IGNORE_CASE),
@@ -74,11 +77,21 @@ class JarvisAutonomousAgent {
             "transfer" to Regex("\\btransfer\\b", RegexOption.IGNORE_CASE),
             "upi" to Regex("\\bupi\\b", RegexOption.IGNORE_CASE),
             "pin" to Regex("\\b(?:enter\\s+pin|upi\\s+pin|mpin|atm\\s+pin|pin)\\b", RegexOption.IGNORE_CASE),
-            "pay" to Regex("\\b(?:pay|pay\\s+now|make\\s+payment)\\b", RegexOption.IGNORE_CASE)
+            "pay" to Regex("\\b(?:pay|pay\\s+now|make\\s+payment)\\b", RegexOption.IGNORE_CASE),
+            "भुगतान" to Regex("भुगतान")
         )
 
         private val ALLOWED_ACTIONS = setOf(
-            "OPEN_APP", "CLICK", "TYPE", "SCROLL", "OPEN_URL", "BACK", "ANSWER", "DONE"
+            "OPEN_APP",
+            "OPEN_URL",
+            "CLICK",
+            "TYPE_AND_SUBMIT",
+            "TYPE",
+            "SCROLL",
+            "BACK",
+            "SPEAK_ONLY",
+            "ANSWER",
+            "DONE"
         )
 
         fun detectSensitiveScreen(
@@ -112,7 +125,7 @@ class JarvisAutonomousAgent {
                 if (regex.containsMatchIn(combined)) {
                     return SafetyCheckResult(
                         isSensitive = true,
-                        reason = "Sensitive transaction keyword detected: \"$keyword\""
+                        reason = "Payment keyword detected: \"$keyword\""
                     )
                 }
             }
@@ -125,67 +138,64 @@ class JarvisAutonomousAgent {
             maxSteps: Int,
             foregroundPackage: String,
             currentUrl: String?,
-            uiElementsSummary: String,
-            lastActionSummary: String?
+            uiNodesJson: String,
+            visibleScreenText: String,
+            stepHistory: List<String>
         ): String {
             return buildString {
-                appendLine("You are Jarvis, an Android UI & Web autonomous action agent.")
+                appendLine("You are Jarvis Pro, an Android Accessibility & Web Autonomous Agent.")
                 appendLine("User Goal: \"$goal\"")
                 appendLine("Step: ${stepIndex + 1} of $maxSteps")
                 appendLine("Foreground App Package: ${foregroundPackage.ifBlank { "unknown" }}")
                 if (!currentUrl.isNullOrBlank()) {
                     appendLine("Active Floating Browser URL: $currentUrl")
                 }
-                if (!lastActionSummary.isNullOrBlank()) {
-                    appendLine("Previous Action Result: $lastActionSummary")
+                if (stepHistory.isNotEmpty()) {
+                    appendLine("Step History:")
+                    stepHistory.takeLast(5).forEachIndexed { i, item ->
+                        appendLine("  ${i + 1}. $item")
+                    }
                 }
-                appendLine("Visible Interactive UI / DOM Elements:")
-                appendLine(uiElementsSummary.ifBlank { "(none captured)" })
+                appendLine("Visible Interactive UI / DOM Nodes (JSON):")
+                appendLine(uiNodesJson.ifBlank { "[]" })
+                if (visibleScreenText.isNotBlank()) {
+                    appendLine("Visible Screen Text Extract:")
+                    appendLine(visibleScreenText.take(2500))
+                }
                 appendLine()
-                appendLine("Return ONLY strict JSON (no markdown, no explanation) with keys:")
-                appendLine("{\"action\": \"OPEN_APP\" | \"CLICK\" | \"TYPE\" | \"SCROLL\" | \"OPEN_URL\" | \"BACK\" | \"ANSWER\" | \"DONE\", \"target_text\": \"...\", \"input_text\": \"...\", \"speech\": \"...\"}")
+                appendLine("Return ONLY strict JSON (no extra commentary) using this schema:")
+                appendLine("{\"action\": \"OPEN_APP\" | \"OPEN_URL\" | \"CLICK\" | \"TYPE_AND_SUBMIT\" | \"SCROLL\" | \"BACK\" | \"SPEAK_ONLY\" | \"DONE\", \"target\": \"...\", \"text\": \"...\", \"reply\": \"...\"}")
                 appendLine("Rules:")
-                appendLine("- Use ANSWER with speech set to a helpful 1-2 sentence reply when the user asks a direct question (facts, definitions, advice, translations) without needing UI steps.")
-                appendLine("- Use OPEN_APP with target_text set to the Android app name (e.g. YouTube, WhatsApp, Settings, Play Store) when opening an app for a multi-step workflow.")
-                appendLine("- Use OPEN_URL with target_text set to a full https:// URL when the user wants to open a webpage or Floating Browser search.")
-                appendLine("- Use CLICK with target_text matching an interactive element's text, desc, or id.")
-                appendLine("- Use TYPE with target_text identifying the input field (or empty for currently focused field) and input_text containing what to type.")
-                appendLine("- Use SCROLL with target_text as DOWN, UP, LEFT, or RIGHT.")
-                appendLine("- Use BACK to navigate back one step.")
-                appendLine("- Use DONE when the user's goal has been fulfilled, putting a short confirmation in speech.")
-                appendLine("- Reply in Hindi if the user spoke Hindi else English.")
+                appendLine("- Use SPEAK_ONLY with reply containing a concise 1-2 sentence answer/summary when answering a direct question or summarizing the screen.")
+                appendLine("- Use OPEN_APP with target set to the Android app name (e.g. YouTube, Amazon, WhatsApp) when launching an app.")
+                appendLine("- Use OPEN_URL with target set to a complete https:// URL to open a webpage or Floating Browser search (e.g. https://www.google.com/search?q=...).")
+                appendLine("- Use CLICK with target matching an element's text or contentDescription.")
+                appendLine("- Use TYPE_AND_SUBMIT with target identifying the search/input box (or empty for active field) and text containing what to type and submit.")
+                appendLine("- Use SCROLL with target set to DOWN, UP, LEFT, or RIGHT.")
+                appendLine("- Use BACK to navigate back.")
+                appendLine("- Use DONE when the task is complete, putting a short status summary in reply.")
+                appendLine("- Match the user's language (Hindi or English) in reply.")
             }
         }
 
         fun parseAgentDecisionJson(rawResponse: String): AgentStepDecision? {
-            var cleaned = rawResponse.trim()
-            if (cleaned.isEmpty()) return null
-
-            if (cleaned.startsWith("```")) {
-                cleaned = cleaned
-                    .removePrefix("```json")
-                    .removePrefix("```JSON")
-                    .removePrefix("```")
-                    .trim()
-                if (cleaned.endsWith("```")) {
-                    cleaned = cleaned.removeSuffix("```").trim()
-                }
-            }
-
-            val startIdx = cleaned.indexOf('{')
-            val endIdx = cleaned.lastIndexOf('}')
-            if (startIdx < 0 || endIdx <= startIdx) return null
-            val jsonSlice = cleaned.substring(startIdx, endIdx + 1)
-
+            val jsonSlice = AiAssistantHelper.extractJsonObjectSlice(rawResponse) ?: return null
             val obj = runCatching { JSONObject(jsonSlice) }.getOrNull() ?: return null
             val action = obj.optString("action", "").trim().uppercase(Locale.ROOT)
             if (!ALLOWED_ACTIONS.contains(action)) return null
 
+            val target = obj.optString("target", "").trim()
+                .ifBlank { obj.optString("target_text", "").trim() }
+            val text = obj.optString("text", "").trim()
+                .ifBlank { obj.optString("input_text", "").trim() }
+            val reply = obj.optString("reply", "").trim()
+                .ifBlank { obj.optString("speech", "").trim() }
+
             return AgentStepDecision(
                 action = action,
-                targetText = obj.optString("target_text", "").trim(),
-                inputText = obj.optString("input_text", "").trim(),
-                speech = obj.optString("speech", "").trim()
+                targetText = target,
+                inputText = text,
+                speech = reply
             )
         }
     }
@@ -216,47 +226,47 @@ class JarvisAutonomousAgent {
                 } else {
                     "Please save your Gemini API key in Settings first."
                 }
-                host.showBanner(msg, durationMs = 4500L, isError = true)
+                host.updateHud(goal, msg, isCompleted = true, isError = true, autoDismissDelayMs = 3000L)
                 host.speakForAgent(msg)
                 return@launch
             }
 
-            var lastActionSummary: String? = null
-            var safetyApprovedForCurrentScreen = false
+            val stepHistory = ArrayList<String>()
 
             try {
                 host.onAgentStatusChanged(true, "Thinking...")
-                for (step in 0 until MAX_STEPS) {
-                    val snapshot = captureScreenSnapshot(host)
+                host.updateHud(goal, "Thinking...", isCompleted = false)
 
-                    // Guardrail check before any planning/action
+                for (step in 0 until MAX_STEPS) {
+                    val snapshot = captureScreenSnapshot(goal, host)
+
+                    // Hard Payment & Banking Safety Lock: abort immediately on protected screens
                     val safety = detectSensitiveScreen(
                         foregroundPackage = snapshot.foregroundPackage,
                         visibleTexts = snapshot.allVisibleTexts,
                         currentUrl = snapshot.browserUrl
                     )
-                    if (safety.isSensitive && !safetyApprovedForCurrentScreen) {
-                        host.onAgentStatusChanged(true, "Paused for confirmation")
-                        host.showBanner("Confirmation needed: ${safety.reason}", durationMs = 4000L, isError = true)
-                        val approved = host.requestManualSafetyConfirmation(safety.reason)
-                        if (!approved) {
-                            host.showBanner("Action cancelled for safety.", durationMs = 2800L, isError = false)
-                            break
+                    if (safety.isSensitive) {
+                        val lockMsg = if (JarvisPrefs.containsDevanagari(goal)) {
+                            "🛑 सुरक्षा लॉक: भुगतान/बैंकिंग स्क्रीन पर कार्रवाई रोकी गई।"
+                        } else {
+                            "🛑 Safety Lock: Aborted on sensitive screen (${safety.reason})"
                         }
-                        safetyApprovedForCurrentScreen = true
-                    } else if (!safety.isSensitive) {
-                        safetyApprovedForCurrentScreen = false
+                        host.updateHud(goal, lockMsg, isCompleted = true, isError = true, autoDismissDelayMs = 3500L)
+                        host.speakForAgent("Safety lock activated. Action aborted on payment screen.")
+                        break
                     }
 
-                    host.onAgentStatusChanged(true, "Step ${step + 1}/$MAX_STEPS...")
+                    host.onAgentStatusChanged(true, "Step ${step + 1}/$MAX_STEPS")
                     val prompt = buildAgentStepPrompt(
                         goal = goal,
                         stepIndex = step,
                         maxSteps = MAX_STEPS,
                         foregroundPackage = snapshot.foregroundPackage,
                         currentUrl = snapshot.browserUrl,
-                        uiElementsSummary = snapshot.summaryText,
-                        lastActionSummary = lastActionSummary
+                        uiNodesJson = snapshot.nodesJson,
+                        visibleScreenText = snapshot.visibleScreenText,
+                        stepHistory = stepHistory
                     )
 
                     val geminiResult = withContext(Dispatchers.IO) {
@@ -267,49 +277,53 @@ class JarvisAutonomousAgent {
                         val err = geminiResult.exceptionOrNull()
                         val errDetail = err?.localizedMessage?.takeIf { it.isNotBlank() }
                             ?: err?.javaClass?.simpleName
-                            ?: "Unknown network error"
-                        val errMsg = "Gemini error: ${errDetail.take(140)}"
-                        host.showBanner(errMsg, durationMs = 5200L, isError = true)
+                            ?: "Unable to reach Gemini"
+                        val errMsg = "Gemini: ${errDetail.take(120)}"
+                        host.updateHud(goal, errMsg, isCompleted = true, isError = true, autoDismissDelayMs = 3800L)
                         host.speakForAgent(errMsg)
                         break
                     }
 
                     val decision = parseAgentDecisionJson(rawReply)
                     if (decision == null) {
-                        lastActionSummary = "Previous AI response was invalid JSON; return strict JSON."
+                        stepHistory.add("Step ${step + 1}: Invalid JSON returned")
                         continue
                     }
 
-                    if (decision.action == "ANSWER") {
-                        val answerText = decision.speech
+                    if (decision.action == "SPEAK_ONLY" || decision.action == "ANSWER") {
+                        val answer = decision.speech
                             .ifBlank { decision.inputText }
                             .ifBlank { decision.targetText }
                             .ifBlank { "Done." }
-                        host.showBanner(answerText, durationMs = 6500L, isError = false)
-                        host.speakForAgent(answerText, forceQuestionTts = true)
+                        host.updateHud(goal, answer, isCompleted = true, isError = false, autoDismissDelayMs = 4500L)
+                        host.speakForAgent(answer)
                         break
                     }
 
                     if (decision.action == "DONE") {
-                        val finalSpeech = decision.speech.ifBlank { "Done." }
-                        host.showBanner(finalSpeech, durationMs = 3600L, isError = false)
-                        host.speakForAgent(finalSpeech)
+                        val finalMsg = decision.speech.ifBlank { "Done." }
+                        host.updateHud(goal, finalMsg, isCompleted = true, isError = false, autoDismissDelayMs = 2500L)
+                        host.speakForAgent(finalMsg)
                         break
                     }
 
-                    val execNote = executeDecision(decision, host, context)
-                    lastActionSummary = "Action=${decision.action}, Result=$execNote"
-                    val stepDisplay = decision.speech.ifBlank { execNote }
-                    host.showBanner(stepDisplay, durationMs = 2600L, isError = false)
+                    val actionLabel = decision.speech.ifBlank { "${decision.action}: ${decision.targetText.ifBlank { decision.inputText }}" }
+                    host.updateHud(goal, actionLabel, isCompleted = false)
+                    val execNote = executeDecision(decision, host)
+                    stepHistory.add("${decision.action}(${decision.targetText}) -> $execNote")
 
                     if (decision.speech.isNotBlank()) {
                         host.speakForAgent(decision.speech)
                     }
 
-                    delay(STEP_DELAY_MS)
+                    if (step == MAX_STEPS - 1) {
+                        host.updateHud(goal, execNote, isCompleted = true, isError = false, autoDismissDelayMs = 2500L)
+                    } else {
+                        delay(STEP_DELAY_MS)
+                    }
                 }
             } catch (_: CancellationException) {
-                // Stopped by user
+                // Stopped cleanly by user
             } finally {
                 host.onAgentStatusChanged(false, "")
                 activeJob = null
@@ -322,26 +336,47 @@ class JarvisAutonomousAgent {
     private data class ScreenSnapshot(
         val foregroundPackage: String,
         val browserUrl: String?,
-        val summaryText: String,
+        val nodesJson: String,
+        val visibleScreenText: String,
         val allVisibleTexts: List<String>
     )
 
-    private suspend fun captureScreenSnapshot(host: JarvisAgentHost): ScreenSnapshot {
+    private suspend fun captureScreenSnapshot(goal: String, host: JarvisAgentHost): ScreenSnapshot {
         return withContext(Dispatchers.Main) {
             val a11y = SmartDotAccessibilityService.instance
             val pkg = runCatching { a11y?.rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
-            val nodes = runCatching { a11y?.extractInteractiveUiNodes().orEmpty() }.getOrDefault(emptyList())
+            val nodes = runCatching { a11y?.extractInteractiveUiNodes(35).orEmpty() }.getOrDefault(emptyList())
             val webView = host.getActiveFloatingWebView()
             val browserUrl = runCatching { webView?.url }.getOrNull()
             val domNodes = if (webView != null) captureBrowserDomNodes(webView) else emptyList()
 
-            val merged = (domNodes + nodes).take(45)
-            val allTexts = merged.flatMap { listOf(it.text, it.contentDescription) }.filter { it.isNotBlank() }
-            val summary = merged.mapIndexed { idx, el -> "${idx + 1}. ${el.summaryLine()}" }.joinToString("\n")
+            val merged = (domNodes + nodes).take(40)
+            val jsonArr = JSONArray()
+            for (el in merged) {
+                jsonArr.put(el.toJsonObject())
+            }
+
+            val wantsSummary = goal.contains("summarize", ignoreCase = true) ||
+                goal.contains("summary", ignoreCase = true) ||
+                goal.contains("read screen", ignoreCase = true) ||
+                goal.contains("what is on", ignoreCase = true) ||
+                goal.contains("सारांश") ||
+                goal.contains("पढ़ो")
+
+            val screenText = if (wantsSummary) {
+                AiAssistantHelper.collectVisibleScreenText()
+            } else {
+                ""
+            }
+
+            val allTexts = merged.flatMap { listOf(it.text, it.contentDescription) }.filter { it.isNotBlank() } +
+                if (screenText.isNotBlank()) screenText.lines() else emptyList()
+
             ScreenSnapshot(
                 foregroundPackage = pkg,
                 browserUrl = browserUrl,
-                summaryText = summary,
+                nodesJson = jsonArr.toString(),
+                visibleScreenText = screenText,
                 allVisibleTexts = allTexts
             )
         }
@@ -349,8 +384,7 @@ class JarvisAutonomousAgent {
 
     private suspend fun executeDecision(
         decision: AgentStepDecision,
-        host: JarvisAgentHost,
-        context: Context
+        host: JarvisAgentHost
     ): String {
         return withContext(Dispatchers.Main) {
             val a11y = SmartDotAccessibilityService.instance
@@ -369,8 +403,11 @@ class JarvisAutonomousAgent {
                 "OPEN_URL" -> {
                     val url = decision.targetText.ifBlank { decision.inputText }
                     if (url.isBlank()) return@withContext "No URL provided"
-                    host.openFloatingBrowserUrl(url)
-                    "Opened URL $url in Floating Browser"
+                    if (host.openFloatingBrowserUrl(url)) {
+                        "Opened URL $url"
+                    } else {
+                        "Failed to open URL"
+                    }
                 }
                 "CLICK" -> {
                     val target = decision.targetText.ifBlank { decision.inputText }
@@ -379,19 +416,20 @@ class JarvisAutonomousAgent {
                         return@withContext "Clicked DOM element '$target'"
                     }
                     if (a11y?.clickNodeByText(target) == true) {
-                        "Clicked accessibility node '$target'"
+                        "Clicked '$target'"
                     } else {
                         "Element '$target' not found"
                     }
                 }
-                "TYPE" -> {
-                    val textToType = decision.inputText
+                "TYPE_AND_SUBMIT", "TYPE" -> {
+                    val textToType = decision.inputText.ifBlank { decision.targetText }
                     if (textToType.isEmpty()) return@withContext "Empty input text"
-                    if (webView != null && executeWebDomType(webView, decision.targetText, textToType)) {
-                        return@withContext "Typed into web field"
+                    val submit = decision.action == "TYPE_AND_SUBMIT"
+                    if (webView != null && executeWebDomType(webView, decision.targetText, textToType, submit)) {
+                        return@withContext if (submit) "Searched '$textToType'" else "Typed into web field"
                     }
-                    if (a11y?.setTextOnNode(decision.targetText.ifBlank { null }, textToType) == true) {
-                        "Typed into accessibility field"
+                    if (a11y?.setTextOnNodeAndSubmit(decision.targetText.ifBlank { null }, textToType, submit) == true) {
+                        if (submit) "Typed & submitted '$textToType'" else "Typed '$textToType'"
                     } else {
                         "Editable field not found"
                     }
@@ -494,13 +532,20 @@ class JarvisAutonomousAgent {
         return res?.contains("true") == true
     }
 
-    private suspend fun executeWebDomType(webView: WebView, target: String, inputText: String): Boolean {
+    private suspend fun executeWebDomType(
+        webView: WebView,
+        target: String,
+        inputText: String,
+        submit: Boolean
+    ): Boolean {
         val safeTarget = JSONObject.quote(target.lowercase(Locale.ROOT))
         val safeValue = JSONObject.quote(inputText)
+        val submitFlag = if (submit) "true" else "false"
         val js = """
             (function() {
                 var q = $safeTarget;
                 var val = $safeValue;
+                var shouldSubmit = $submitFlag;
                 var inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]),textarea,[contenteditable="true"]'));
                 var field = null;
                 if (q) {
@@ -529,6 +574,18 @@ class JarvisAutonomousAgent {
                 }
                 field.dispatchEvent(new Event('input', { bubbles: true }));
                 field.dispatchEvent(new Event('change', { bubbles: true }));
+                if (shouldSubmit) {
+                    if (field.form) {
+                        if (typeof field.form.requestSubmit === 'function') {
+                            field.form.requestSubmit();
+                        } else {
+                            field.form.submit();
+                        }
+                    } else {
+                        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                        field.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                    }
+                }
                 return 'true';
             })();
         """.trimIndent()

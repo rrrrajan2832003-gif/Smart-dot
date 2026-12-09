@@ -351,21 +351,48 @@ class FloatingService : Service() {
                 override fun takeScreenshotFromJarvis() = triggerScreenshot()
                 override fun lockScreenFromJarvis() = executeAction("lock_screen")
                 override fun openVolumePanelFromJarvis() = executeAction("volume_panel")
-                override fun openFloatingBrowserUrlFromJarvis(url: String) {
-                    val incognito = FloatingMiniApps.isBrowserIncognitoEnabled(this@FloatingService)
-                    val rawCached = if (incognito) null else getOrCreateCachedBrowserWebView()
-                    val canReuseCached = rawCached != null && rawCached.parent == null
-                    FloatingMiniApps.openFloatingBrowser(
-                        context = this@FloatingService,
-                        manager = getOrCreateFloatingWindowManager(),
-                        accentColor = getConfiguredAccentColor(),
-                        initialUrl = url,
-                        navigateIfOpen = true,
-                        prewarmedWebView = if (canReuseCached) rawCached else null,
-                        retainCachedWebView = canReuseCached,
-                        skipInitialReload = false,
-                        stackNewInstance = false
-                    )
+                override fun adjustBrightnessFromJarvis(delta: Int): Int? {
+                    return PrivilegedToggleHelper.adjustBrightnessByStep(this@FloatingService, delta)
+                }
+                override fun openWifiPanelFromJarvis() {
+                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                    } else {
+                        Intent(Settings.ACTION_WIFI_SETTINGS)
+                    }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    val opened = runCatching {
+                        startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                    if (!opened) {
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }
+                }
+                override fun openBluetoothPanelFromJarvis() {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+                override fun openFloatingBrowserUrlFromJarvis(url: String): Boolean {
+                    return runCatching {
+                        val incognito = FloatingMiniApps.isBrowserIncognitoEnabled(this@FloatingService)
+                        val rawCached = if (incognito) null else getOrCreateCachedBrowserWebView()
+                        val canReuseCached = rawCached != null && rawCached.parent == null
+                        FloatingMiniApps.openFloatingBrowser(
+                            context = this@FloatingService,
+                            manager = getOrCreateFloatingWindowManager(),
+                            accentColor = getConfiguredAccentColor(),
+                            initialUrl = url,
+                            navigateIfOpen = true,
+                            prewarmedWebView = if (canReuseCached) rawCached else null,
+                            retainCachedWebView = canReuseCached,
+                            skipInitialReload = false,
+                            stackNewInstance = false
+                        )
+                        true
+                    }.getOrDefault(false)
                 }
                 override fun getActiveFloatingWebViewForJarvis(): WebView? {
                     return floatingWindowManager?.getTopMostVisibleWebView()

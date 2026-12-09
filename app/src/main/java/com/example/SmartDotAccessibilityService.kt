@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
@@ -20,11 +21,13 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.text.TextPaint
 import android.util.Log
@@ -38,6 +41,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -816,7 +821,31 @@ class SmartDotAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun extractInteractiveUiSnapshotJson(maxNodes: Int = 40): String {
+        val elements = extractInteractiveUiNodes(maxNodes)
+        val arr = JSONArray()
+        for (el in elements) {
+            arr.put(JSONObject().apply {
+                put("text", el.text.take(70))
+                put("contentDescription", el.contentDescription.take(60))
+                put("className", el.className)
+                put("isEditable", el.isEditable)
+                put("isClickable", el.isClickable)
+                put("bounds", el.boundsText)
+            })
+        }
+        return arr.toString()
+    }
+
     fun setTextOnNode(targetText: String?, inputText: String): Boolean {
+        return setTextOnNodeAndSubmit(targetText = targetText, inputText = inputText, submit = false)
+    }
+
+    fun setTextOnNodeAndSubmit(
+        targetText: String?,
+        inputText: String,
+        submit: Boolean = true
+    ): Boolean {
         val root = safeRootInActiveWindow() ?: return false
         val query = targetText?.trim()?.lowercase().orEmpty()
         val editable = findBestEditableNode(root, query, depth = 0)
@@ -828,9 +857,26 @@ class SmartDotAccessibilityService : AccessibilityService() {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, inputText)
         }
-        return runCatching {
+        val typed = runCatching {
             editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }.getOrDefault(false)
+        if (!typed) return false
+
+        if (submit) {
+            var submitted = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                submitted = runCatching {
+                    editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                }.getOrDefault(false)
+            }
+            if (!submitted) {
+                submitted = clickNodeByText("search") ||
+                    clickNodeByText("go") ||
+                    clickNodeByText("submit") ||
+                    clickNodeByText("send")
+            }
+        }
+        return true
     }
 
     private fun findBestEditableNode(
@@ -1307,7 +1353,8 @@ class SmartDotAccessibilityService : AccessibilityService() {
             "संदेश" to "messages",
             "मैसेज" to "messages",
             "फ़ोन" to "phone",
-            "फोन" to "phone"
+            "फोन" to "phone",
+            "डायलर" to "dialer"
         )
 
         private val KNOWN_PACKAGE_HINTS = mapOf(
@@ -1319,7 +1366,9 @@ class SmartDotAccessibilityService : AccessibilityService() {
             "gallery" to listOf("gallery", "photos", "gallery3d"),
             "play store" to listOf("vending", "playstore"),
             "gmail" to listOf("gm", "gmail"),
-            "maps" to listOf("maps")
+            "maps" to listOf("maps"),
+            "dialer" to listOf("dialer", "phone"),
+            "phone" to listOf("dialer", "phone")
         )
 
         fun normalizeAppSearchQuery(rawQuery: String): String {
@@ -1464,6 +1513,88 @@ class SmartDotAccessibilityService : AccessibilityService() {
                 }
             }
             return null
+        }
+
+        fun lookupContactNumber(context: Context, rawContactName: String): Pair<String, String>? {
+            val cleanQuery = rawContactName.trim().lowercase(Locale.ROOT)
+            if (cleanQuery.isEmpty()) return null
+
+            val digitsOnly = rawContactName.filter { it.isDigit() || it == '+' }
+            if (digitsOnly.count { it.isDigit() } >= 5 && rawContactName.none { it.isLetter() }) {
+                return rawContactName.trim() to digitsOnly
+            }
+
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                return null
+            }
+
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            var bestStartsWith: Pair<String, String>? = null
+            var bestContains: Pair<String, String>? = null
+
+            runCatching {
+                context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+                )?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    while (cursor.moveToNext()) {
+                        val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim().orEmpty() else ""
+                        val num = if (numIdx >= 0) cursor.getString(numIdx)?.trim().orEmpty() else ""
+                        if (name.isEmpty() || num.isEmpty()) continue
+                        val lowerName = name.lowercase(Locale.ROOT)
+                        if (lowerName == cleanQuery) return name to num
+                        if (bestStartsWith == null && lowerName.startsWith(cleanQuery)) {
+                            bestStartsWith = name to num
+                        } else if (bestContains == null && lowerName.contains(cleanQuery)) {
+                            bestContains = name to num
+                        }
+                    }
+                }
+            }
+            return bestStartsWith ?: bestContains
+        }
+
+        fun launchCallOrDial(context: Context, rawTarget: String): Pair<Boolean, String> {
+            val resolved = lookupContactNumber(context, rawTarget)
+            if (resolved == null) {
+                val hasContactsPerm = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_CONTACTS
+                ) == PackageManager.PERMISSION_GRANTED
+                return if (!hasContactsPerm && rawTarget.any { it.isLetter() }) {
+                    false to "Grant Contacts permission or say number"
+                } else {
+                    false to "Contact \"$rawTarget\" not found"
+                }
+            }
+            val (displayName, phoneNumber) = resolved
+            val canDirectCall = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CALL_PHONE
+            ) == PackageManager.PERMISSION_GRANTED
+
+            val intentAction = if (canDirectCall) Intent.ACTION_CALL else Intent.ACTION_DIAL
+            val callIntent = Intent(intentAction, Uri.parse("tel:${Uri.encode(phoneNumber)}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val started = runCatching {
+                context.startActivity(callIntent)
+                true
+            }.getOrDefault(false)
+
+            return if (started) {
+                true to if (canDirectCall) "Calling $displayName..." else "Opening Dialer for $displayName..."
+            } else {
+                false to "Unable to open phone call"
+            }
         }
 
         /**

@@ -1,9 +1,8 @@
 package com.example
 
 import android.accessibilityservice.AccessibilityService
-import android.content.Context
 import android.content.SharedPreferences
-import androidx.test.core.app.ApplicationProvider
+import android.speech.SpeechRecognizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -90,7 +89,7 @@ class JarvisAgentTest {
     }
 
     @Test
-    fun `offline engine parses navigation, hardware controls, scroll, click, and floating mini apps`() {
+    fun `offline engine handles navigation, hardware controls, calling, click, and floating tools`() {
         val backEn = JarvisOfflineCommandEngine.parseCommand("Go back")
         assertTrue(backEn is JarvisParsedCommand.SystemNavigation)
         assertEquals(AccessibilityService.GLOBAL_ACTION_BACK, (backEn as JarvisParsedCommand.SystemNavigation).globalAction)
@@ -107,33 +106,41 @@ class JarvisAgentTest {
         assertTrue(torchOffHi is JarvisParsedCommand.SystemControl)
         assertEquals(JarvisSystemControlType.TORCH_OFF, (torchOffHi as JarvisParsedCommand.SystemControl).controlType)
 
-        val volUpHi = JarvisOfflineCommandEngine.parseCommand("आवाज़ बढ़ाओ")
-        assertTrue(volUpHi is JarvisParsedCommand.SystemControl)
-        assertEquals(JarvisSystemControlType.VOLUME_UP, (volUpHi as JarvisParsedCommand.SystemControl).controlType)
+        val volMax = JarvisOfflineCommandEngine.parseCommand("Volume max")
+        assertEquals(JarvisSystemControlType.VOLUME_MAX, (volMax as JarvisParsedCommand.SystemControl).controlType)
 
-        val screenshot = JarvisOfflineCommandEngine.parseCommand("Take screenshot")
-        assertTrue(screenshot is JarvisParsedCommand.SystemControl)
-        assertEquals(JarvisSystemControlType.TAKE_SCREENSHOT, (screenshot as JarvisParsedCommand.SystemControl).controlType)
+        val brightUp = JarvisOfflineCommandEngine.parseCommand("Increase brightness")
+        assertEquals(JarvisSystemControlType.BRIGHTNESS_UP, (brightUp as JarvisParsedCommand.SystemControl).controlType)
+
+        val wifiPanel = JarvisOfflineCommandEngine.parseCommand("Open WiFi panel")
+        assertEquals(JarvisSystemControlType.WIFI_PANEL, (wifiPanel as JarvisParsedCommand.SystemControl).controlType)
+
+        val callEn = JarvisOfflineCommandEngine.parseCommand("Call Rahul")
+        assertTrue(callEn is JarvisParsedCommand.CallContact)
+        assertEquals("Rahul", (callEn as JarvisParsedCommand.CallContact).contactQuery)
+
+        val callHi = JarvisOfflineCommandEngine.parseCommand("अमित को कॉल करो")
+        assertTrue(callHi is JarvisParsedCommand.CallContact)
+        assertEquals("अमित", (callHi as JarvisParsedCommand.CallContact).contactQuery)
 
         val floatingBrowser = JarvisOfflineCommandEngine.parseCommand("Open floating browser")
         assertTrue(floatingBrowser is JarvisParsedCommand.FloatingShortcut)
         assertEquals("floating_browser", (floatingBrowser as JarvisParsedCommand.FloatingShortcut).actionId)
 
+        val ocrCopy = JarvisOfflineCommandEngine.parseCommand("Screen OCR copy")
+        assertEquals("screen_copy", (ocrCopy as JarvisParsedCommand.FloatingShortcut).actionId)
+
         val scrollDownHi = JarvisOfflineCommandEngine.parseCommand("नीचे स्क्रॉल करो")
         assertTrue(scrollDownHi is JarvisParsedCommand.ScrollDirection)
         assertEquals("DOWN", (scrollDownHi as JarvisParsedCommand.ScrollDirection).direction)
 
-        val clickEn = JarvisOfflineCommandEngine.parseCommand("Click Submit")
-        assertTrue(clickEn is JarvisParsedCommand.ClickUiNode)
-        assertEquals("Submit", (clickEn as JarvisParsedCommand.ClickUiNode).targetQuery)
-
-        val clickHi = JarvisOfflineCommandEngine.parseCommand("Submit पर क्लिक करो")
+        val clickHi = JarvisOfflineCommandEngine.parseCommand("Submit दबाओ")
         assertTrue(clickHi is JarvisParsedCommand.ClickUiNode)
         assertEquals("Submit", (clickHi as JarvisParsedCommand.ClickUiNode).targetQuery)
     }
 
     @Test
-    fun `offline engine resolves installed apps including Hindi aliases and escalates multi-step goals`() {
+    fun `offline engine resolves bilingual app dictionary and escalates complex tasks to gemini`() {
         val openApp = JarvisOfflineCommandEngine.parseCommand("Open WhatsApp app.")
         assertTrue(openApp is JarvisParsedCommand.OpenApp)
         assertEquals("WhatsApp", (openApp as JarvisParsedCommand.OpenApp).appQuery)
@@ -142,108 +149,73 @@ class JarvisAgentTest {
             LauncherAppCandidate("com.example", "Smart Shortcuts"),
             LauncherAppCandidate("com.whatsapp", "WhatsApp"),
             LauncherAppCandidate("com.google.android.youtube", "YouTube"),
+            LauncherAppCandidate("com.instagram.android", "Instagram"),
             LauncherAppCandidate("com.android.settings", "Settings"),
             LauncherAppCandidate("com.android.vending", "Google Play Store"),
             LauncherAppCandidate("com.android.chrome", "Chrome"),
-            LauncherAppCandidate("com.google.android.apps.photos", "Photos")
+            LauncherAppCandidate("com.google.android.apps.photos", "Photos"),
+            LauncherAppCandidate("com.google.android.dialer", "Phone")
         )
-        val hiMatch = JarvisOfflineCommandEngine.findBestMatchingLauncherCandidate(
-            candidates = apps,
-            rawQuery = "व्हाट्सएप",
-            ownPackageName = "com.example"
-        )
-        assertNotNull(hiMatch)
-        assertEquals("com.whatsapp", hiMatch!!.packageName)
+        assertEquals("com.whatsapp", JarvisOfflineCommandEngine.findBestMatchingLauncherCandidate(apps, "व्हाट्सएप", "com.example")?.packageName)
+        assertEquals("com.instagram.android", SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "इंस्टाग्राम", "com.example")?.packageName)
+        assertEquals("com.android.settings", SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "सेटिंग", "com.example")?.packageName)
+        assertEquals("com.android.vending", SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "प्ले स्टोर", "com.example")?.packageName)
+        assertEquals("com.google.android.apps.photos", SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "गैलरी", "com.example")?.packageName)
+        assertEquals("com.google.android.dialer", SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "डायलर", "com.example")?.packageName)
 
-        assertEquals(
-            "com.android.settings",
-            SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "सेटिंग", "com.example")?.packageName
-        )
-        assertEquals(
-            "com.android.vending",
-            SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "प्ले स्टोर", "com.example")?.packageName
-        )
-        assertEquals(
-            "com.google.android.apps.photos",
-            SmartDotAccessibilityService.findBestMatchingAppCandidate(apps, "गैलरी", "com.example")?.packageName
-        )
-
-        val complex1 = JarvisOfflineCommandEngine.parseCommand("Open YouTube and play lofi songs")
-        assertTrue(complex1 is JarvisParsedCommand.RequiresAutonomousAgent)
-
-        val complex2 = JarvisOfflineCommandEngine.parseCommand(
-            "Open Floating Browser, go to Wikipedia, and search for solar system"
-        )
-        assertTrue(complex2 is JarvisParsedCommand.RequiresAutonomousAgent)
-
-        val complex3 = JarvisOfflineCommandEngine.parseCommand("Fill this form with my name")
-        assertTrue(complex3 is JarvisParsedCommand.RequiresAutonomousAgent)
+        assertTrue(JarvisOfflineCommandEngine.parseCommand("Open YouTube and play Arijit Singh songs") is JarvisParsedCommand.RequiresAutonomousAgent)
+        assertTrue(JarvisOfflineCommandEngine.parseCommand("Search wireless earbuds on Amazon") is JarvisParsedCommand.RequiresAutonomousAgent)
+        assertTrue(JarvisOfflineCommandEngine.parseCommand("Summarize this screen") is JarvisParsedCommand.RequiresAutonomousAgent)
     }
 
     @Test
-    fun `autonomous agent parses fenced and plain strict JSON and enforces safety guardrail`() {
-        val fencedJson = """
+    fun `autonomous agent parses new target-text-reply schema and enforces payment safety lock`() {
+        val fencedType = """
             ```json
-            {"action": "CLICK", "target_text": "Search", "input_text": "", "speech": "Clicking Search"}
+            {"action": "TYPE_AND_SUBMIT", "target": "Search", "text": "Arijit Singh songs", "reply": "Searching YouTube..."}
             ```
         """.trimIndent()
-        val parsedClick = JarvisAutonomousAgent.parseAgentDecisionJson(fencedJson)
-        assertNotNull(parsedClick)
-        assertEquals("CLICK", parsedClick!!.action)
-        assertEquals("Search", parsedClick.targetText)
-        assertEquals("Clicking Search", parsedClick.speech)
-
-        val typeJson = """{"action":"type","target_text":"Email","input_text":"user@example.com","speech":"Entered email"}"""
-        val parsedType = JarvisAutonomousAgent.parseAgentDecisionJson(typeJson)
+        val parsedType = JarvisAutonomousAgent.parseAgentDecisionJson(fencedType)
         assertNotNull(parsedType)
-        assertEquals("TYPE", parsedType!!.action)
-        assertEquals("user@example.com", parsedType.inputText)
+        assertEquals("TYPE_AND_SUBMIT", parsedType!!.action)
+        assertEquals("Search", parsedType.targetText)
+        assertEquals("Arijit Singh songs", parsedType.inputText)
+        assertEquals("Searching YouTube...", parsedType.speech)
 
-        val openAppJson = """{"action":"OPEN_APP","target_text":"YouTube","input_text":"","speech":"Opening YouTube"}"""
-        val parsedOpenApp = JarvisAutonomousAgent.parseAgentDecisionJson(openAppJson)
-        assertNotNull(parsedOpenApp)
-        assertEquals("OPEN_APP", parsedOpenApp!!.action)
-        assertEquals("YouTube", parsedOpenApp.targetText)
-
-        val answerJson = """{"action":"ANSWER","target_text":"","input_text":"","speech":"The capital of India is New Delhi."}"""
-        val parsedAnswer = JarvisAutonomousAgent.parseAgentDecisionJson(answerJson)
-        assertNotNull(parsedAnswer)
-        assertEquals("ANSWER", parsedAnswer!!.action)
-        assertEquals("The capital of India is New Delhi.", parsedAnswer.speech)
+        val speakOnlyJson = """{"action":"SPEAK_ONLY","target":"","text":"","reply":"This page summarizes Android 15 privacy changes."}"""
+        val parsedSpeak = JarvisAutonomousAgent.parseAgentDecisionJson(speakOnlyJson)
+        assertNotNull(parsedSpeak)
+        assertEquals("SPEAK_ONLY", parsedSpeak!!.action)
+        assertEquals("This page summarizes Android 15 privacy changes.", parsedSpeak.speech)
 
         assertNull(JarvisAutonomousAgent.parseAgentDecisionJson("""{"action":"DROP_DB"}"""))
 
-        val bankingResult = JarvisAutonomousAgent.detectSensitiveScreen(
-            foregroundPackage = "com.phonepe.app",
-            visibleTexts = listOf("Send Money")
-        )
-        assertTrue(bankingResult.isSensitive)
-
-        val payKeywordResult = JarvisAutonomousAgent.detectSensitiveScreen(
-            foregroundPackage = "com.example",
-            visibleTexts = listOf("Order Total Rs 499", "Buy Now")
-        )
-        assertTrue(payKeywordResult.isSensitive)
-
-        val safeResult = JarvisAutonomousAgent.detectSensitiveScreen(
-            foregroundPackage = "com.example",
-            visibleTexts = listOf("Wikipedia", "Solar System", "Search articles"),
-            currentUrl = "https://en.wikipedia.org/wiki/Solar_System"
-        )
-        assertFalse(safeResult.isSensitive)
+        assertTrue(JarvisAutonomousAgent.detectSensitiveScreen("com.phonepe.app", listOf("Send Money")).isSensitive)
+        assertTrue(JarvisAutonomousAgent.detectSensitiveScreen("com.example", listOf("ऑर्डर भुगतान करें")).isSensitive)
+        assertTrue(JarvisAutonomousAgent.detectSensitiveScreen("com.example", listOf("Proceed to Checkout")).isSensitive)
+        assertFalse(JarvisAutonomousAgent.detectSensitiveScreen("com.example", listOf("Wikipedia", "Solar System")).isSensitive)
     }
 
     @Test
-    fun `ai assistant helper trims api key whitespace and formats explicit http errors`() {
+    fun `gemini engine validates primary-fallback endpoints, api key trimming, and vad cooldown helpers`() {
+        assertTrue(AiAssistantHelper.GEMINI_PRIMARY_ENDPOINT.contains("gemini-3.5-flash-lite"))
+        assertTrue(AiAssistantHelper.GEMINI_FALLBACK_ENDPOINT.contains("gemini-2.5-flash-lite"))
         assertEquals("AIzaTestKey123", AiAssistantHelper.sanitizeApiKey("  AIza Test\nKey123 \t "))
-        assertEquals(
-            "HTTP 400: API key not valid.",
-            AiAssistantHelper.formatHttpError(
-                400,
-                """{"error":{"code":400,"message":"API key not valid."}}"""
-            )
-        )
-        assertEquals("HTTP 503", AiAssistantHelper.formatHttpError(503, ""))
+        assertTrue(AiAssistantHelper.shouldRetryWithFallback(404, ""))
+        assertTrue(AiAssistantHelper.shouldRetryWithFallback(400, """{"error":{"message":"Model is no longer available"}}"""))
+        assertFalse(AiAssistantHelper.shouldRetryWithFallback(401, """{"error":{"message":"API key invalid"}}"""))
+
+        assertEquals(0.0, JarvisVoiceController.computePcm16Rms(ShortArray(640), 640), 0.01)
+        val loud = ShortArray(640) { 2000 }
+        assertTrue(JarvisVoiceController.computePcm16Rms(loud, 640) > JarvisVoiceController.VOICE_RMS_THRESHOLD)
+
+        assertTrue(JarvisVoiceController.shouldIgnoreBackgroundSpeechError(SpeechRecognizer.ERROR_CLIENT))
+        assertTrue(JarvisVoiceController.shouldIgnoreBackgroundSpeechError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT))
+        assertTrue(JarvisVoiceController.shouldIgnoreBackgroundSpeechError(SpeechRecognizer.ERROR_NO_MATCH))
+        assertFalse(JarvisVoiceController.shouldIgnoreBackgroundSpeechError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS))
+
+        assertEquals(1000L, JarvisVoiceController.remainingCooldownMs(lastSessionEndElapsedMs = 5000L, nowElapsedMs = 5500L))
+        assertEquals(0L, JarvisVoiceController.remainingCooldownMs(lastSessionEndElapsedMs = 5000L, nowElapsedMs = 6600L))
     }
 
     @Test

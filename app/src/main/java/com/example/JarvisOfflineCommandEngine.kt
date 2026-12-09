@@ -2,7 +2,6 @@ package com.example
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
-import android.content.Intent
 import java.util.Locale
 
 enum class JarvisSystemControlType {
@@ -13,8 +12,13 @@ enum class JarvisSystemControlType {
     TORCH_TOGGLE,
     VOLUME_UP,
     VOLUME_DOWN,
+    VOLUME_MAX,
     VOLUME_MUTE,
     VOLUME_PANEL,
+    BRIGHTNESS_UP,
+    BRIGHTNESS_DOWN,
+    WIFI_PANEL,
+    BLUETOOTH_PANEL,
     MEDIA_PLAY_PAUSE,
     MEDIA_NEXT,
     MEDIA_PREVIOUS
@@ -38,6 +42,11 @@ sealed class JarvisParsedCommand {
 
     data class OpenApp(
         val appQuery: String,
+        val spokenReply: String
+    ) : JarvisParsedCommand()
+
+    data class CallContact(
+        val contactQuery: String,
         val spokenReply: String
     ) : JarvisParsedCommand()
 
@@ -79,42 +88,47 @@ object JarvisOfflineCommandEngine {
         val lower = raw.lowercase(Locale.ROOT)
         val isHindi = JarvisPrefs.containsDevanagari(raw)
 
-        // 1. Multi-step / complex agent goals should go straight to the Gemini autonomous planner
+        // 1. Multi-step / complex agent goals or screen summaries route straight to Gemini autonomous loop
         if (looksLikeMultiStepGoal(lower)) {
             return JarvisParsedCommand.RequiresAutonomousAgent(raw)
         }
 
-        // 2. Scroll / swipe screen directions (offline accessibility gesture)
+        // 2. Scroll / swipe screen directions (0ms offline accessibility gesture)
         parseScrollDirection(lower, isHindi)?.let { return it }
 
-        // 3. Built-in Floating Mini-Apps & SmartDot tools
+        // 3. Built-in SmartDot Floating Tools
         parseFloatingShortcut(lower, isHindi)?.let { return it }
 
-        // 4. Instant System Navigation (Back, Home, Recents, Notifications, Quick Settings)
+        // 4. Direct Voice Calling ("Call [Name]" / "[Name] को कॉल करो")
+        extractCallTarget(raw, lower)?.let { contactName ->
+            val reply = if (isHindi) "$contactName को कॉल कर रहा हूँ" else "Calling $contactName"
+            return JarvisParsedCommand.CallContact(contactQuery = contactName, spokenReply = reply)
+        }
+
+        // 5. Instant System Navigation (Back, Home, Recents, Notifications, Quick Settings)
         parseSystemNavigation(lower, isHindi)?.let { return it }
 
-        // 5. Hardware & Media controls (Screenshot, Lock Screen, Torch, Volume, Media)
+        // 6. Hardware & Panel controls (Torch, Volume Max/Up/Down/Mute, Brightness, Wi-Fi/Bluetooth, Media)
         parseSystemControl(lower, isHindi)?.let { return it }
 
-        // 6. Click visible UI button / node by spoken text
+        // 7. Click visible UI button / node by spoken text
         extractClickTarget(raw, lower)?.let { target ->
-            val reply = if (isHindi) "$target पर क्लिक कर रहा हूँ" else "Clicking $target"
+            val reply = if (isHindi) "$target दबा रहा हूँ" else "Clicking $target"
             return JarvisParsedCommand.ClickUiNode(targetQuery = target, spokenReply = reply)
         }
 
-        // 7. Open any installed Android app by name
+        // 8. Universal App Launcher by name or Hindi transliteration
         extractOpenAppQuery(raw, lower)?.let { appName ->
             val reply = if (isHindi) "$appName खोल रहा हूँ" else "Opening $appName"
             return JarvisParsedCommand.OpenApp(appQuery = appName, spokenReply = reply)
         }
 
-        // 8. Anything else delegates to the Gemini autonomous loop
+        // 9. Anything else (questions, multi-step workflows, screen summary) delegates to Gemini
         return JarvisParsedCommand.RequiresAutonomousAgent(raw)
     }
 
     private fun looksLikeMultiStepGoal(lower: String): Boolean {
         if (MULTI_STEP_CONNECTORS.any { lower.contains(it) }) {
-            // Allow single-intent "play and pause" phrasing, otherwise multi-step
             if (!lower.contains("play and pause")) return true
         }
         val hasOpenVerb = lower.startsWith("open ") || lower.startsWith("launch ") ||
@@ -124,6 +138,7 @@ object JarvisOfflineCommandEngine {
         }
         if (lower.startsWith("fill ") || lower.startsWith("type ") || lower.startsWith("search ") ||
             lower.startsWith("go to ") || lower.contains("wikipedia") || lower.contains(".com") ||
+            lower.contains("summarize") || lower.contains("summary") ||
             lower.contains("फॉर्म") || lower.contains("सर्च करो") || lower.contains("खोजो")
         ) {
             return true
@@ -187,19 +202,20 @@ object JarvisOfflineCommandEngine {
                 )
 
             lower.contains("copy screen text") || lower.contains("screen text copy") ||
+                lower.contains("screen ocr") || lower.contains("ocr copy") ||
                 lower.contains("text copy") || lower.contains("स्क्रीन कॉपी") ||
                 lower.contains("टेक्स्ट कॉपी") ->
                 JarvisParsedCommand.FloatingShortcut(
                     actionId = "screen_copy",
-                    spokenReply = if (isHindi) "स्क्रीन टेक्स्ट कॉपी चालू कर रहा हूँ" else "Starting Screen Text Copy"
+                    spokenReply = if (isHindi) "स्क्रीन टेक्स्ट कॉपी चालू कर रहा हूँ" else "Starting Screen OCR Copy"
                 )
 
-            lower.contains("audio recorder") || lower.contains("mp3 recorder") ||
-                lower.contains("voice recorder") || lower.contains("रिकॉर्डर") ||
-                lower.contains("ऑडियो रिकॉर्ड") ->
+            lower.contains("floating recorder") || lower.contains("audio recorder") ||
+                lower.contains("mp3 recorder") || lower.contains("voice recorder") ||
+                lower.contains("रिकॉर्डर") || lower.contains("ऑडियो रिकॉर्ड") ->
                 JarvisParsedCommand.FloatingShortcut(
                     actionId = "audio_record",
-                    spokenReply = if (isHindi) "ऑडियो रिकॉर्डर खोल रहा हूँ" else "Opening Audio Recorder"
+                    spokenReply = if (isHindi) "ऑडियो रिकॉर्डर खोल रहा हूँ" else "Opening Floating Recorder"
                 )
 
             lower.contains("floating notes") || lower.contains("notes window") ||
@@ -211,6 +227,26 @@ object JarvisOfflineCommandEngine {
 
             else -> null
         }
+    }
+
+    private fun extractCallTarget(raw: String, lower: String): String? {
+        val cleaned = raw.trim().trimEnd('.', ',', '!', '?', '।')
+        val cleanedLower = cleaned.lowercase(Locale.ROOT)
+        val prefixes = listOf("call ", "dial ", "phone call ", "कॉल करो ", "कॉल ")
+        for (prefix in prefixes) {
+            if (cleanedLower.startsWith(prefix)) {
+                val target = cleaned.substring(prefix.length).trim()
+                if (target.isNotEmpty() && target != "back" && target != "history") {
+                    return target
+                }
+            }
+        }
+        val hindiCallRegex = Regex("^(.+?)\\s*(?:को\\s+)?(?:कॉल\\s*करो|कॉल\\s*लगाओ|फोन\\s*करो|फ़ोन\\s*करो)$")
+        hindiCallRegex.matchEntire(cleaned)?.let { match ->
+            val target = match.groupValues.getOrElse(1) { "" }.trim()
+            if (target.isNotEmpty()) return target
+        }
+        return null
     }
 
     private fun parseSystemNavigation(lower: String, isHindi: Boolean): JarvisParsedCommand.SystemNavigation? {
@@ -289,6 +325,40 @@ object JarvisOfflineCommandEngine {
                     spokenReply = if (isHindi) "टॉर्च बदल रहा हूँ" else "Toggling flashlight"
                 )
 
+            lower.contains("brightness up") || lower.contains("increase brightness") ||
+                lower.contains("brighter") || lower.contains("ब्राइटनेस बढ़ाओ") ->
+                JarvisParsedCommand.SystemControl(
+                    controlType = JarvisSystemControlType.BRIGHTNESS_UP,
+                    spokenReply = if (isHindi) "ब्राइटनेस बढ़ा रहा हूँ" else "Brightness up"
+                )
+
+            lower.contains("brightness down") || lower.contains("decrease brightness") ||
+                lower.contains("lower brightness") || lower.contains("ब्राइटनेस कम") ->
+                JarvisParsedCommand.SystemControl(
+                    controlType = JarvisSystemControlType.BRIGHTNESS_DOWN,
+                    spokenReply = if (isHindi) "ब्राइटनेस कम कर रहा हूँ" else "Brightness down"
+                )
+
+            lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("internet panel") ||
+                lower.contains("वाईफाई") || lower.contains("वाई-फाई") ->
+                JarvisParsedCommand.SystemControl(
+                    controlType = JarvisSystemControlType.WIFI_PANEL,
+                    spokenReply = if (isHindi) "वाई-फाई पैनल खोल रहा हूँ" else "Opening Wi-Fi panel"
+                )
+
+            lower.contains("bluetooth") || lower.contains("ब्लूटूथ") ->
+                JarvisParsedCommand.SystemControl(
+                    controlType = JarvisSystemControlType.BLUETOOTH_PANEL,
+                    spokenReply = if (isHindi) "ब्लूटूथ सेटिंग्स खोल रहा हूँ" else "Opening Bluetooth panel"
+                )
+
+            lower.contains("volume max") || lower.contains("max volume") || lower.contains("full volume") ||
+                lower.contains("आवाज़ फुल") || lower.contains("फुल वॉल्यूम") ->
+                JarvisParsedCommand.SystemControl(
+                    controlType = JarvisSystemControlType.VOLUME_MAX,
+                    spokenReply = if (isHindi) "वॉल्यूम फुल कर रहा हूँ" else "Volume set to max"
+                )
+
             lower.contains("volume up") || lower.contains("increase volume") || lower.contains("louder") ||
                 lower.contains("आवाज़ बढ़ाओ") || lower.contains("आवाज बढ़ाओ") || lower.contains("वॉल्यूम बढ़ाओ") ->
                 JarvisParsedCommand.SystemControl(
@@ -342,15 +412,17 @@ object JarvisOfflineCommandEngine {
     }
 
     private fun extractClickTarget(raw: String, lower: String): String? {
+        val cleaned = raw.trim().trimEnd('.', ',', '!', '?', '।')
+        val cleanedLower = cleaned.lowercase(Locale.ROOT)
         val prefixes = listOf("click on ", "click ", "tap on ", "tap ", "press ", "क्लिक ")
         for (prefix in prefixes) {
-            if (lower.startsWith(prefix)) {
-                val target = raw.substring(prefix.length).trim()
+            if (cleanedLower.startsWith(prefix)) {
+                val target = cleaned.substring(prefix.length).trim()
                 if (target.isNotEmpty()) return target
             }
         }
         val hindiClickRegex = Regex("^(.+?)\\s*(?:पर\\s*)?(?:क्लिक\\s*करो|दबाओ|टैप\\s*करो)$")
-        hindiClickRegex.matchEntire(raw)?.let { m ->
+        hindiClickRegex.matchEntire(cleaned)?.let { m ->
             val target = m.groupValues.getOrElse(1) { "" }.trim()
             if (target.isNotEmpty()) return target
         }

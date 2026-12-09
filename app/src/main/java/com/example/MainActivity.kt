@@ -202,7 +202,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color(0xFF0F172A)),
-                    contentWindowInsets = WindowInsets.safeDrawing,
+                    contentWindowInsets = WindowInsets.navigationBars,
                     bottomBar = {
                         val activeColor = remember(dotColor) { Color(android.graphics.Color.parseColor(dotColor)) }
                         NavigationBar(
@@ -270,7 +270,9 @@ class MainActivity : ComponentActivity() {
                 ) { innerPadding ->
                     when (currentTab) {
                         "settings" -> SmartDotScreen(
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = Modifier
+                                .padding(innerPadding)
+                                .statusBarsPadding(),
                             hasOverlayPermission = hasOverlay,
                             hasNotificationPermission = hasNotification,
                             hasAccessibilityPermission = hasAccessibility,
@@ -284,11 +286,15 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                         "gestures" -> GesturesScreen(
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = Modifier
+                                .padding(innerPadding)
+                                .statusBarsPadding(),
                             dotColor = dotColor
                         )
                         else -> AboutAppScreen(
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = Modifier
+                                .padding(innerPadding)
+                                .statusBarsPadding(),
                             dotColor = dotColor
                         )
                     }
@@ -507,6 +513,12 @@ fun SmartDotScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasCallAndContactsPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        )
+    }
 
     var shortcutIds by remember { mutableStateOf(getShortcutsList(prefs)) }
 
@@ -682,6 +694,19 @@ fun SmartDotScreen(
             JarvisPrefs.setWakeWordEnabled(prefs, false)
             Toast.makeText(context, "Microphone permission is required for \"Hey Jarvis\"", Toast.LENGTH_LONG).show()
         }
+    }
+
+    val jarvisCallContactsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = (results[Manifest.permission.READ_CONTACTS] == true) &&
+            (results[Manifest.permission.CALL_PHONE] == true)
+        hasCallAndContactsPerm = granted
+        Toast.makeText(
+            context,
+            if (granted) "Voice calling & contact lookup enabled" else "Dialer fallback active without Call/Contacts permission",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     LazyColumn(
@@ -1614,7 +1639,7 @@ fun SmartDotScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Jarvis Voice & AI Agent",
+                            text = "Jarvis Pro Voice & AI Agent",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFF8FAFC)
@@ -1625,7 +1650,7 @@ fun SmartDotScreen(
                             border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.45f))
                         ) {
                             Text(
-                                text = if (hasSavedKey) "AI + Offline" else "Offline Ready",
+                                text = if (hasSavedKey) "Gemini Pro + Offline" else "Offline Ready",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = activeAccent,
@@ -1635,7 +1660,7 @@ fun SmartDotScreen(
                     }
 
                     Text(
-                        text = "Hands-free bilingual commands (English & Hindi). Assign \"Jarvis Voice Assistant\" to any gesture or enable \"Hey Jarvis\" wake word.",
+                        text = "Zero-glitch wake gate + instant offline controls, calling & Gemini 3.5 autonomous multi-step actions (English & Hindi).",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF94A3B8),
                         modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
@@ -1656,7 +1681,7 @@ fun SmartDotScreen(
                                 color = Color(0xFFF8FAFC)
                             )
                             Text(
-                                text = if (hasMicPermission) "Low-power continuous listening when screen is on" else "Requires Microphone permission",
+                                text = if (hasMicPermission) "RMS audio gate (no mic flicker or idle beeps)" else "Requires Microphone permission",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF94A3B8)
                             )
@@ -1715,7 +1740,7 @@ fun SmartDotScreen(
                                 color = Color(0xFFE2E8F0)
                             )
                             Text(
-                                text = "Silent by default; replies appear in a bottom pill",
+                                text = "Speaks at 0.95x speed only when enabled",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF94A3B8)
                             )
@@ -1854,6 +1879,29 @@ fun SmartDotScreen(
                             ) {
                                 Text("Clear", fontSize = 12.sp)
                             }
+                        }
+                    }
+
+                    if (!hasCallAndContactsPerm) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                jarvisCallContactsLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.READ_CONTACTS,
+                                        Manifest.permission.CALL_PHONE
+                                    )
+                                )
+                            },
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE2E8F0)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("btn_grant_jarvis_call_contacts")
+                        ) {
+                            Text("Enable Direct Voice Calling (Contacts & Call)", fontSize = 12.sp)
                         }
                     }
                 }
