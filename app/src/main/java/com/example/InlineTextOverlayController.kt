@@ -213,6 +213,11 @@ class InlineTextOverlayController(
         )
     }
 
+    fun revealControlsReady() {
+        if (overlayView == null || currentMode != OverlayMode.COPY) return
+        controlsPillView?.visibility = View.VISIBLE
+    }
+
     fun updateCopyNodes(nodes: List<SmartDotAccessibilityService.ScreenTextNode>) {
         if (overlayView == null || currentMode != OverlayMode.COPY) return
         controlsPillView?.visibility = View.VISIBLE

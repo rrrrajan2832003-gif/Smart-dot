@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -11,7 +12,6 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /**
  * Software Audio Mixer & 200% System Sound Gain Booster with soft-clipping protection.
@@ -22,23 +22,26 @@ object AudioGainMixer {
     const val MIC_GAIN_DEFAULT = 1.0f
 
     /**
-     * Smooth soft-clipper for normalized [-1, 1] audio samples.
-     * Linear up to +/- 0.65 (preserving exact 200% gain for quiet/normal audio),
-     * then smoothly compresses peaks toward (-1.0, 1.0) via tanh knee to prevent harsh clipping.
+     * Smooth atan soft-knee limiter for normalized [-1, 1] audio samples.
+     * Linear 1.0x passthrough up to +/- 0.72 (or across [-0.9999, 0.9999] when soft-knee is off),
+     * then smoothly compresses peaks toward (-1.0, 1.0) via atan curve when gain > 100% to avoid clipping.
      */
-    fun softClipNormalized(sample: Float): Float {
-        val threshold = 0.65f
+    fun softClipNormalized(sample: Float, applySoftKnee: Boolean = true): Float {
+        if (!applySoftKnee) {
+            return sample.coerceIn(-0.9999f, 0.9999f)
+        }
+        val threshold = 0.72f
         val absVal = abs(sample)
         if (absVal <= threshold) return sample
         val headroom = 1.0f - threshold
         val excess = (absVal - threshold) / headroom
-        val shaped = threshold + headroom * tanh(excess.toDouble()).toFloat()
+        val shaped = threshold + headroom * (2.0 / PI * atan(excess * (PI * 0.5))).toFloat()
         return if (sample >= 0f) shaped.coerceAtMost(0.9999f) else (-shaped).coerceAtLeast(-0.9999f)
     }
 
     /**
      * Mixes optional System Playback PCM and Microphone PCM into a single mono 16-bit PCM buffer,
-     * applying 200% software gain boost to System Sound with soft-clipping protection.
+     * applying 200% software gain boost to System Sound with soft-clipping protection when gain > 100%.
      */
     fun mixPcm(
         systemPcm: ShortArray?,
@@ -55,6 +58,7 @@ object AudioGainMixer {
         if (total == 0) return ShortArray(0)
         val out = ShortArray(total)
         val invScale = 1.0f / 32768.0f
+        val useSoftKnee = systemGain > 1.0f || micGain > 1.0f
         for (i in 0 until total) {
             var acc = 0f
             if (systemPcm != null && i < systemCount) {
@@ -63,7 +67,7 @@ object AudioGainMixer {
             if (micPcm != null && i < micCount) {
                 acc += (micPcm[i].toFloat() * invScale) * micGain
             }
-            val clipped = softClipNormalized(acc)
+            val clipped = softClipNormalized(acc, applySoftKnee = useSoftKnee)
             out[i] = (clipped * 32767.0f).roundToInt().coerceIn(-32768, 32767).toShort()
         }
         return out
@@ -93,6 +97,7 @@ object AudioGainMixer {
 
         val out = ShortArray(framePairs * 2)
         val invScale = 1.0f / 32768.0f
+        val useSoftKnee = systemGain > 1.0f || micGain > 1.0f
         for (i in 0 until framePairs) {
             var accL = 0f
             var accR = 0f
@@ -118,8 +123,8 @@ object AudioGainMixer {
                     accR += m
                 }
             }
-            val clippedL = softClipNormalized(accL)
-            val clippedR = softClipNormalized(accR)
+            val clippedL = softClipNormalized(accL, applySoftKnee = useSoftKnee)
+            val clippedR = softClipNormalized(accR, applySoftKnee = useSoftKnee)
             val outIdx = i * 2
             out[outIdx] = (clippedL * 32767.0f).roundToInt().coerceIn(-32768, 32767).toShort()
             out[outIdx + 1] = (clippedR * 32767.0f).roundToInt().coerceIn(-32768, 32767).toShort()
@@ -145,10 +150,18 @@ class Mp3AudioEncoder(
         private const val SUBBANDS = 32
         private const val SUBBAND_SAMPLES = 18
 
-        // ISO 11172-3 44.1 kHz long-block scalefactor band boundaries (22 bands -> 0..576)
+        // ISO 11172-3 Table B.2b long-block scalefactor band boundaries (22 bands -> 0..576)
         private val SFB_LONG_44100 = intArrayOf(
             0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62,
             74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576
+        )
+        private val SFB_LONG_48000 = intArrayOf(
+            0, 4, 8, 12, 16, 20, 24, 30, 36, 42, 50, 60,
+            72, 88, 106, 128, 156, 190, 230, 276, 330, 384, 576
+        )
+        private val SFB_LONG_32000 = intArrayOf(
+            0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 54, 66,
+            82, 102, 126, 156, 194, 240, 296, 364, 448, 550, 576
         )
 
         // ISO 11172-3 alias reduction coefficients
@@ -322,6 +335,11 @@ class Mp3AudioEncoder(
     private var padAccumulator = 0
     private val srIdx = samplingFreqIndex(sampleRate)
     private val brIdx = bitrateIndex(bitrateKbps)
+    private val sfbTable: IntArray = when (sampleRate) {
+        48000 -> SFB_LONG_48000
+        32000 -> SFB_LONG_32000
+        else -> SFB_LONG_44100
+    }
     private var finished = false
 
     fun writePcm(samples: ShortArray, count: Int = samples.size) {
@@ -557,8 +575,8 @@ class Mp3AudioEncoder(
         // Base global_gain so step ~= globalPeak (for Table 1 max ix = 1, 21 bands use scalefac_l for dynamic range)
         val bandPeaks = FloatArray(21)
         for (sfb in 0 until 21) {
-            val start = SFB_LONG_44100[sfb]
-            val end = SFB_LONG_44100[sfb + 1]
+            val start = sfbTable[sfb]
+            val end = sfbTable[sfb + 1]
             var p = 0f
             for (i in start until end) {
                 val a = abs(xr[i])
@@ -606,10 +624,10 @@ class Mp3AudioEncoder(
                 }
             }
 
-            // Quantize 0..417 using per-band step, and 418..575 using step0
+            // Quantize sfb 0..20 using per-band step, and remaining high band up to 575 using step0
             for (sfb in 0 until 21) {
-                val start = SFB_LONG_44100[sfb]
-                val end = SFB_LONG_44100[sfb + 1]
+                val start = sfbTable[sfb]
+                val end = sfbTable[sfb + 1]
                 val bandStep = step0 * 2.0.pow(-scalefacs[sfb].toDouble()).toFloat()
                 for (i in start until end) {
                     val ratio = abs(xr[i]) / bandStep
@@ -617,7 +635,7 @@ class Mp3AudioEncoder(
                     ix[i] = if (xr[i] >= 0f) q else -q
                 }
             }
-            for (i in SFB_LONG_44100[21] until 576) {
+            for (i in sfbTable[21] until 576) {
                 val ratio = abs(xr[i]) / step0
                 val q = (ratio.toDouble().pow(0.75) + 0.4054).toInt().coerceIn(0, 1)
                 ix[i] = if (xr[i] >= 0f) q else -q
@@ -637,8 +655,8 @@ class Mp3AudioEncoder(
             val bigEnd = bigPairs * 2
 
             // Choose valid region0Count & region1Count covering up to bigEnd cleanly
-            val region0Count = 7 // SFB_LONG_44100[8] = 36
-            val region1Count = 5 // SFB_LONG_44100[14] = 110
+            val region0Count = 7 // sfbTable[8]
+            val region1Count = 5 // sfbTable[14]
 
             val writer = BitWriter((maxBits + 64) / 8 + 4)
             // Part 2: scalefactors (sfb 0..10 in slen1=4, sfb 11..20 in slen2=3)
@@ -665,8 +683,8 @@ class Mp3AudioEncoder(
                 globalGain = gg,
                 scalefacCompress = scalefacCompress,
                 table0 = if (bigEnd > 0) 1 else 0,
-                table1 = if (bigEnd > 36) 1 else 0,
-                table2 = if (bigEnd > 110) 1 else 0,
+                table1 = if (bigEnd > sfbTable[8]) 1 else 0,
+                table2 = if (bigEnd > sfbTable[14]) 1 else 0,
                 region0Count = region0Count,
                 region1Count = region1Count,
                 scalefacScale = scalefacScale,

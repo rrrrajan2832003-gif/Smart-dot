@@ -135,11 +135,8 @@ class FloatingService : Service() {
     // Coroutine Scope for Room IO operations
     private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
 
-    // Clipboard listener to log newly copied items into local history
+    // Clipboard handle reserved for explicit user-initiated Copy / Paste actions only
     private lateinit var clipboardManager: ClipboardManager
-    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        saveClipboardData()
-    }
 
     private var isFlashlightOn = false
     private var isUpdateReceiverRegistered = false
@@ -280,7 +277,6 @@ class FloatingService : Service() {
             isPrefListenerRegistered = true
         }
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboardManager.addPrimaryClipChangedListener(clipListener)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         if (!isScreenStateReceiverRegistered) {
             val screenFilter = IntentFilter().apply {
@@ -301,6 +297,7 @@ class FloatingService : Service() {
         syncShakeTorchListener()
         FloatingGalleryMusicHelper.preloadAllMediaAsync(this, serviceScope)
         runCatching { ScreenOcrHelper.prewarm(this) }
+        runCatching { SmartDotTtsWarmup.prewarm(this) }
         Handler(Looper.getMainLooper()).post {
             prewarmFloatingWebViews()
         }
@@ -957,16 +954,7 @@ class FloatingService : Service() {
             container.setOnClickListener {
                 // Consume background card taps so they never leak to the outside rootBackdrop
             }
-
-            val drawableBackground = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(Color.parseColor("#F20F172A")) // Rich trans-glass panel
-                cornerRadius = 16 * currentDensity
-                val strokeThick = if (iconPackStyle == "Cyber Outline") 3.5f else 1.5f
-                val strokeColor = if (iconPackStyle == "Minimal White") Color.WHITE else activeAccentColor
-                setStroke((strokeThick * currentDensity).toInt(), strokeColor)
-            }
-            container.background = drawableBackground
+            applyPopupPanelStyle(container, iconPackStyle, activeAccentColor, currentDensity)
 
             // Bind unified tabs & tools identically for BOTH Floating Dot and Edge Sidebar
             bindSidebarTabs(popupView, activeAccentColor, currentDensity)
@@ -1712,6 +1700,7 @@ class FloatingService : Service() {
         runCatching { getOrCreateCachedBrowserWebView() }
         runCatching { getOrCreateCachedGoogleAiWebView() }
         runCatching { FloatingMiniApps.prewarmMetaAiWebView(this@FloatingService) }
+        runCatching { FloatingMiniApps.prewarmWhatsAppWebView(this@FloatingService) }
     }
 
     private fun createPrewarmedWebView(initialUrl: String): WebView {
@@ -2745,30 +2734,42 @@ class FloatingService : Service() {
             else -> baseLabelTextSp
         }
 
-        val itemGapPx = (2 * density).toInt()
+        val iconPackStyle = cachedIconPackStyle
+        val isStyledTile = iconPackStyle != "Neo Glow"
+        val tileGapDp = if (isStyledTile) 3f else 2f
+        val itemGapPx = (tileGapDp * density).toInt()
         val itemLayout = LinearLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 1f
             ).apply {
-                setMargins(itemGapPx, 0, itemGapPx, 0)
+                setMargins(itemGapPx, if (isStyledTile) itemGapPx else 0, itemGapPx, if (isStyledTile) itemGapPx else 0)
             }
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            val hPadPx = (2 * density).toInt()
-            val vPadPx = (1 * density).toInt()
+            tag = "shortcut_tile_${iconPackStyle}_$actionId"
+            val hPadPx = ((if (isStyledTile) 4f else 2f) * density).toInt()
+            val vPadPx = ((if (isStyledTile) 3f else 1f) * density).toInt()
             setPadding(hPadPx, vPadPx, hPadPx, vPadPx)
-            background = getSystemDrawable(android.R.attr.selectableItemBackground)
+            background = buildShortcutTileBackground(iconPackStyle, accentColor, isEmpty, density)
             isClickable = true
             isFocusable = true
             contentDescription = actionLabel
         }
 
+        val effectiveIconRoom = if (isStyledTile) (iconSizeDp * 0.90f).coerceAtLeast(14f) else iconSizeDp
+        val iconTint = when {
+            isEmpty -> Color.parseColor("#64748B")
+            iconPackStyle == "Liquid Glass" -> Color.WHITE
+            iconPackStyle == "Quick Settings" -> Color.WHITE
+            iconPackStyle == "Minimal White" -> Color.WHITE
+            else -> accentColor
+        }
         val iconImage = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                (iconSizeDp * density).toInt(),
-                (iconSizeDp * density).toInt()
+                (effectiveIconRoom * density).toInt(),
+                (effectiveIconRoom * density).toInt()
             ).apply {
                 bottomMargin = when {
                     hideShortcutLabels -> 0
@@ -2779,9 +2780,9 @@ class FloatingService : Service() {
             setImageResource(actionIconRes)
             if (isEmpty) {
                 setColorFilter(Color.parseColor("#475569"), PorterDuff.Mode.SRC_IN)
-                alpha = 0.5f
+                alpha = 0.55f
             } else {
-                setColorFilter(accentColor, PorterDuff.Mode.SRC_IN)
+                setColorFilter(iconTint, PorterDuff.Mode.SRC_IN)
             }
         }
 
@@ -2803,6 +2804,110 @@ class FloatingService : Service() {
         itemLayout.addView(iconImage)
         itemLayout.addView(labelText)
         return itemLayout
+    }
+
+    private fun applyPopupPanelStyle(
+        container: LinearLayout,
+        iconPackStyle: String,
+        activeAccentColor: Int,
+        currentDensity: Float
+    ) {
+        container.tag = "popup_panel_$iconPackStyle"
+        val r = Color.red(activeAccentColor)
+        val g = Color.green(activeAccentColor)
+        val b = Color.blue(activeAccentColor)
+        val drawableBackground = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            when (iconPackStyle) {
+                "Quick Settings" -> {
+                    setColor(Color.parseColor("#EB1C2536"))
+                    cornerRadius = 24f * currentDensity
+                    setStroke((1.2f * currentDensity).toInt().coerceAtLeast(1), Color.argb(95, r, g, b))
+                }
+                "Liquid Glass" -> {
+                    setColor(Color.parseColor("#CC0E1A2B"))
+                    cornerRadius = 26f * currentDensity
+                    setStroke((1.5f * currentDensity).toInt().coerceAtLeast(1), Color.argb(125, 255, 255, 255))
+                }
+                "Neon Cyber" -> {
+                    setColor(Color.parseColor("#F5070B14"))
+                    cornerRadius = 10f * currentDensity
+                    setStroke((2.5f * currentDensity).toInt().coerceAtLeast(1), activeAccentColor)
+                }
+                "Minimal Floating Pill" -> {
+                    setColor(Color.parseColor("#F0121822"))
+                    cornerRadius = 28f * currentDensity
+                    setStroke((1f * currentDensity).toInt().coerceAtLeast(1), Color.argb(72, 148, 163, 184))
+                }
+                "Cyber Outline" -> {
+                    setColor(Color.parseColor("#F20F172A"))
+                    cornerRadius = 16f * currentDensity
+                    setStroke((3.5f * currentDensity).toInt().coerceAtLeast(1), activeAccentColor)
+                }
+                "Minimal White" -> {
+                    setColor(Color.parseColor("#F20F172A"))
+                    cornerRadius = 16f * currentDensity
+                    setStroke((1.5f * currentDensity).toInt().coerceAtLeast(1), Color.WHITE)
+                }
+                else -> {
+                    setColor(Color.parseColor("#F20F172A"))
+                    cornerRadius = 16f * currentDensity
+                    setStroke((1.5f * currentDensity).toInt().coerceAtLeast(1), activeAccentColor)
+                }
+            }
+        }
+        container.background = drawableBackground
+    }
+
+    private fun buildShortcutTileBackground(
+        iconPackStyle: String,
+        accentColor: Int,
+        isEmpty: Boolean,
+        density: Float
+    ): Drawable? {
+        if (iconPackStyle == "Neo Glow") {
+            return getSystemDrawable(android.R.attr.selectableItemBackground)
+        }
+        val r = Color.red(accentColor)
+        val g = Color.green(accentColor)
+        val b = Color.blue(accentColor)
+        val shapeDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            when (iconPackStyle) {
+                "Quick Settings" -> {
+                    cornerRadius = 14f * density
+                    setColor(if (isEmpty) Color.parseColor("#241E293B") else Color.argb(56, r, g, b))
+                    setStroke((1f * density).toInt().coerceAtLeast(1), Color.argb(if (isEmpty) 40 else 95, r, g, b))
+                }
+                "Liquid Glass" -> {
+                    cornerRadius = 18f * density
+                    setColor(Color.argb(if (isEmpty) 22 else 46, 255, 255, 255))
+                    setStroke((1f * density).toInt().coerceAtLeast(1), Color.argb(if (isEmpty) 50 else 115, 255, 255, 255))
+                }
+                "Neon Cyber" -> {
+                    cornerRadius = 9f * density
+                    setColor(Color.parseColor("#D90A101F"))
+                    setStroke((1.4f * density).toInt().coerceAtLeast(1), if (isEmpty) Color.parseColor("#334155") else accentColor)
+                }
+                "Minimal Floating Pill" -> {
+                    cornerRadius = 24f * density
+                    setColor(Color.argb(if (isEmpty) 36 else 92, 30, 41, 59))
+                    setStroke((1f * density).toInt().coerceAtLeast(1), Color.argb(if (isEmpty) 35 else 68, 255, 255, 255))
+                }
+                "Cyber Outline" -> {
+                    cornerRadius = 12f * density
+                    setColor(Color.TRANSPARENT)
+                    setStroke((1.5f * density).toInt().coerceAtLeast(1), if (isEmpty) Color.parseColor("#334155") else accentColor)
+                }
+                "Minimal White" -> {
+                    cornerRadius = 14f * density
+                    setColor(Color.argb(24, 255, 255, 255))
+                    setStroke((1f * density).toInt().coerceAtLeast(1), Color.argb(if (isEmpty) 45 else 110, 255, 255, 255))
+                }
+            }
+        }
+        val rippleColor = android.content.res.ColorStateList.valueOf(Color.argb(64, 255, 255, 255))
+        return android.graphics.drawable.RippleDrawable(rippleColor, shapeDrawable, null)
     }
 
     private fun bindCustomShortcutsGrid(popupView: View, accentColor: Int, density: Float) {
@@ -3105,18 +3210,7 @@ class FloatingService : Service() {
         }
     }
 
-    private fun saveClipboardData() {
-        ClipboardSyncHelper.captureIfNew(
-            context = this,
-            clipboardManager = clipboardManager,
-            scope = serviceScope,
-            requireTimestampChange = false,
-            shouldSkipEcho = { text ->
-                screenTextCopyController?.shouldSkipClipboardEcho(text) == true ||
-                    screenTranslateController?.shouldSkipClipboardEcho(text) == true
-            }
-        )
-    }
+    // Explicit user-triggered copy helper only (no background primaryClip reads)
 
     private fun setOverlayViewsVisible(visible: Boolean) {
         val visibility = if (visible) View.VISIBLE else View.INVISIBLE
@@ -5180,14 +5274,11 @@ class FloatingService : Service() {
             }
         }
         cachedGoogleAiWebView = null
+        FloatingMiniApps.releaseCachedWhatsAppWebView()
         proToolsOverlayManager?.releaseAll()
         proToolsOverlayManager = null
 
-        try {
-            clipboardManager.removePrimaryClipChangedListener(clipListener)
-        } catch (e: Exception) {
-            Log.e("FloatingService", "Clip listener unregister fail", e)
-        }
+        SmartDotTtsWarmup.shutdown()
 
         if (isUpdateReceiverRegistered) {
             try {

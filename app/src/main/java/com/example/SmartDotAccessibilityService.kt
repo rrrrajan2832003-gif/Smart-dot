@@ -51,9 +51,6 @@ class SmartDotAccessibilityService : AccessibilityService() {
 
     private var clipboardManager: ClipboardManager? = null
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private val clipboardChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
-        syncGlobalClipboard(requireTimestampChange = false)
-    }
 
     private var shakePrefs: SharedPreferences? = null
     private var isShakePrefListenerRegistered = false
@@ -115,12 +112,9 @@ class SmartDotAccessibilityService : AccessibilityService() {
         instance = this
         syncUserPausedFromPrefs(this)
         updateBankingShieldForPackage(getActiveForegroundPackageName(packageName))
-        runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clipboardManager = cm
-            cm?.addPrimaryClipChangedListener(clipboardChangedListener)
-            syncGlobalClipboard(requireTimestampChange = true)
-        }
+        clipboardManager = runCatching {
+            getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()
         setupBackgroundShakeAndNotifications()
         onAccessibilityConnectionChangedListener?.invoke(true)
     }
@@ -335,14 +329,6 @@ class SmartDotAccessibilityService : AccessibilityService() {
             return
         }
         val eventType = event?.eventType ?: return
-        if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
-            eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
-            eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ||
-            eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-        ) {
-            syncGlobalClipboard(requireTimestampChange = true)
-        }
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
@@ -383,7 +369,6 @@ class SmartDotAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         Log.d(TAG, "Accessibility Service Disconnected")
-        runCatching { clipboardManager?.removePrimaryClipChangedListener(clipboardChangedListener) }
         if (isShakePrefListenerRegistered) {
             runCatching { shakePrefs?.unregisterOnSharedPreferenceChangeListener(shakePrefsListener) }
             isShakePrefListenerRegistered = false

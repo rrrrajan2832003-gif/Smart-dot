@@ -271,7 +271,8 @@ class SmartDotFinalPolishFourFixesTest {
             )
             assertEquals(1, runBlocking { dao.getAllClipsFlow().first() }.size)
 
-            // 3) AccessibilityService background event listener syncs new external clip & performPasteAction executes ACTION_PASTE
+            // 3) AccessibilityService avoids background clipboard reads on AccessibilityEvents (no Android 12+ toast),
+            //    while performPasteAction dispatches ACTION_PASTE cleanly
             val a11yCtrl = Robolectric.buildService(SmartDotAccessibilityService::class.java).create()
             val a11ySvc = a11yCtrl.get()
             try {
@@ -289,7 +290,11 @@ class SmartDotFinalPolishFourFixesTest {
                 a11ySvc.onAccessibilityEvent(ev)
                 @Suppress("DEPRECATION")
                 ev.recycle()
-                waitForLatestClip(dao, "OTP 948201")
+                ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+                assertFalse(
+                    "AccessibilityEvent must NOT auto-read clipboard on Android 12+",
+                    runBlocking { dao.getAllClipsFlow().first() }.any { it.text == "OTP 948201" }
+                )
 
                 val editableNode = AccessibilityNodeInfo.obtain().apply {
                     isEditable = true

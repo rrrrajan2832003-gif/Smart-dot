@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.ActivityOptions
 import android.app.DownloadManager
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -782,6 +783,79 @@ object FloatingMiniApps {
     }
 
     internal fun isMetaAiPrewarmed(): Boolean = prewarmedMetaAiWebView != null
+
+    @Volatile
+    private var cachedWhatsAppWebView: KeepAliveWebView? = null
+
+    @Volatile
+    private var isWhatsAppPrewarmLoaded: Boolean = false
+
+    @SuppressLint("SetJavaScriptEnabled")
+    internal fun configureWhatsAppWebViewSettings(webView: WebView, desktopMode: Boolean = false) {
+        configureWebViewCommon(webView.context, webView, desktopMode = desktopMode)
+        webView.settings.apply {
+            domStorageEnabled = true
+            @Suppress("DEPRECATION")
+            databaseEnabled = true
+            userAgentString = if (desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+            useWideViewPort = desktopMode
+            loadWithOverviewMode = desktopMode
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        webView.setInitialScale(if (desktopMode) 65 else 100)
+    }
+
+    fun prewarmWhatsAppWebView(context: Context) {
+        if (cachedWhatsAppWebView != null) return
+        runCatching {
+            val appCtx = context.applicationContext ?: context
+            isWhatsAppPrewarmLoaded = false
+            val wv = KeepAliveWebView(appCtx).apply {
+                tag = "fw_social_webview_whatsapp"
+                configureWhatsAppWebViewSettings(this, desktopMode = false)
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (!url.isNullOrBlank() && url.contains("whatsapp.com", ignoreCase = true)) {
+                            isWhatsAppPrewarmLoaded = true
+                        }
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onReceivedError(
+                        view: WebView?,
+                        errorCode: Int,
+                        description: String?,
+                        failingUrl: String?
+                    ) {
+                        super.onReceivedError(view, errorCode, description, failingUrl)
+                        view?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                    }
+                }
+                loadUrl("https://web.whatsapp.com")
+            }
+            cachedWhatsAppWebView = wv
+        }
+    }
+
+    internal fun isWhatsAppPrewarmed(): Boolean = cachedWhatsAppWebView != null
+
+    fun releaseCachedWhatsAppWebView() {
+        val wv = cachedWhatsAppWebView
+        cachedWhatsAppWebView = null
+        isWhatsAppPrewarmLoaded = false
+        wv?.let {
+            runCatching {
+                (it.parent as? android.view.ViewGroup)?.removeView(it)
+                it.stopLoading()
+                it.destroy()
+            }
+        }
+    }
 
     private fun dp(context: Context, value: Float): Int =
         (value * context.resources.displayMetrics.density.coerceAtLeast(1f)).toInt()
@@ -2550,14 +2624,29 @@ object FloatingMiniApps {
                 wv.setInitialScale(if (desktop) 65 else 100)
             }
 
-            val webView = KeepAliveWebView(context).apply {
+            val isWhatsApp = appId == "whatsapp"
+            val reusedWhatsApp = if (isWhatsApp) cachedWhatsAppWebView else null
+            val webView = (reusedWhatsApp?.also { cached ->
+                (cached.parent as? android.view.ViewGroup)?.removeView(cached)
+            } ?: KeepAliveWebView(context)).apply {
                 tag = "fw_social_webview_$appId"
                 setBackgroundColor(Color.WHITE)
                 setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                configureWebViewCommon(context, this, desktopMode = isDesktopMode)
-                applySocialViewportMode(this, isDesktopMode)
-                if (appId == "whatsapp") {
-                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                if (isWhatsApp) {
+                    if (reusedWhatsApp == null) {
+                        configureWhatsAppWebViewSettings(this, desktopMode = isDesktopMode)
+                        cachedWhatsAppWebView = this
+                    } else {
+                        settings.domStorageEnabled = true
+                        @Suppress("DEPRECATION")
+                        settings.databaseEnabled = true
+                        if (isWhatsAppPrewarmLoaded) {
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        }
+                    }
+                } else {
+                    configureWebViewCommon(context, this, desktopMode = isDesktopMode)
+                    applySocialViewportMode(this, isDesktopMode)
                 }
                 setOnTouchListener { v, ev ->
                     if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -2573,6 +2662,9 @@ object FloatingMiniApps {
                         super.onPageFinished(view, url)
                         if (!url.isNullOrBlank()) {
                             lastKnownUrl = url
+                            if (isWhatsApp && url.contains("whatsapp.com", ignoreCase = true)) {
+                                isWhatsAppPrewarmLoaded = true
+                            }
                             addBrowserHistory(context, view?.title ?: spec.title, url)
                         }
                         runCatching { CookieManager.getInstance().flush() }
@@ -2590,6 +2682,19 @@ object FloatingMiniApps {
                                     }
                                 }
                             }, 1200L)
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onReceivedError(
+                        view: WebView?,
+                        errorCode: Int,
+                        description: String?,
+                        failingUrl: String?
+                    ) {
+                        super.onReceivedError(view, errorCode, description, failingUrl)
+                        if (isWhatsApp) {
+                            view?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
                         }
                     }
                 }
@@ -2667,7 +2772,7 @@ object FloatingMiniApps {
                             refreshSocialMenu()
                         }
                     )
-                    if (appId == "whatsapp") {
+                    if (isWhatsApp) {
                         menuItems.add(
                             FloatingWindowManager.WindowMenuItem(
                                 id = "meta_ai",
@@ -2687,7 +2792,23 @@ object FloatingMiniApps {
             }
             refreshSocialMenu()
 
-            webView.loadUrl(spec.url)
+            val currentLoadedUrl = webView.url.orEmpty()
+            val shouldSkipWhatsAppReload = isWhatsApp &&
+                overrideUrl.isNullOrBlank() &&
+                currentLoadedUrl.contains("whatsapp.com", ignoreCase = true) &&
+                currentLoadedUrl != "about:blank"
+            if (!shouldSkipWhatsAppReload) {
+                webView.loadUrl(spec.url)
+            } else {
+                lastKnownUrl = currentLoadedUrl
+                if (pendingMetaAiTrigger) {
+                    webView.evaluateJavascript(
+                        "window.__smartDotMetaAiOpened = false; " + getWhatsAppMetaAiOpenScript()
+                    ) {
+                        pendingMetaAiTrigger = false
+                    }
+                }
+            }
 
             val cleanup: () -> Unit = {
                 cancelPendingInAppFileCallback(managed)
@@ -2695,9 +2816,15 @@ object FloatingMiniApps {
                 ViewerPickerActivity.pendingWebFileCallback = null
                 ViewerPickerActivity.pendingWebUploadCompletedCallback = null
                 runCatching { CookieManager.getInstance().flush() }
-                runCatching {
-                    webView.stopLoading()
-                    webView.destroy()
+                if (isWhatsApp) {
+                    // Keep WhatsApp WebView warm & logged-in in memory for instant zero-reload reopen
+                    cachedWhatsAppWebView = webView
+                    runCatching { (webView.parent as? android.view.ViewGroup)?.removeView(webView) }
+                } else {
+                    runCatching {
+                        webView.stopLoading()
+                        webView.destroy()
+                    }
                 }
             }
             webView to cleanup
@@ -2736,6 +2863,12 @@ object FloatingMiniApps {
     internal fun encodeBitmapToPngBase64(bitmap: Bitmap): String {
         val baos = java.io.ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        return android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+    }
+
+    internal fun encodeBitmapToJpegBase64(bitmap: Bitmap, quality: Int = 90): String {
+        val baos = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(60, 100), baos)
         return android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
     }
 
@@ -2850,13 +2983,7 @@ object FloatingMiniApps {
             SelectionToolbarHelper.writeCutoutToCacheUri(context, bmp, fileName = uniqueCutoutName)
         }
         val imageBase64 = cutoutBitmap?.let { bmp ->
-            encodeBitmapToPngBase64(bmp)
-        }
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        if (imageUri != null) {
-            runCatching {
-                cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "Cutout Image", imageUri))
-            }
+            encodeBitmapToJpegBase64(bmp, quality = 90)
         }
         val hasCutoutImage = imageUri != null || !imageBase64.isNullOrBlank()
         val url = if (hasCutoutImage) {
@@ -2882,7 +3009,6 @@ object FloatingMiniApps {
             if (window.__smartDotAutoSendScheduled) return;
             window.__smartDotAutoSendScheduled = true;
             var startTs = Date.now();
-            var previewReadyTs = 0;
             var sent = false;
             var obs = null;
             var poll = null;
@@ -2905,7 +3031,7 @@ object FloatingMiniApps {
             }
             function isPreviewUploadComplete(elapsed) {
                 var busy = document.querySelector('[role="progressbar"], [aria-label*="uploading" i], [class*="uploading" i], [class*="spinner" i]');
-                if (busy && elapsed < 3500) return false;
+                if (busy && elapsed < 2500) return false;
                 var imgs = document.querySelectorAll('img[src^="blob:"], img[src^="data:"], img[src*="googleusercontent"], [data-testid*="attachment"] img, [class*="attachment" i] img, [class*="preview" i] img, [class*="thumbnail" i] img, canvas');
                 for (var i = 0; i < imgs.length; i++) {
                     var el = imgs[i];
@@ -2914,7 +3040,7 @@ object FloatingMiniApps {
                         return true;
                     }
                 }
-                return elapsed >= 150;
+                return elapsed >= 70;
             }
             function dispatchRealClick(btn) {
                 try {
@@ -2943,7 +3069,6 @@ object FloatingMiniApps {
                 var now = Date.now();
                 var elapsed = now - startTs;
                 if (!isPreviewUploadComplete(elapsed)) return false;
-                if (!previewReadyTs) previewReadyTs = now;
                 var sendSelectors = [
                     'button[data-testid="send-button"]',
                     '[data-testid*="send" i]',
@@ -2969,7 +3094,7 @@ object FloatingMiniApps {
                         }
                     }
                 }
-                if (elapsed >= 950) {
+                if (elapsed >= 750) {
                     var box2 = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea');
                     if (box2) {
                         sent = true;
@@ -2994,14 +3119,15 @@ object FloatingMiniApps {
                 if (tryAutoSend() || (Date.now() - startTs) > 8000) {
                     cleanupWatcher();
                 }
-            }, 80);
+            }, 50);
             try {
                 obs = new MutationObserver(function() {
                     tryAutoSend();
                 });
                 obs.observe(document.body || document.documentElement, { childList: true, subtree: true, attributes: true });
             } catch (_) {}
-            setTimeout(tryAutoSend, 120);
+            tryAutoSend();
+            setTimeout(tryAutoSend, 30);
         };
     """
 
@@ -3015,65 +3141,124 @@ object FloatingMiniApps {
         })();
     """.trimIndent()
 
-    internal fun getBase64UploadAndPromptScript(base64Png: String, promptText: String): String {
-        val safeBase64 = JSONObject.quote(base64Png)
+    internal fun getBase64UploadAndPromptScript(base64Data: String, promptText: String): String {
+        val safeBase64 = JSONObject.quote(base64Data)
         val safePrompt = JSONObject.quote(promptText)
         return """
             (function() {
                 if (window.__smartDotCutoutInjected) return 'already_injected';
                 var b64 = $safeBase64;
                 var promptStr = $safePrompt;
-                var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-                var imgInput = inputs.find(function(i) {
-                    var acc = (i.getAttribute('accept') || '').toLowerCase();
-                    return acc.indexOf('image') !== -1 || acc === '' || acc.indexOf('*') !== -1;
-                }) || inputs[0];
-                if (!imgInput) {
-                    var triggers = document.querySelectorAll(
-                        'button[aria-label*="Search by image" i], [role="button"][aria-label*="Search by image" i], [aria-label*="Google Lens" i], button[aria-label*="image" i], button[aria-label*="upload" i], button[aria-label*="photo" i], button[aria-label*="attach" i], [role="button"][aria-label*="upload" i], [data-testid*="attach" i], [data-testid*="upload" i]'
-                    );
-                    if (triggers.length > 0 && !window.__smartDotTriggerOpened) {
-                        window.__smartDotTriggerOpened = true;
-                        triggers[0].click();
-                    }
-                    return 'no_input';
-                }
+                if (!b64) return 'empty';
+                var isJpeg = b64.indexOf('/9j/') === 0;
+                var mime = isJpeg ? 'image/jpeg' : 'image/png';
+                var fileName = isJpeg ? 'cutout.jpg' : 'cutout.png';
                 var binary = atob(b64);
                 var len = binary.length;
                 var bytes = new Uint8Array(len);
                 for (var idx = 0; idx < len; idx++) {
                     bytes[idx] = binary.charCodeAt(idx);
                 }
-                var file = new File([bytes], 'cutout.png', { type: 'image/png' });
+                var file = new File([bytes], fileName, { type: mime });
                 var dataTransfer = new DataTransfer();
                 dataTransfer.items.add(file);
-                imgInput.files = dataTransfer.files;
-                imgInput.dispatchEvent(new Event('input', { bubbles: true }));
-                imgInput.dispatchEvent(new Event('change', { bubbles: true }));
-                window.__smartDotCutoutInjected = true;
-                if (promptStr && promptStr.trim().length > 0) {
-                    var box = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea');
-                    if (box) {
-                        box.focus();
-                        if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
-                            var proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
-                            if (proto && proto.set) {
-                                proto.set.call(box, promptStr);
+
+                $AUTO_SEND_WATCHER_FN_JS
+
+                function findFileInput() {
+                    var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+                    return inputs.find(function(i) {
+                        var acc = (i.getAttribute('accept') || '').toLowerCase();
+                        return acc.indexOf('image') !== -1 || acc === '' || acc.indexOf('*') !== -1;
+                    }) || inputs[0];
+                }
+
+                function attachToInput(imgInput) {
+                    if (!imgInput || window.__smartDotCutoutInjected) return false;
+                    window.__smartDotCutoutInjected = true;
+                    try {
+                        imgInput.files = dataTransfer.files;
+                        imgInput.dispatchEvent(new Event('input', { bubbles: true }));
+                        imgInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    } catch (_) {}
+                    if (promptStr && promptStr.trim().length > 0) {
+                        var box = document.querySelector('textarea#prompt-textarea, textarea[name="q"], textarea[aria-label*="Ask" i], div[contenteditable="true"], textarea');
+                        if (box) {
+                            box.focus();
+                            if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
+                                var proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+                                if (proto && proto.set) {
+                                    proto.set.call(box, promptStr);
+                                } else {
+                                    box.value = promptStr;
+                                }
                             } else {
-                                box.value = promptStr;
+                                box.textContent = promptStr;
                             }
-                        } else {
-                            box.textContent = promptStr;
+                            box.dispatchEvent(new Event('input', { bubbles: true }));
+                            box.dispatchEvent(new Event('change', { bubbles: true }));
                         }
-                        box.dispatchEvent(new Event('input', { bubbles: true }));
-                        box.dispatchEvent(new Event('change', { bubbles: true }));
                     }
+                    window.__smartDotAutoSent = false;
+                    window.__smartDotAutoSendScheduled = false;
+                    window.__smartDotStartAutoSendWatcher();
+                    return true;
+                }
+
+                var immediateInput = findFileInput();
+                if (attachToInput(immediateInput)) {
+                    return 'injected';
+                }
+
+                // Dispatch synthetic ClipboardEvent paste fallback for Lens / AI dropzones
+                try {
+                    window.__smartDotInternalPasteDispatch = true;
+                    var dropTarget = document.querySelector('[role="dialog"], [class*="lens" i], [aria-label*="paste" i], [data-testid*="drop" i], body') || document;
+                    var pasteEvt = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                    try { Object.defineProperty(pasteEvt, 'clipboardData', { value: dataTransfer, configurable: true }); } catch (_) {}
+                    dropTarget.dispatchEvent(pasteEvt);
+                } catch (_) {
+                } finally {
+                    window.__smartDotInternalPasteDispatch = false;
+                }
+
+                // Trigger Search by image / Google Lens upload UI if not yet expanded
+                var triggers = document.querySelectorAll(
+                    'button[aria-label*="Search by image" i], [role="button"][aria-label*="Search by image" i], [aria-label*="Google Lens" i], [aria-label*="upload an image" i], button[aria-label*="image" i], button[aria-label*="upload" i], button[aria-label*="photo" i], button[aria-label*="attach" i], [role="button"][aria-label*="upload" i], [data-testid*="attach" i], [data-testid*="upload" i]'
+                );
+                if (triggers.length > 0 && !window.__smartDotTriggerOpened) {
+                    window.__smartDotTriggerOpened = true;
+                    try { triggers[0].click(); } catch (_) {}
+                }
+
+                // Observe dynamic DOM insertion of <input type="file"> on Lens/Search SPA
+                if (!window.__smartDotCutoutObs) {
+                    var obsStart = Date.now();
+                    var checkDyn = function() {
+                        if (window.__smartDotCutoutInjected) return true;
+                        var dynInput = findFileInput();
+                        if (attachToInput(dynInput)) {
+                            if (window.__smartDotCutoutPoll) { clearInterval(window.__smartDotCutoutPoll); window.__smartDotCutoutPoll = null; }
+                            if (window.__smartDotCutoutObs) { try { window.__smartDotCutoutObs.disconnect(); } catch (_) {} window.__smartDotCutoutObs = null; }
+                            return true;
+                        }
+                        return false;
+                    };
+                    try {
+                        window.__smartDotCutoutObs = new MutationObserver(function() { checkDyn(); });
+                        window.__smartDotCutoutObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+                    } catch (_) {}
+                    window.__smartDotCutoutPoll = setInterval(function() {
+                        if (checkDyn() || (Date.now() - obsStart) > 6000) {
+                            if (window.__smartDotCutoutPoll) { clearInterval(window.__smartDotCutoutPoll); window.__smartDotCutoutPoll = null; }
+                            if (window.__smartDotCutoutObs) { try { window.__smartDotCutoutObs.disconnect(); } catch (_) {} window.__smartDotCutoutObs = null; }
+                        }
+                    }, 50);
                 }
                 window.__smartDotAutoSent = false;
                 window.__smartDotAutoSendScheduled = false;
-                $AUTO_SEND_WATCHER_FN_JS
                 window.__smartDotStartAutoSendWatcher();
-                return 'injected';
+                return 'observing';
             })();
         """.trimIndent()
     }
@@ -3109,20 +3294,16 @@ object FloatingMiniApps {
         })();
     """.trimIndent()
 
+    /**
+     * Metadata-only check using [ClipboardManager.getPrimaryClipDescription] so Android 12+
+     * NEVER triggers the "pasted from your clipboard" system toast on focus/menu open.
+     */
     internal fun hasClipboardImageQuick(context: Context): Boolean {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return false
-        for (i in 0 until clip.itemCount) {
-            val uri = clip.getItemAt(i)?.uri ?: continue
-            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
-            val isImageClip = mime.startsWith("image/", ignoreCase = true) ||
-                clip.description.hasMimeType("image/*") ||
-                uri.toString().lowercase(Locale.ROOT).let {
-                    it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".webp") || it.contains("cutout")
-                }
-            if (isImageClip) return true
-        }
-        return false
+        val desc = runCatching { cm.primaryClipDescription }.getOrNull() ?: return false
+        return desc.hasMimeType("image/*") ||
+            (desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST) &&
+                desc.label?.toString()?.contains("image", ignoreCase = true) == true)
     }
 
     internal fun readClipboardImageBase64(context: Context): String? {
@@ -4316,7 +4497,8 @@ object FloatingMiniApps {
                 }
                 return false;
             }
-            setTimeout(tryTapListen, 350);
+            tryTapListen();
+            setTimeout(tryTapListen, 80);
             try {
                 var mo = new MutationObserver(function() {
                     tryTapListen();
@@ -4327,7 +4509,7 @@ object FloatingMiniApps {
             setInterval(function() {
                 tryTapListen();
                 scanSongResult();
-            }, 900);
+            }, 450);
         })();
     """.trimIndent()
 
@@ -4744,12 +4926,54 @@ object FloatingMiniApps {
                     "SmartDotSongBridge"
                 )
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val reqUrl = request?.url?.toString().orEmpty()
+                        if (reqUrl.isNotBlank() && isAdDomainUrl(reqUrl)) return true
+                        return !(reqUrl.isEmpty() ||
+                            reqUrl.startsWith("http://", ignoreCase = true) ||
+                            reqUrl.startsWith("https://", ignoreCase = true) ||
+                            reqUrl.startsWith("about:", ignoreCase = true))
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                        val reqUrl = url.orEmpty()
+                        if (reqUrl.isNotBlank() && isAdDomainUrl(reqUrl)) return true
+                        return !(reqUrl.isEmpty() ||
+                            reqUrl.startsWith("http://", ignoreCase = true) ||
+                            reqUrl.startsWith("https://", ignoreCase = true) ||
+                            reqUrl.startsWith("about:", ignoreCase = true))
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun shouldInterceptRequest(view: WebView?, url: String?): WebResourceResponse? {
+                        if (!url.isNullOrBlank() && isAdDomainUrl(url)) {
+                            return emptyAdWebResourceResponse()
+                        }
+                        @Suppress("DEPRECATION")
+                        return super.shouldInterceptRequest(view, url)
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val reqUrl = request?.url?.toString()
+                        if (!reqUrl.isNullOrBlank() && isAdDomainUrl(reqUrl)) {
+                            return emptyAdWebResourceResponse()
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         view?.evaluateJavascript(SONG_RECOGNIZER_JS, null)
                         view?.postDelayed({
                             if (!isClosed) view.evaluateJavascript(SONG_RECOGNIZER_JS, null)
-                        }, 600L)
+                        }, 250L)
                     }
                 }
                 webChromeClient = object : WebChromeClient() {

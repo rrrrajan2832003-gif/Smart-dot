@@ -130,7 +130,7 @@ class SmartDotTwentyFiveUpgradesTest {
             controller.setRetainedBitmapForTest(fullScreenBmp)
             val ocrNodes = listOf(
                 SmartDotAccessibilityService.ScreenTextNode(
-                    id = "n1",
+                    id = 1,
                     text = "Apple iPhone 15",
                     boundsInScreen = android.graphics.Rect(100, 100, 500, 200)
                 )
@@ -348,5 +348,146 @@ class SmartDotTwentyFiveUpgradesTest {
         assertEquals(mp3Bytes.size, offset)
         assertEquals(192, FloatingAudioRecorder.BITRATE_KBPS)
         assertEquals(2, FloatingAudioRecorder.CHANNELS)
+    }
+
+    @Test
+    fun `Upgrades 1 2 3 - 50ms auto-send, Lens JPEG DataTransfer injection, and 48kHz MP3 + boost-only atan limiter`() {
+        val postUploadJs = FloatingMiniApps.getPostUploadAutoSendScript()
+        assertTrue("50ms polling must be enabled for near-instant auto-send", postUploadJs.contains("50)"))
+
+        val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val jpgB64 = FloatingMiniApps.encodeBitmapToJpegBase64(bmp, quality = 90)
+        val uploadJs = FloatingMiniApps.getBase64UploadAndPromptScript(jpgB64, "Identify this")
+        assertTrue(uploadJs.contains("DataTransfer"))
+        assertTrue(uploadJs.contains("ClipboardEvent"))
+        assertTrue(uploadJs.contains("MutationObserver"))
+        assertTrue(uploadJs.contains("image/jpeg"))
+
+        // AudioGainMixer: 100% gain stays linear 1.0x passthrough, while >100% applies atan soft-knee
+        assertEquals(0.95f, AudioGainMixer.softClipNormalized(0.95f, applySoftKnee = false), 0.0001f)
+        val boostedPeak = AudioGainMixer.softClipNormalized(1.5f, applySoftKnee = true)
+        assertTrue("Boosted peak must soft-limit below 1.0", boostedPeak in 0.80f..0.9999f)
+
+        // 48 kHz Stereo 192 kbps MP3 frames validate cleanly
+        assertEquals(48000, FloatingAudioRecorder.PREFERRED_SAMPLE_RATE)
+        assertEquals(64, FloatingAudioRecorder.CAPTURE_QUEUE_CAPACITY)
+        val stereo48k = ShortArray(Mp3AudioEncoder.SAMPLES_PER_FRAME * 2 * 2)
+        for (i in 0 until Mp3AudioEncoder.SAMPLES_PER_FRAME * 2) {
+            stereo48k[i * 2] = (12000.0 * sin(2.0 * PI * 440.0 * i / 48000.0)).roundToInt().toShort()
+            stereo48k[i * 2 + 1] = (12000.0 * sin(2.0 * PI * 880.0 * i / 48000.0)).roundToInt().toShort()
+        }
+        val mp348 = Mp3AudioEncoder.encodeSamplesToByteArray(stereo48k, sampleRate = 48000, bitrateKbps = 192, channels = 2)
+        val hdr48 = Mp3AudioEncoder.parseFrameHeader(mp348, 0)
+        assertNotNull(hdr48)
+        assertEquals(48000, hdr48!!.sampleRate)
+        assertEquals(192, hdr48.bitrateKbps)
+        assertEquals(2, hdr48.channels)
+    }
+
+    @Test
+    fun `Upgrade 4 & 6a - Prewarmed Floating WhatsApp stays alive across close-reopen and Find Song blocks ad domains`() {
+        assertTrue(FloatingMiniApps.isAdDomainUrl("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
+        assertTrue(FloatingMiniApps.isAdDomainUrl("https://securepubads.g.doubleclick.net/tag/js/gpt.js"))
+        assertFalse(FloatingMiniApps.isAdDomainUrl("https://www.aha-music.com/identify-songs-music-recognition-online"))
+        assertTrue(FloatingMiniApps.SONG_RECOGNIZER_JS.contains("80"))
+
+        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val fwm = FloatingWindowManager(appContext, wm)
+        try {
+            FloatingMiniApps.prewarmWhatsAppWebView(appContext)
+            assertTrue(FloatingMiniApps.isWhatsAppPrewarmed())
+
+            val waWin = FloatingMiniApps.openFloatingSocialApp(appContext, fwm, Color.GREEN, "whatsapp")!!
+            val waWebView = waWin.contentHost.findViewWithTag<WebView>("fw_social_whatsapp_webview")
+            assertNotNull(waWebView)
+
+            // Closing window detaches rather than destroying cached WhatsApp WebView
+            fwm.closeWindow("floating_social_whatsapp")
+            assertTrue("WhatsApp WebView must remain warm after window close", FloatingMiniApps.isWhatsAppPrewarmed())
+        } finally {
+            fwm.closeAllWindows()
+            FloatingMiniApps.releaseCachedWhatsAppWebView()
+        }
+    }
+
+    @Test
+    fun `Upgrade 7 & 8 - New Floating Shortcuts styles render distinctly and Screen Copy overlay reveals immediately before OCR finishes`() {
+        val prefs = appContext.getSharedPreferences("smart_dot_prefs", Context.MODE_PRIVATE)
+        val serviceCtrl = org.robolectric.Robolectric.buildService(FloatingService::class.java).create()
+        val service = serviceCtrl.get()
+        try {
+            val createItemMethod = FloatingService::class.java.getDeclaredMethod(
+                "createShortcutItemView",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType
+            ).apply { isAccessible = true }
+
+            val applyPanelMethod = FloatingService::class.java.getDeclaredMethod(
+                "applyPopupPanelStyle",
+                LinearLayout::class.java,
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType
+            ).apply { isAccessible = true }
+
+            val panel = LinearLayout(appContext)
+            listOf("Quick Settings", "Liquid Glass", "Neon Cyber", "Minimal Floating Pill").forEach { style ->
+                prefs.edit().putString("icon_pack", style).commit()
+                service.refreshInMemoryCaches()
+                applyPanelMethod.invoke(service, panel, style, Color.CYAN, 2.0f)
+                assertEquals("popup_panel_$style", panel.tag)
+                val tile = createItemMethod.invoke(service, "floating_browser", Color.CYAN, 2.0f, 70f, 3, false) as View
+                assertEquals("shortcut_tile_${style}_floating_browser", tile.tag)
+                assertNotNull(tile.background)
+            }
+        } finally {
+            serviceCtrl.destroy()
+        }
+
+        // Verify ScreenTextCopyController reveals controls immediately after capture even if OCR hasn't finished yet
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.Job())
+        val slowOcrGate = java.util.concurrent.CountDownLatch(1)
+        val ocrHelper = ScreenOcrHelper(
+            customOcrRunner = {
+                slowOcrGate.await(2, TimeUnit.SECONDS)
+                emptyList<ScreenOcrHelper.OcrRawItem>() to emptyList()
+            }
+        )
+        val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val ctrl = ScreenTextCopyController(
+            context = appContext,
+            serviceScope = scope,
+            clipboardManager = cm,
+            getAccentColor = { Color.CYAN },
+            dismissActivePopup = {},
+            setHostOverlaysVisible = {},
+            onAccessibilityRequired = {},
+            ocrHelperFactory = { ocrHelper },
+            screenBitmapCapturer = { cb -> cb(bmp) }
+        )
+        try {
+            ctrl.start()
+            ShadowLooper.idleMainLooper(ScreenTextCopyController.CAPTURE_HIDE_DELAY_MS + 10L, TimeUnit.MILLISECONDS)
+            val overlayField = ScreenTextCopyController::class.java.getDeclaredField("overlayController").apply { isAccessible = true }
+            val overlayCtrl = overlayField.get(ctrl) as InlineTextOverlayController
+            val rootField = InlineTextOverlayController::class.java.getDeclaredField("overlayView").apply { isAccessible = true }
+            val root = rootField.get(overlayCtrl) as View
+            val controlsPill = root.findViewById<View>(R.id.inline_ocr_controls_pill)
+            val deadline = System.currentTimeMillis() + 500L
+            while (controlsPill.visibility != View.VISIBLE && System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper(10L, TimeUnit.MILLISECONDS)
+                Thread.sleep(5)
+            }
+            assertEquals("Controls must become visible immediately before OCR completes", View.VISIBLE, controlsPill.visibility)
+        } finally {
+            slowOcrGate.countDown()
+            ctrl.release()
+            SmartDotTtsWarmup.shutdown()
+        }
     }
 }

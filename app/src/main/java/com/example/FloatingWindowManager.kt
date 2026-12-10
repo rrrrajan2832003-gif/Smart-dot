@@ -11,12 +11,14 @@ import android.os.Build
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -234,16 +236,34 @@ class FloatingWindowManager(
                 var downRawY = 0f
                 var dragAnchorRawY = 0f
                 var isDragging = false
+                val smoothInterpolator = DecelerateInterpolator(1.6f)
                 val longPressRunnable = Runnable {
                     if (menuItemsContainer.childCount > 1) {
                         isDragging = true
                         dragAnchorRawY = downRawY
                         tv.parent?.requestDisallowInterceptTouchEvent(true)
-                        tv.alpha = 0.88f
-                        tv.scaleX = 1.03f
-                        tv.scaleY = 1.03f
-                        tv.elevation = 6f * density
+                        tv.animate().cancel()
+                        tv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        tv.elevation = 8f * density
+                        tv.animate()
+                            .alpha(0.92f)
+                            .scaleX(1.035f)
+                            .scaleY(1.035f)
+                            .setDuration(110L)
+                            .setInterpolator(smoothInterpolator)
+                            .start()
                     }
+                }
+
+                fun animateDisplacedRow(displacedIdx: Int, startOffsetY: Float) {
+                    val neighbor = menuItemsContainer.getChildAt(displacedIdx) ?: return
+                    neighbor.animate().cancel()
+                    neighbor.translationY = startOffsetY
+                    neighbor.animate()
+                        .translationY(0f)
+                        .setDuration(120L)
+                        .setInterpolator(smoothInterpolator)
+                        .start()
                 }
 
                 tv.setOnTouchListener { v, ev ->
@@ -254,7 +274,7 @@ class FloatingWindowManager(
                             dragAnchorRawY = ev.rawY
                             isDragging = false
                             v.removeCallbacks(longPressRunnable)
-                            v.postDelayed(longPressRunnable, 280L)
+                            v.postDelayed(longPressRunnable, 240L)
                             false
                         }
                         MotionEvent.ACTION_MOVE -> {
@@ -267,18 +287,30 @@ class FloatingWindowManager(
                                 false
                             } else {
                                 val rowStep = (v.height.takeIf { it > 0 } ?: (38 * density).toInt()) + (4 * density)
-                                val curIdx = menuItemsContainer.indexOfChild(v)
                                 var deltaY = ev.rawY - dragAnchorRawY
-                                if (curIdx > 0 && deltaY < -rowStep * 0.5f) {
-                                    if (moveMenuItem(curIdx, curIdx - 1)) {
-                                        dragAnchorRawY -= rowStep
-                                        deltaY = ev.rawY - dragAnchorRawY
+                                var swapped = false
+                                while (true) {
+                                    val curIdx = menuItemsContainer.indexOfChild(v)
+                                    if (curIdx > 0 && deltaY < -rowStep * 0.5f) {
+                                        if (moveMenuItem(curIdx, curIdx - 1)) {
+                                            animateDisplacedRow(curIdx, -rowStep)
+                                            dragAnchorRawY -= rowStep
+                                            deltaY = ev.rawY - dragAnchorRawY
+                                            swapped = true
+                                        } else break
+                                    } else if (curIdx >= 0 && curIdx < menuItemsContainer.childCount - 1 && deltaY > rowStep * 0.5f) {
+                                        if (moveMenuItem(curIdx, curIdx + 1)) {
+                                            animateDisplacedRow(curIdx, rowStep)
+                                            dragAnchorRawY += rowStep
+                                            deltaY = ev.rawY - dragAnchorRawY
+                                            swapped = true
+                                        } else break
+                                    } else {
+                                        break
                                     }
-                                } else if (curIdx >= 0 && curIdx < menuItemsContainer.childCount - 1 && deltaY > rowStep * 0.5f) {
-                                    if (moveMenuItem(curIdx, curIdx + 1)) {
-                                        dragAnchorRawY += rowStep
-                                        deltaY = ev.rawY - dragAnchorRawY
-                                    }
+                                }
+                                if (swapped) {
+                                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 }
                                 v.translationY = deltaY
                                 true
@@ -288,13 +320,18 @@ class FloatingWindowManager(
                             v.removeCallbacks(longPressRunnable)
                             if (isDragging) {
                                 isDragging = false
-                                v.translationY = 0f
-                                v.alpha = 1.0f
-                                v.scaleX = 1.0f
-                                v.scaleY = 1.0f
-                                v.elevation = 0f
                                 v.isPressed = false
+                                v.elevation = 0f
                                 v.parent?.requestDisallowInterceptTouchEvent(false)
+                                v.animate().cancel()
+                                v.animate()
+                                    .translationY(0f)
+                                    .alpha(1.0f)
+                                    .scaleX(1.0f)
+                                    .scaleY(1.0f)
+                                    .setDuration(120L)
+                                    .setInterpolator(smoothInterpolator)
+                                    .start()
                                 persistMenuItemOrder()
                                 true
                             } else {

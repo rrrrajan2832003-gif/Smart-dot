@@ -40,7 +40,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.max
@@ -64,11 +64,17 @@ object FloatingAudioRecorder {
     const val PURPOSE_AUDIO_CAPTURE = "audio_capture"
     const val PREF_REC_SYSTEM_SOUND = "mp3_rec_system_sound_enabled"
     const val PREF_REC_MIC_SOUND = "mp3_rec_mic_sound_enabled"
-    private const val SAMPLE_RATE = 44100
+    const val PREFERRED_SAMPLE_RATE = 48000
+    const val FALLBACK_SAMPLE_RATE = 44100
     const val BITRATE_KBPS = 192
     const val CHANNELS = 2
+    const val CAPTURE_QUEUE_CAPACITY = 64
     private const val FRAME_SAMPLES = Mp3AudioEncoder.SAMPLES_PER_FRAME
     private const val FRAME_SHORTS_STEREO = FRAME_SAMPLES * CHANNELS
+
+    @Volatile
+    var activeSampleRate: Int = PREFERRED_SAMPLE_RATE
+        private set
 
     @Volatile
     var state: RecorderState = RecorderState.IDLE
@@ -135,7 +141,7 @@ object FloatingAudioRecorder {
         }
     }
 
-    fun getElapsedMs(): Long = (encodedSamplesCount * 1000L) / SAMPLE_RATE
+    fun getElapsedMs(): Long = (encodedSamplesCount * 1000L) / activeSampleRate.coerceAtLeast(FALLBACK_SAMPLE_RATE)
 
     fun hasSystemSoundSupport(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
@@ -235,7 +241,7 @@ object FloatingAudioRecorder {
 
             val tvStatus = TextView(context).apply {
                 tag = "fw_audio_recorder_status"
-                text = "Ready • Stereo MP3 (44.1 kHz / 192 kbps)"
+                text = "Ready • Stereo MP3 (${if (activeSampleRate == 48000) "48 kHz" else "44.1 kHz"} / 192 kbps)"
                 textSize = 12f
                 setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                 setTextColor(accentColor)
@@ -381,9 +387,10 @@ object FloatingAudioRecorder {
                 }
                 tvSourceBadge.text = sourceText
 
+                val rateLabel = if (activeSampleRate == 48000) "48 kHz" else "44.1 kHz"
                 when (state) {
                     RecorderState.IDLE -> {
-                        tvStatus.text = lastSavedMessage ?: "Ready • Stereo 192 kbps MP3 (Music/SmartShortcuts)"
+                        tvStatus.text = lastSavedMessage ?: "Ready • Studio $rateLabel 192 kbps MP3"
                         tvStatus.setTextColor(accentColor)
                         styleControlBtn(btnStart, true, accentColor, Color.BLACK)
                         btnPause.text = "⏸ Pause"
@@ -391,7 +398,7 @@ object FloatingAudioRecorder {
                         styleControlBtn(btnSave, false, Color.parseColor("#10B981"), Color.BLACK)
                     }
                     RecorderState.RECORDING -> {
-                        tvStatus.text = "● Recording Stereo 192 kbps MP3..."
+                        tvStatus.text = "● Recording Studio $rateLabel 192 kbps MP3..."
                         tvStatus.setTextColor(Color.parseColor("#F87171"))
                         styleControlBtn(btnStart, false, accentColor, Color.BLACK)
                         btnPause.text = "⏸ Pause"
@@ -613,7 +620,7 @@ object FloatingAudioRecorder {
     }
 
     @SuppressLint("MissingPermission")
-    private fun createSystemAudioRecord(projection: MediaProjection): AudioRecord? {
+    private fun createSystemAudioRecord(projection: MediaProjection, targetRate: Int): AudioRecord? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
             val config = AudioPlaybackCaptureConfiguration.Builder(projection)
@@ -622,33 +629,46 @@ object FloatingAudioRecorder {
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                 .build()
             val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
+                targetRate,
                 AudioFormat.CHANNEL_IN_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_SHORTS_STEREO * 2)
+            )
+            if (minBuf <= 0) return null
             val format = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(SAMPLE_RATE)
+                .setSampleRate(targetRate)
                 .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                 .build()
-            AudioRecord.Builder()
+            val record = AudioRecord.Builder()
                 .setAudioFormat(format)
-                .setBufferSizeInBytes(max(minBuf * 4, FRAME_SHORTS_STEREO * 8))
+                .setBufferSizeInBytes(max(minBuf * 8, FRAME_SHORTS_STEREO * 12))
                 .setAudioPlaybackCaptureConfig(config)
                 .build()
+            if (record.state == AudioRecord.STATE_INITIALIZED) {
+                record
+            } else {
+                runCatching { record.release() }
+                null
+            }
         }.onFailure { e ->
-            Log.w("FloatingAudioRecorder", "System AudioRecord init failed", e)
+            Log.w("FloatingAudioRecorder", "System AudioRecord init failed at $targetRate Hz", e)
         }.getOrNull()
     }
 
     private data class MicCaptureHandle(
         val record: AudioRecord,
-        val channelCount: Int
+        val channelCount: Int,
+        val sampleRate: Int
     )
 
     @SuppressLint("MissingPermission")
-    private fun createMicAudioRecord(context: Context): MicCaptureHandle? {
+    private fun createMicAudioRecord(context: Context, preferredRate: Int = PREFERRED_SAMPLE_RATE): MicCaptureHandle? {
         if (!hasMicPermission(context)) return null
+        val rates = if (preferredRate == PREFERRED_SAMPLE_RATE) {
+            listOf(PREFERRED_SAMPLE_RATE, FALLBACK_SAMPLE_RATE)
+        } else {
+            listOf(preferredRate, FALLBACK_SAMPLE_RATE).distinct()
+        }
         val sources = listOf(
             MediaRecorder.AudioSource.UNPROCESSED,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -658,30 +678,33 @@ object FloatingAudioRecorder {
             AudioFormat.CHANNEL_IN_STEREO to 2,
             AudioFormat.CHANNEL_IN_MONO to 1
         )
-        for ((mask, chCount) in masks) {
-            val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                mask,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_SAMPLES * chCount * 2)
-            val bufBytes = max(minBuf * 4, FRAME_SAMPLES * chCount * 8)
-            for (src in sources) {
-                val candidate = runCatching {
-                    AudioRecord(
-                        src,
-                        SAMPLE_RATE,
-                        mask,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufBytes
-                    )
-                }.getOrNull()
-                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    return MicCaptureHandle(candidate, chCount)
+        for (rate in rates) {
+            for ((mask, chCount) in masks) {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    rate,
+                    mask,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) continue
+                val bufBytes = max(minBuf * 8, FRAME_SAMPLES * chCount * 12)
+                for (src in sources) {
+                    val candidate = runCatching {
+                        AudioRecord(
+                            src,
+                            rate,
+                            mask,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            bufBytes
+                        )
+                    }.getOrNull()
+                    if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        return MicCaptureHandle(candidate, chCount, rate)
+                    }
+                    runCatching { candidate?.release() }
                 }
-                runCatching { candidate?.release() }
             }
         }
-        Log.w("FloatingAudioRecorder", "Mic AudioRecord init failed across all sources/channel masks")
+        Log.w("FloatingAudioRecorder", "Mic AudioRecord init failed across all sources/rates/masks")
         return null
     }
 
@@ -690,20 +713,30 @@ object FloatingAudioRecorder {
         var micHandle: MicCaptureHandle? = null
         var fileStream: BufferedOutputStream? = null
         var localEncodeThread: Thread? = null
-        val pcmQueue = ArrayBlockingQueue<ShortArray>(48)
+        val pcmQueue = LinkedBlockingQueue<ShortArray>(CAPTURE_QUEUE_CAPACITY)
         val stopSentinel = ShortArray(0)
+        var sessionSampleRate = PREFERRED_SAMPLE_RATE
 
         try {
             if (isSystemSoundEnabled && projection != null) {
-                sysRecord = createSystemAudioRecord(projection)?.takeIf {
-                    it.state == AudioRecord.STATE_INITIALIZED
-                }
+                sysRecord = createSystemAudioRecord(projection, PREFERRED_SAMPLE_RATE)
+                    ?: createSystemAudioRecord(projection, FALLBACK_SAMPLE_RATE)?.also {
+                        sessionSampleRate = FALLBACK_SAMPLE_RATE
+                    }
                 sysRecord?.startRecording()
+                if (sysRecord != null) {
+                    sessionSampleRate = sysRecord.sampleRate
+                }
             }
             if (isMicEnabled) {
-                micHandle = createMicAudioRecord(context)
+                micHandle = createMicAudioRecord(context, sessionSampleRate)
                 micHandle?.record?.startRecording()
+                if (sysRecord == null && micHandle != null) {
+                    sessionSampleRate = micHandle.sampleRate
+                }
             }
+            activeSampleRate = sessionSampleRate
+            mainHandler.post { uiRefreshCallback?.invoke() }
 
             if (sysRecord == null && micHandle == null) {
                 Log.e("FloatingAudioRecorder", "Neither system nor mic AudioRecord could start")
@@ -716,19 +749,19 @@ object FloatingAudioRecorder {
                 return
             }
 
-            fileStream = BufferedOutputStream(FileOutputStream(outFile), 32 * 1024)
+            fileStream = BufferedOutputStream(FileOutputStream(outFile), 64 * 1024)
             val encoder = Mp3AudioEncoder(
                 outputStream = fileStream,
-                sampleRate = SAMPLE_RATE,
+                sampleRate = sessionSampleRate,
                 bitrateKbps = BITRATE_KBPS,
                 channels = CHANNELS
             )
 
             localEncodeThread = thread(start = true, name = "SmartDotMp3Encode") {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                 try {
                     while (true) {
-                        val chunk = pcmQueue.poll(150L, TimeUnit.MILLISECONDS) ?: continue
+                        val chunk = pcmQueue.poll(100L, TimeUnit.MILLISECONDS) ?: continue
                         if (chunk === stopSentinel) break
                         if (chunk.isNotEmpty()) {
                             encoder.writePcm(chunk, chunk.size)
@@ -744,6 +777,7 @@ object FloatingAudioRecorder {
                         }
                     }
                     encoder.finish()
+                    fileStream.flush()
                 } catch (e: Exception) {
                     Log.e("FloatingAudioRecorder", "Error in MP3 encoder consumer thread", e)
                 }
@@ -759,7 +793,7 @@ object FloatingAudioRecorder {
 
                 // Dynamically start/stop mic or system capture if toggled during session
                 if (wantMic && micHandle == null && hasMicPermission(context)) {
-                    micHandle = createMicAudioRecord(context)
+                    micHandle = createMicAudioRecord(context, sessionSampleRate)
                     micHandle?.record?.startRecording()
                 } else if (!wantMic && micHandle != null) {
                     runCatching { micHandle?.record?.stop() }
@@ -768,9 +802,7 @@ object FloatingAudioRecorder {
                 }
 
                 if (wantSystem && sysRecord == null && projection != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    sysRecord = createSystemAudioRecord(projection)?.takeIf {
-                        it.state == AudioRecord.STATE_INITIALIZED
-                    }
+                    sysRecord = createSystemAudioRecord(projection, sessionSampleRate)
                     sysRecord?.startRecording()
                 } else if (!wantSystem && sysRecord != null) {
                     runCatching { sysRecord?.stop() }
@@ -880,7 +912,7 @@ object FloatingAudioRecorder {
                 val silentStereo = ShortArray(FRAME_SHORTS_STEREO)
                 val bytes = Mp3AudioEncoder.encodeSamplesToByteArray(
                     samples = silentStereo,
-                    sampleRate = SAMPLE_RATE,
+                    sampleRate = activeSampleRate,
                     bitrateKbps = BITRATE_KBPS,
                     channels = CHANNELS
                 )

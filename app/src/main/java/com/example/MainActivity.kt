@@ -453,6 +453,18 @@ fun SmartDotScreen(
     val sizePresets = remember { listOf("Small", "Medium", "Large", "Extra Large") }
     var shortcutIconPreset by remember { mutableStateOf(prefs.getString("shortcut_icon_size_preset", "Extra Large") ?: "Extra Large") }
     var hideShortcutLabels by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_HIDE_SHORTCUT_LABELS, false)) }
+    val panelStyleOptions = remember {
+        listOf(
+            "Neo Glow",
+            "Quick Settings",
+            "Liquid Glass",
+            "Neon Cyber",
+            "Minimal Floating Pill",
+            "Cyber Outline",
+            "Minimal White"
+        )
+    }
+    var iconPackStyle by remember { mutableStateOf(prefs.getString("icon_pack", "Neo Glow") ?: "Neo Glow") }
 
     // Smart Hardware, Shake-to-Torch & Persistence state
     var shakeTorchEnabled by remember { mutableStateOf(prefs.getBoolean(FloatingService.PREF_SHAKE_TORCH_ENABLED, false)) }
@@ -1524,6 +1536,98 @@ fun SmartDotScreen(
                             .minimumInteractiveComponentSize()
                             .testTag("switch_hide_shortcut_labels")
                     )
+                }
+
+                HorizontalDivider(color = Color(0xFF334155), thickness = 1.dp, modifier = Modifier.padding(vertical = 12.dp))
+
+                Text(
+                    text = "Floating Panel & Icon Style",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    panelStyleOptions.chunked(2).forEach { rowStyles ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowStyles.forEach { styleOpt ->
+                                val isSelected = iconPackStyle == styleOpt
+                                val previewTint = when (styleOpt) {
+                                    "Quick Settings" -> Color(0xFF38BDF8)
+                                    "Liquid Glass" -> Color(0xFFE2E8F0)
+                                    "Neon Cyber" -> activeAccent
+                                    "Minimal Floating Pill" -> Color(0xFFA5B4FC)
+                                    "Minimal White" -> Color.White
+                                    else -> activeAccent
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Start,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clip(
+                                            RoundedCornerShape(
+                                                when (styleOpt) {
+                                                    "Minimal Floating Pill" -> 24.dp
+                                                    "Neon Cyber" -> 8.dp
+                                                    "Liquid Glass" -> 16.dp
+                                                    else -> 12.dp
+                                                }
+                                            )
+                                        )
+                                        .background(
+                                            if (isSelected) activeAccent.copy(alpha = 0.22f)
+                                            else Color(0xFF0F172A)
+                                        )
+                                        .border(
+                                            width = if (isSelected) 1.5.dp else 1.dp,
+                                            color = if (isSelected) activeAccent else Color(0xFF334155),
+                                            shape = RoundedCornerShape(
+                                                when (styleOpt) {
+                                                    "Minimal Floating Pill" -> 24.dp
+                                                    "Neon Cyber" -> 8.dp
+                                                    "Liquid Glass" -> 16.dp
+                                                    else -> 12.dp
+                                                }
+                                            )
+                                        )
+                                        .clickable {
+                                            iconPackStyle = styleOpt
+                                            prefs.edit().putString("icon_pack", styleOpt).apply()
+                                            updateServiceStyle()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        .testTag("panel_style_$styleOpt")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(previewTint)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = styleOpt,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) activeAccent else Color(0xFFE2E8F0),
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                            if (rowStyles.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         }

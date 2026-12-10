@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -20,6 +21,106 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+/**
+ * Shared pre-warmed TextToSpeech engine initialized in FloatingService.onCreate()
+ * so tapping "Read Aloud" speaks immediately with zero cold-start initialization delay.
+ */
+object SmartDotTtsWarmup {
+    @Volatile
+    private var engine: TextToSpeech? = null
+    @Volatile
+    private var ready: Boolean = false
+    @Volatile
+    private var initializing: Boolean = false
+    @Volatile
+    private var queuedText: String? = null
+    @Volatile
+    private var queuedUnavailableCallback: (() -> Unit)? = null
+
+    fun isReady(): Boolean = ready && engine != null
+
+    fun prewarm(context: Context) {
+        if (engine != null || initializing) return
+        initializing = true
+        val appCtx = context.applicationContext ?: context
+        runCatching {
+            lateinit var instance: TextToSpeech
+            instance = TextToSpeech(appCtx) { status ->
+                initializing = false
+                if (status == TextToSpeech.SUCCESS) {
+                    runCatching {
+                        instance.language = Locale.getDefault()
+                        instance.setSpeechRate(1.0f)
+                        instance.setPitch(1.0f)
+                    }
+                    engine = instance
+                    ready = true
+                    val pending = queuedText
+                    queuedText = null
+                    queuedUnavailableCallback = null
+                    if (!pending.isNullOrBlank()) {
+                        runCatching {
+                            instance.speak(pending, TextToSpeech.QUEUE_FLUSH, null, "smartdot_tts_${System.currentTimeMillis()}")
+                        }
+                    } else {
+                        // Silent zero-volume engine pipeline warmup so first Read Aloud starts immediately
+                        runCatching {
+                            val params = Bundle().apply {
+                                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0f)
+                            }
+                            instance.speak(" ", TextToSpeech.QUEUE_FLUSH, params, "smartdot_tts_warmup")
+                        }
+                    }
+                } else {
+                    ready = false
+                    queuedText = null
+                    val cb = queuedUnavailableCallback
+                    queuedUnavailableCallback = null
+                    cb?.invoke()
+                }
+            }
+            engine = instance
+        }.onFailure {
+            initializing = false
+            ready = false
+        }
+    }
+
+    fun speak(context: Context, text: String, onUnavailable: () -> Unit) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val existing = engine
+        if (existing != null && ready) {
+            runCatching {
+                existing.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "smartdot_tts_${System.currentTimeMillis()}")
+            }
+            return
+        }
+        queuedText = clean
+        queuedUnavailableCallback = onUnavailable
+        prewarm(context)
+    }
+
+    fun stop() {
+        queuedText = null
+        queuedUnavailableCallback = null
+        runCatching { engine?.stop() }
+    }
+
+    fun shutdown() {
+        queuedText = null
+        queuedUnavailableCallback = null
+        ready = false
+        initializing = false
+        val e = engine
+        engine = null
+        runCatching {
+            e?.stop()
+            e?.shutdown()
+        }
+    }
+}
 
 /**
  * In-memory Screen Text Copy & Circle-to-Search controller powered by:
@@ -58,9 +159,6 @@ class ScreenTextCopyController(
     private var overlayController: InlineTextOverlayController? = null
     private var ocrHelper: ScreenOcrHelper? = null
     private var translateHelper: ScreenTranslateHelper? = null
-    private var ttsEngine: TextToSpeech? = null
-    private var ttsReady = false
-    private var pendingSpeakText: String? = null
 
     private var retainedScreenBitmap: Bitmap? = null
     private var isActive = false
@@ -168,10 +266,20 @@ class ScreenTextCopyController(
             val targetH = metrics.heightPixels
 
             serviceScope.launch(Dispatchers.Default) {
-                // Retain a clean software copy for Save Image / Cutouts / Visual Search while freeing caller buffer
+                // Retain a clean software copy and reveal the overlay controls immediately
+                // so Circle-to-Search & toolbar respond with near-zero delay while OCR runs async.
                 val backupCopy = runCatching {
                     capturedBitmap.copy(Bitmap.Config.ARGB_8888, false)
                 }.getOrNull()
+
+                withContext(Dispatchers.Main.immediate) {
+                    if (!isActive || requestId != ocrRequestToken) {
+                        runCatching { backupCopy?.recycle() }
+                        return@withContext
+                    }
+                    retainedScreenBitmap = backupCopy
+                    overlayController?.revealControlsReady()
+                }
 
                 val ocrWordNodes = try {
                     getOrCreateOcrHelper()
@@ -190,10 +298,8 @@ class ScreenTextCopyController(
 
                 withContext(Dispatchers.Main.immediate) {
                     if (!isActive || requestId != ocrRequestToken) {
-                        runCatching { backupCopy?.recycle() }
                         return@withContext
                     }
-                    retainedScreenBitmap = backupCopy
                     if (ocrWordNodes.isNotEmpty()) {
                         presentWordNodes(ocrWordNodes)
                     } else {
@@ -206,7 +312,7 @@ class ScreenTextCopyController(
 
     private fun fallbackToAccessibilityNodes() {
         val rawNodes = nodeExtractor()
-        if (rawNodes == null) {
+        if (rawNodes == null && retainedScreenBitmap == null) {
             overlayController?.dismiss()
             releaseRetainedBitmap()
             isActive = false
@@ -221,10 +327,14 @@ class ScreenTextCopyController(
             return
         }
 
-        val wordNodes = SmartDotAccessibilityService.splitNodesIntoWordNodes(
-            nodes = rawNodes,
-            density = context.resources.displayMetrics.density
-        )
+        val wordNodes = if (rawNodes != null) {
+            SmartDotAccessibilityService.splitNodesIntoWordNodes(
+                nodes = rawNodes,
+                density = context.resources.displayMetrics.density
+            )
+        } else {
+            emptyList()
+        }
         presentWordNodes(wordNodes)
     }
 
@@ -457,37 +567,15 @@ class ScreenTextCopyController(
             handler(clean)
             return
         }
-
-        val existing = ttsEngine
-        if (existing != null && ttsReady) {
-            existing.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "smartdot_tts_${System.currentTimeMillis()}")
-            return
-        }
-
-        pendingSpeakText = clean
-        if (existing == null) {
-            ttsEngine = TextToSpeech(context.applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    ttsEngine?.language = Locale.getDefault()
-                    ttsReady = true
-                    val queued = pendingSpeakText
-                    pendingSpeakText = null
-                    if (!queued.isNullOrBlank()) {
-                        ttsEngine?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "smartdot_tts_${System.currentTimeMillis()}")
-                    }
-                } else {
-                    pendingSpeakText = null
-                    mainHandler.post {
-                        Toast.makeText(context, "Text-to-Speech unavailable on this device.", Toast.LENGTH_SHORT).show()
-                    }
-                }
+        SmartDotTtsWarmup.speak(context, clean) {
+            mainHandler.post {
+                Toast.makeText(context, "Text-to-Speech unavailable on this device.", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     private fun stopSpeaking() {
-        pendingSpeakText = null
-        runCatching { ttsEngine?.stop() }
+        SmartDotTtsWarmup.stop()
     }
 
     private fun translateHighlightedText(text: String, onTranslated: (String) -> Unit) {
@@ -1027,9 +1115,6 @@ class ScreenTextCopyController(
         mainHandler.removeCallbacksAndMessages(null)
         releaseRetainedBitmap()
         stopSpeaking()
-        runCatching { ttsEngine?.shutdown() }
-        ttsEngine = null
-        ttsReady = false
         overlayController?.dismiss()
         overlayController = null
         ocrHelper?.close()
